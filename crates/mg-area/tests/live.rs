@@ -1,0 +1,675 @@
+//! Objects playing at run time (`mg_area::Live`, the animated objects
+//! proposal's M2): keyed objects on their own clocks, what they are asked
+//! to play blended in, the notices of a one-shot's end and of events, a
+//! door's state set through its `AnimationReplace`, particles and picks
+//! following the key, and an empty `Live` drawing today's scene.
+
+use std::collections::HashMap;
+
+use glam::{Mat4, Vec3};
+use mg_area::pick::Ray;
+use mg_area::values::{Area, Look, Object, Tile};
+use mg_area::{AreaModel, AreaScene, Live, Notice, ObjectKey, ObjectKind, View};
+use mg_core::ResType;
+use mg_preview::Preview;
+use mg_preview::play::{Mode, Play, Then};
+use mg_render::{Gpu, Instance, Scene};
+use mg_resman::{MemContainer, ResKey};
+use mg_rules::GameData;
+
+fn gpu() -> Option<Gpu> {
+    mg_testkit::gpu::hold();
+    static BASE: std::sync::OnceLock<Option<Gpu>> = std::sync::OnceLock::new();
+    let base = BASE.get_or_init(|| {
+        let g = Gpu::headless();
+        if g.is_none() {
+            eprintln!("skipped: no GPU");
+        }
+        g
+    });
+    base.as_ref().map(|g| Gpu::new(g.device.clone(), g.queue.clone()))
+}
+
+/// An animation of `model` named `name` putting node `node` at x = `from`
+/// at its start and `to` at its end (`length` seconds), with `extra`
+/// (events) and the `transtime` given.
+fn slide(
+    model: &str,
+    name: &str,
+    node: &str,
+    (from, to): (f32, f32),
+    length: f32,
+    transtime: f32,
+    extra: &str,
+) -> String {
+    format!(
+        "newanim {name} {model}\n  length {length}\n  transtime {transtime}\n  animroot {model}\n{extra}\
+         node dummy {model}\n  parent NULL\nendnode\n\
+         node dummy {node}\n  parent {model}\n  positionkey 2\n    0 {from} 0 0\n    {length} {to} 0 0\nendnode\n\
+         doneanim {name} {model}\n"
+    )
+}
+
+/// A model of a dummy `node` carrying a small triangle, playing `anims`.
+fn moving(model: &str, node: &str, anims: &[String]) -> String {
+    format!(
+        "newmodel {model}\nsetsupermodel {model} NULL\nclassification character\n\
+         beginmodelgeom {model}\nnode dummy {model}\n  parent NULL\nendnode\n\
+         node dummy {node}\n  parent {model}\n  position 0 0 0\nendnode\n\
+         node trimesh {model}_mesh\n  parent {node}\n  bitmap white\n  verts 3\n    0 0 0\n    0.5 0 0\n    0 0.5 0\n\
+         faces 1\n    0 1 2 1 0 0 0 1\nendnode\n\
+         endmodelgeom {model}\n{}donemodel {model}\n",
+        anims.concat()
+    )
+}
+
+/// Game data of a tile, a door (`closed` at x 0, `opened1` at 5,
+/// `opened2` at −5, `opening1` from 0 to 5 in 1 s with an event `hit` at
+/// 0.5 s; blends in over 0.5 s), a creature (`cpause1` from x 0 to 2 in 2
+/// s, `crun` at 10) and a fire (an emitter).
+fn game() -> GameData {
+    let mut c = MemContainer::new();
+    let mut add = |name: &str, text: String| {
+        c.insert(ResKey::parse(name, ResType::MDL).unwrap(), text.into_bytes());
+    };
+    add(
+        "tst_tile",
+        "newmodel tst_tile\nsetsupermodel tst_tile NULL\nclassification tile\n\
+         beginmodelgeom tst_tile\nnode dummy tst_tile\n  parent NULL\nendnode\n\
+         endmodelgeom tst_tile\ndonemodel tst_tile\n"
+            .into(),
+    );
+    let d = |name, at, length, transtime, extra| {
+        slide("tst_door", name, "hinge", at, length, transtime, extra)
+    };
+    add(
+        "tst_door",
+        moving(
+            "tst_door",
+            "hinge",
+            &[
+                d("closed", (0.0, 0.0), 1.0, 0.5, ""),
+                d("opened1", (5.0, 5.0), 1.0, 0.5, ""),
+                d("opened2", (-5.0, -5.0), 1.0, 0.5, ""),
+                d("opening1", (0.0, 5.0), 1.0, 0.0, "  event 0.5 hit\n"),
+            ],
+        ),
+    );
+    let p = |name, x| slide("tst_chest", name, "lid", (x, x), 1.0, 0.0, "");
+    add(
+        "tst_chest",
+        moving("tst_chest", "lid", &[p("default", 0.0), p("open", 3.0), p("close", -3.0)]),
+    );
+    let k = |name, at, length| slide("tst_crit", name, "body", at, length, 0.0, "");
+    add(
+        "tst_crit",
+        moving("tst_crit", "body", &[k("cpause1", (0.0, 2.0), 2.0), k("crun", (10.0, 10.0), 1.0)]),
+    );
+    // A creature wearing a strip of dangly mesh 1 m long hung from a node
+    // 2 m up, fixed at its top (constraint 0) and swinging at its foot
+    // (128), the node still in its idle and a metre east in `step`.
+    let arm = |x: f32| {
+        format!(
+            "node dummy tst_cape\n  parent NULL\nendnode\nnode dummy tst_cape_arm\n  \
+             parent tst_cape\n  positionkey 1\n    0 {x} 0 2\nendnode\n"
+        )
+    };
+    add(
+        "tst_cape",
+        format!(
+            "newmodel tst_cape\nsetsupermodel tst_cape NULL\nclassification character\n\
+             beginmodelgeom tst_cape\nnode dummy tst_cape\n  parent NULL\nendnode\n\
+             node dummy tst_cape_arm\n  parent tst_cape\n  position 0 0 2\nendnode\n\
+             node danglymesh tst_cape_strip\n  parent tst_cape_arm\n  bitmap white\n  \
+             displacement 1\n  tightness 3\n  period 4\n  verts 4\n    0 0 0\n    0.2 0 0\n    \
+             0 0 -1\n    0.2 0 -1\n  faces 2\n    0 2 1 1 0 0 0 1\n    1 2 3 1 0 0 0 1\n  \
+             constraints 4\n    0\n    0\n    128\n    128\nendnode\nendmodelgeom tst_cape\n\
+             newanim cpause1 tst_cape\n  length 1\n  transtime 0\n  animroot tst_cape\n{}\
+             doneanim cpause1 tst_cape\n\
+             newanim step tst_cape\n  length 1\n  transtime 0\n  animroot tst_cape\n{}\
+             doneanim step tst_cape\ndonemodel tst_cape\n",
+            arm(0.0),
+            arm(1.0)
+        ),
+    );
+    add(
+        "tst_fire",
+        "newmodel tst_fire\nsetsupermodel tst_fire NULL\nclassification EFFECT\n\
+         beginmodelgeom tst_fire\nnode dummy tst_fire\n  parent NULL\nendnode\n\
+         node emitter fire\n  parent tst_fire\n  xsize 30\n  ysize 30\n  velocity 0.5\n  \
+         lifeExp 4\n  sizeStart 1\n  sizeEnd 1\n  birthrate 20\n  update Fountain\n  \
+         render Normal\n  blend Normal\nendnode\n\
+         endmodelgeom tst_fire\ndonemodel tst_fire\n"
+            .into(),
+    );
+    let mut rm = mg_resman::ResMan::new();
+    rm.add(mg_resman::priority::KEY, "game", mg_resman::LayerClass::Key, c);
+    GameData::new(rm, mg_tlk::Tlk::new(mg_core::Language::ENGLISH))
+}
+
+fn look(model: &str, idle: &str) -> Look {
+    Look::Model(Preview { idle: Some(idle.into()), ..Preview::model(model) })
+}
+
+fn object(kind: ObjectKind, x: f32, look: Look, key: Option<u64>) -> Object {
+    Object { key: key.map(ObjectKey), ..Object::new(kind, Vec3::new(x, 5.0, 0.0), 0.0, look) }
+}
+
+fn area(game: &GameData, objects: Vec<Object>) -> AreaModel {
+    let tiles = (0..4).map(|_| Tile::new(0));
+    let values = Area { width: 2, height: 2, tiles: tiles.collect(), objects, ..Area::default() };
+    let mut area = AreaModel::from_values(game, values, None);
+    for t in &mut area.tiles {
+        t.model = Some("tst_tile".into());
+    }
+    area
+}
+
+fn view(area: &AreaModel, time: f32) -> View {
+    View { fog: false, shadows: false, time, ..View::of(area) }
+}
+
+/// What a scene draws of the objects (`Instance::object`), in order:
+/// where, the nodes, the meshes' state played or not.
+type Drawn = Vec<(Option<u32>, Mat4, Option<Vec<Mat4>>, bool)>;
+
+fn drawn(scene: &Scene) -> Drawn {
+    let objects = scene.instances.iter().filter(|i| i.object.is_some());
+    objects
+        .map(|i| (i.object, i.transform, i.pose.as_deref().cloned(), i.state.is_some()))
+        .collect()
+}
+
+/// Object `n`'s instances in `scene`.
+fn of(scene: &Scene, n: usize) -> Vec<&Instance> {
+    scene.instances.iter().filter(|i| i.object == Some(n as u32)).collect()
+}
+
+/// Where object `n`'s node 1 (the door's hinge, the creature's body) is
+/// drawn, in its model's space.
+fn node_x(scene: &Scene, n: usize) -> f32 {
+    let i = of(scene, n)[0];
+    i.pose.as_ref().unwrap()[1].w_axis.x
+}
+
+#[test]
+fn an_empty_live_draws_the_scene() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let area = area(
+        &game,
+        vec![
+            object(ObjectKind::Door, 2.0, look("tst_door", "closed"), Some(1)),
+            object(ObjectKind::Creature, 6.0, look("tst_crit", "cpause1"), None),
+            object(ObjectKind::Creature, 9.0, look("tst_crit", "cpause1"), Some(2)),
+            object(ObjectKind::Placeable, 12.0, look("tst_fire", "default"), Some(3)),
+        ],
+    );
+    let scene = AreaScene::new(&gpu, &game, &area);
+    for t in [0.0, 0.7, 3.1] {
+        let v = view(&area, t);
+        let today = scene.scene(&area, &v);
+        assert_eq!(drawn(&scene.scene_live(&area, &v, &Live::default())), drawn(&today), "{t}");
+        // A key alone changes nothing drawn: the objects not added are as
+        // the area view draws them.
+        let mut live = Live::default();
+        live.add(ObjectKey(99));
+        assert_eq!(drawn(&scene.scene_live(&area, &v, &live)), drawn(&today), "{t}");
+    }
+}
+
+/// Each keyed object stands in its idle on its own clock from when it is
+/// added (the client's: two creatures listed 0.6 s apart stay 0.6 s
+/// apart), drawn as the area view draws its idle at that time.
+#[test]
+fn each_object_keeps_its_own_clock() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let crit = |x, k| object(ObjectKind::Creature, x, look("tst_crit", "cpause1"), Some(k));
+    let area = area(&game, vec![crit(3.0, 1), crit(6.0, 2)]);
+    let scene = AreaScene::new(&gpu, &game, &area);
+    let mut live = Live::default();
+    live.add(ObjectKey(1));
+    scene.step(&area, &mut live, 0.6);
+    live.add(ObjectKey(2));
+    scene.step(&area, &mut live, 0.5);
+    let drawn_live = scene.scene_live(&area, &view(&area, 100.0), &live);
+    for (n, clock) in [(0, 1.1), (1, 0.5)] {
+        let today = scene.scene(&area, &view(&area, clock));
+        let x = node_x(&drawn_live, n);
+        assert!((x - node_x(&today, n)).abs() < 1e-5, "object {n}: {x}");
+        assert!((x - clock).abs() < 1e-4, "cpause1 moves 1 m a second: {x} at {clock}");
+    }
+    // Steps of 0.5 and 0.5 pose as one of 1.
+    let (mut a, mut b) = (Live::default(), Live::default());
+    for live in [&mut a, &mut b] {
+        live.add(ObjectKey(1));
+        live.add(ObjectKey(2));
+        live.play(ObjectKey(2), Play::new("run", Mode::Once(Then::Idle)));
+    }
+    scene.step(&area, &mut a, 0.5);
+    scene.step(&area, &mut a, 0.5);
+    scene.step(&area, &mut b, 1.0);
+    let v = view(&area, 0.0);
+    assert_eq!(drawn(&scene.scene_live(&area, &v, &a)), drawn(&scene.scene_live(&area, &v, &b)));
+}
+
+/// A door asked to open plays `opening1` once and holds it; its end and
+/// its event are heard; set open (`set_state(1)`) and stopped, it blends
+/// into its new idle, `opened1`, and stands as a door saved open does.
+#[test]
+fn a_door_opens_is_heard_and_is_set_open() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let mut area =
+        area(&game, vec![object(ObjectKind::Door, 2.0, look("tst_door", "closed"), Some(7))]);
+    let mut scene = AreaScene::new(&gpu, &game, &area);
+    let door = ObjectKey(7);
+    let mut live = Live::default();
+    live.add(door);
+    live.play(door, Play::new("opening1", Mode::Once(Then::Hold)));
+    let v = view(&area, 0.0);
+    let mut notices = scene.step(&area, &mut live, 0.25);
+    assert!((node_x(&scene.scene_live(&area, &v, &live), 0) - 1.25).abs() < 1e-4);
+    notices.extend(scene.step(&area, &mut live, 0.5));
+    assert_eq!(
+        notices,
+        [Notice::Event { object: door, animation: "opening1".into(), name: "hit".into() }]
+    );
+    let notices = scene.step(&area, &mut live, 0.5);
+    assert_eq!(notices, [Notice::Ended { object: door, animation: "opening1".into() }]);
+    // Held at its end.
+    assert!((node_x(&scene.scene_live(&area, &v, &live), 0) - 5.0).abs() < 1e-4);
+    assert_eq!(live.playing(door).map(|p| p.0), Some("opening1"));
+
+    // Its caller sets it open and lets it go back to its idle.
+    let i = area.position_of(door).unwrap();
+    area.objects[i].set_state(1);
+    assert_eq!(
+        (area.objects[i].state, area.objects[i].preview.as_ref().unwrap().idle.as_deref()),
+        (1, Some("opened1"))
+    );
+    scene.update_objects(&gpu, &game, &area, &[i]);
+    live.stop(door);
+    // (Mid-blend from the held end, x 5, into opened1, x 5: no jump.)
+    scene.step(&area, &mut live, 0.2);
+    assert!((node_x(&scene.scene_live(&area, &v, &live), 0) - 5.0).abs() < 1e-4);
+    scene.step(&area, &mut live, 1.0);
+    let open = scene.scene_live(&area, &v, &live);
+    let saved_open = scene.scene(&area, &v);
+    assert!((node_x(&open, 0) - node_x(&saved_open, 0)).abs() < 1e-4);
+
+    // Asked to stand closed: the blend passes from open to closed over
+    // `closed`'s 0.5 s transtime.
+    live.play(door, Play::new("closed", Mode::Loop));
+    scene.step(&area, &mut live, 0.25);
+    let x = node_x(&scene.scene_live(&area, &v, &live), 0);
+    assert!(x > 0.5 && x < 4.5, "halfway between open and closed: {x}");
+    scene.step(&area, &mut live, 0.5);
+    assert!(node_x(&scene.scene_live(&area, &v, &live), 0).abs() < 1e-4);
+}
+
+/// An object's `AnimationReplace` holds through a state change and for
+/// what it is asked to play, as in the game client (Q4): a door whose
+/// `opened1` is `closed` stands shut when set open, and asked for
+/// `opened1` plays `closed`.
+#[test]
+fn a_replaced_animation_stays_replaced() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let replaced = Preview {
+        idle: Some("closed".into()),
+        animation_replace: vec![("opened1".into(), "closed".into())],
+        ..Preview::model("tst_door")
+    };
+    let mut area = area(&game, vec![object(ObjectKind::Door, 2.0, Look::Model(replaced), Some(1))]);
+    area.objects[0].set_state(1);
+    assert_eq!(area.objects[0].preview.as_ref().unwrap().idle.as_deref(), Some("closed"));
+    area.objects[0].set_state(2);
+    assert_eq!(area.objects[0].preview.as_ref().unwrap().idle.as_deref(), Some("opened2"));
+    area.objects[0].set_state(1);
+    let scene = AreaScene::new(&gpu, &game, &area);
+    let v = view(&area, 0.0);
+    assert!(node_x(&scene.scene(&area, &v), 0).abs() < 1e-4, "set open, stands shut");
+    let mut live = Live::default();
+    live.play(ObjectKey(1), Play::new("opened1", Mode::Loop));
+    live.play(ObjectKey(1), Play::new("opened1", Mode::Loop));
+    scene.step(&area, &mut live, 1.0);
+    assert!(node_x(&scene.scene_live(&area, &v, &live), 0).abs() < 1e-4, "opened1 is closed");
+    live.play(ObjectKey(1), Play::new("opened2", Mode::Loop));
+    scene.step(&area, &mut live, 1.0);
+    assert!((node_x(&scene.scene_live(&area, &v, &live), 0) + 5.0).abs() < 1e-4, "opened2 is not");
+}
+
+/// A chest (a dynamic placeable) whose `open` is `close`, as Q4's C2:
+/// set open (1), it stands as `close`; asked to `open`, it plays `close`;
+/// set back to rest (0), its `default`.
+#[test]
+fn a_chest_s_replaced_open_stays_shut() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let chest = Preview {
+        idle: Some("default".into()),
+        animation_replace: vec![("open".into(), "close".into())],
+        ..Preview::model("tst_chest")
+    };
+    let mut area =
+        area(&game, vec![object(ObjectKind::Placeable, 2.0, Look::Model(chest), Some(4))]);
+    area.objects[0].set_state(1);
+    assert_eq!(area.objects[0].state, 1);
+    let mut scene = AreaScene::new(&gpu, &game, &area);
+    let v = view(&area, 0.0);
+    assert!((node_x(&scene.scene(&area, &v), 0) + 3.0).abs() < 1e-4, "set open, stands shut");
+    let mut live = Live::default();
+    live.play(ObjectKey(4), Play::new("open", Mode::Once(Then::Hold)));
+    let notices = scene.step(&area, &mut live, 1.5);
+    assert_eq!(notices, [Notice::Ended { object: ObjectKey(4), animation: "open".into() }]);
+    assert!((node_x(&scene.scene_live(&area, &v, &live), 0) + 3.0).abs() < 1e-4, "open is close");
+    area.objects[0].set_state(0);
+    scene.update_objects(&gpu, &game, &area, &[0]);
+    live.stop(ObjectKey(4));
+    scene.step(&area, &mut live, 0.1);
+    assert!(node_x(&scene.scene_live(&area, &v, &live), 0).abs() < 1e-4, "at rest");
+}
+
+/// A creature asked to `run` plays its model's `crun`, as the creature
+/// models name theirs; a static placeable plays nothing asked of it.
+#[test]
+fn run_is_a_creature_model_s_crun_and_a_static_placeable_stands_still() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let mut still = object(ObjectKind::Placeable, 8.0, look("tst_crit", "cpause1"), Some(2));
+    still.is_static = true;
+    let area = area(
+        &game,
+        vec![object(ObjectKind::Creature, 3.0, look("tst_crit", "cpause1"), Some(1)), still],
+    );
+    let scene = AreaScene::new(&gpu, &game, &area);
+    let mut live = Live::default();
+    for k in [1, 2] {
+        live.play(ObjectKey(k), Play::new("run", Mode::Loop));
+    }
+    let notices = scene.step(&area, &mut live, 0.5);
+    assert!(notices.is_empty(), "{notices:?}");
+    let drawn = scene.scene_live(&area, &view(&area, 0.0), &live);
+    assert!((node_x(&drawn, 0) - 10.0).abs() < 1e-4);
+    assert!(node_x(&drawn, 1).abs() < 1e-4, "a static placeable at its idle's start");
+}
+
+/// A keyed object is picked as it is drawn, in its pose (the client picks
+/// a lying creature against its lying pose: Q6); one not added, at rest.
+#[test]
+fn a_keyed_object_is_picked_by_its_pose() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let area =
+        area(&game, vec![object(ObjectKind::Door, 2.0, look("tst_door", "closed"), Some(1))]);
+    let scene = AreaScene::new(&gpu, &game, &area);
+    // Straight down onto where the opened door's triangle is (x 2 + 5).
+    let ray = Ray { origin: Vec3::new(7.1, 5.1, 10.0), dir: Vec3::NEG_Z };
+    let ray_at_rest = Ray { origin: Vec3::new(2.1, 5.1, 10.0), dir: Vec3::NEG_Z };
+    let mut live = Live::default();
+    live.add(ObjectKey(1));
+    scene.step(&area, &mut live, 0.1);
+    assert_eq!(scene.ray_hit_live(&area, 0, &ray, &live), Some(None));
+    assert!(matches!(scene.ray_hit_live(&area, 0, &ray_at_rest, &live), Some(Some(_))));
+    live.play(ObjectKey(1), Play::new("opened1", Mode::Loop));
+    scene.step(&area, &mut live, 1.0);
+    assert!(matches!(scene.ray_hit_live(&area, 0, &ray, &live), Some(Some(_))));
+    assert_eq!(scene.ray_hit_live(&area, 0, &ray_at_rest, &live), Some(None));
+    // Not as it stands at rest.
+    assert_eq!(scene.ray_hit(&area, 0, &ray), Some(None));
+    let (min, max) = scene.bounds_live(&area, 0, &live);
+    assert!(min.x > 4.0 && max.x < 6.0, "{min} {max}");
+}
+
+/// A keyed object's particles are its own: they stay with it as an object
+/// before it is taken out, and as it is re-dressed with the same base.
+#[test]
+fn particles_follow_the_key() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let fire = |x, k| object(ObjectKind::Placeable, x, look("tst_fire", "default"), Some(k));
+    let mut area = area(&game, vec![fire(2.0, 1), fire(6.0, 2), fire(10.0, 3)]);
+    let mut scene = AreaScene::new(&gpu, &game, &area);
+    let live = Live::default();
+    let mut sims = HashMap::new();
+    let v = view(&area, 0.0);
+    let frame = |scene: &AreaScene, area: &AreaModel, sims: &mut HashMap<_, _>| {
+        scene.particles_live(area, &v, &live, sims, 0.1, Mat4::IDENTITY).0.len()
+    };
+    assert!(frame(&scene, &area, &mut sims) > 0);
+    let keys = |sims: &HashMap<mg_area::SimKey, mg_render::particles::Particles>| {
+        let mut k: Vec<_> = sims.keys().map(|k| format!("{k:?}")).collect();
+        k.sort();
+        k
+    };
+    let before = keys(&sims);
+    assert_eq!(before.len(), 3);
+    // The first taken out: the other two keep theirs, at new places.
+    area.objects.remove(0);
+    scene.remove_object(&area, 0);
+    frame(&scene, &area, &mut sims);
+    assert_eq!(keys(&sims), before[1..], "the others' own, not begun again");
+    // Re-dressed: a part added, the same base keeps its particles.
+    let p = area.objects[0].preview.as_mut().unwrap();
+    p.parts.push(Preview::model("tst_crit").base);
+    scene.update_objects(&gpu, &game, &area, &[0]);
+    frame(&scene, &area, &mut sims);
+    assert_eq!(keys(&sims), before[1..], "a re-dress keeps the base's");
+}
+
+/// What holds still as it was is not posed again (the animated objects
+/// proposal's M3): an object paused, held at a one-shot's end, or a static
+/// placeable keeps the pose its step made (`Usage::posed` counts those
+/// posed anew), and is drawn as it was.
+#[test]
+fn what_holds_still_is_posed_once() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let crit = |x, k| object(ObjectKind::Creature, x, look("tst_crit", "cpause1"), Some(k));
+    let still = Object {
+        is_static: true,
+        ..object(ObjectKind::Placeable, 9.0, look("tst_chest", "default"), Some(3))
+    };
+    let area = area(&game, vec![crit(3.0, 1), crit(6.0, 2), still]);
+    let scene = AreaScene::new(&gpu, &game, &area);
+    let mut live = Live::default();
+    for k in 1..=3 {
+        live.add(ObjectKey(k));
+    }
+    let v = view(&area, 0.0);
+    scene.step(&area, &mut live, 0.1);
+    assert_eq!(scene.usage().posed, 3, "each posed once at first");
+    scene.scene_live(&area, &v, &live);
+    scene.step(&area, &mut live, 0.1);
+    assert_eq!(scene.usage().posed, 2, "the static placeable stands as it stood");
+    // Paused: as it was, the pose the same one.
+    live.pause(ObjectKey(1), true);
+    scene.step(&area, &mut live, 0.1);
+    let before = drawn(&scene.scene_live(&area, &v, &live));
+    scene.step(&area, &mut live, 0.1);
+    assert_eq!(scene.usage().posed, 1, "the paused one not posed");
+    let after = scene.scene_live(&area, &v, &live);
+    assert_eq!(drawn(&after)[0], before[0], "drawn as it was");
+    assert_ne!(drawn(&after)[1], before[1], "the other plays on");
+    // Held at a one-shot's end: posed while it plays, then no more.
+    live.play(ObjectKey(2), Play::new("crun", Mode::Once(Then::Hold)));
+    scene.step(&area, &mut live, 2.0);
+    scene.step(&area, &mut live, 0.1);
+    assert_eq!(scene.usage().posed, 0, "held at its end");
+    // Asked to play again, posed again.
+    live.pause(ObjectKey(1), false);
+    scene.step(&area, &mut live, 0.1);
+    assert_eq!(scene.usage().posed, 1);
+}
+
+/// What the camera does not see is not posed (`View::sight`,
+/// `AreaScene::step_seen`), but stays in the scene, so that its shadow
+/// falls where it did: a keyed object as its last step in sight left it,
+/// its time running on, posed where it is again once seen; another object
+/// as it stands at its idle's start.
+#[test]
+fn what_is_out_of_sight_is_not_posed_and_stays_drawn() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let crit = |x, k| object(ObjectKind::Creature, x, look("tst_crit", "cpause1"), k);
+    let area = area(&game, vec![crit(3.0, Some(1)), crit(40.0, Some(2)), crit(60.0, None)]);
+    let scene = AreaScene::new(&gpu, &game, &area);
+    // (A narrow camera on the first.)
+    let camera = mg_render::Camera {
+        eye: Vec3::new(3.0, -10.0, 2.0),
+        target: Vec3::new(3.0, 5.0, 0.0),
+        fov_y: 0.3,
+        near: 0.1,
+        far: 100.0,
+    };
+    let sight = mg_area::Sight::of(&camera, 1.0);
+    let v = View { sight: Some(sight), ..view(&area, 0.7) };
+    let mut live = Live::default();
+    live.add(ObjectKey(1));
+    live.add(ObjectKey(2));
+    scene.step_seen(&area, &mut live, 0.5, Some(&sight));
+    assert_eq!(scene.usage().posed, 2, "posed once where it had no pose");
+    let at_first = node_x(&scene.scene_live(&area, &v, &live), 1);
+    scene.step_seen(&area, &mut live, 0.5, Some(&sight));
+    let s = scene.scene_live(&area, &v, &live);
+    assert_eq!(scene.usage().posed, 1, "the one in sight posed; the scene posed none");
+    assert!((node_x(&s, 0) - 1.0).abs() < 1e-4, "{}", node_x(&s, 0));
+    assert_eq!(node_x(&s, 1), at_first, "out of sight: as it was");
+    assert_eq!(of(&s, 1).len(), 1, "still drawn");
+    assert_eq!(live.player(ObjectKey(2)).map(|p| p.time()), Some(1.0), "its time runs on");
+    // The unkeyed one out of sight: at its idle's start, not at the view's
+    // time; without the sight, at the view's.
+    assert!(node_x(&s, 2).abs() < 1e-6, "{}", node_x(&s, 2));
+    let unseen = View { sight: None, ..v };
+    assert!((node_x(&scene.scene_live(&area, &unseen, &live), 2) - 0.7).abs() < 1e-4);
+    // Without the sight, every object is posed, as `step` does.
+    scene.step(&area, &mut live, 0.25);
+    assert_eq!(scene.usage().posed, 3, "the two stepped, and the one the last scene posed");
+    assert!((node_x(&scene.scene_live(&area, &v, &live), 1) - 1.25).abs() < 1e-4);
+}
+
+/// A time kept for days stays as fine as a minute's: a loop comes round at
+/// its length, every event heard once; a creature whose base lacks its
+/// idle and whose part has it (`invis_cr_030` carrying `c_cat`) comes
+/// round at the part's, and a frame's step still moves it a frame on.
+#[test]
+fn a_time_kept_for_days_stays_fine() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let carried = Preview {
+        idle: Some("cpause1".into()),
+        parts: vec![mg_preview::Part { animated: true, ..Preview::model("tst_crit").base }],
+        ..Preview::model("tst_chest")
+    };
+    let area = area(
+        &game,
+        vec![
+            object(ObjectKind::Creature, 3.0, Look::Model(carried), Some(1)),
+            object(ObjectKind::Door, 8.0, look("tst_door", "closed"), Some(2)),
+        ],
+    );
+    let scene = AreaScene::new(&gpu, &game, &area);
+    let mut live = Live::default();
+    live.add(ObjectKey(1));
+    live.play(ObjectKey(2), Play::new("opening1", Mode::Loop));
+    // Three days in steps of a quarter of an hour and a quarter second.
+    let (step, steps) = (900.25f32, 288);
+    let mut hits = 0;
+    for _ in 0..steps {
+        hits += scene
+            .step(&area, &mut live, step)
+            .iter()
+            .filter(|n| matches!(n, Notice::Event { .. }))
+            .count();
+    }
+    let days = f64::from(step) * f64::from(steps);
+    assert!(days > 3.0 * 86_400.0);
+    // (The door's `hit`, half a second into each second.)
+    assert_eq!(hits as f64, (days - 0.5).floor() + 1.0, "every event once");
+    let (_, door) = live.playing(ObjectKey(2)).unwrap();
+    assert!((f64::from(door) - days % 1.0).abs() < 1e-3, "{door}");
+    // (The part's `cpause1`: 2 s.)
+    let cat = live.player(ObjectKey(1)).unwrap().time();
+    assert!(cat < 2.0 && (f64::from(cat) - days % 2.0).abs() < 1e-3, "{cat}");
+    let v = view(&area, 0.0);
+    let part_x = |live: &Live| {
+        of(&scene.scene_live(&area, &v, live), 0)[1].pose.as_ref().unwrap()[1].w_axis.x
+    };
+    let mut last = part_x(&live);
+    for _ in 0..4 {
+        scene.step(&area, &mut live, 1.0 / 144.0);
+        let x = part_x(&live);
+        // (`cpause1` moves the body a metre a second.)
+        assert!((x - last - 1.0 / 144.0).abs() < 1e-4, "a frame on: {last} to {x}");
+        last = x;
+    }
+}
+
+/// A keyed creature's dangly mesh swings as its animation moves the
+/// node it hangs from (`Composed::swing`, stepped by `step`), not as the
+/// creature moves through the world (the client's rule): moved a metre
+/// east, it is drawn as its model has it; its `step` putting the node a
+/// metre east, the strip's foot is drawn left behind, its top on the
+/// node; held still, it comes to rest and is drawn as an empty `Live`
+/// draws it; out of sight it settles. An unkeyed one never swings.
+#[test]
+fn a_dangly_mesh_swings_as_its_animation_moves_it() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let cape = |x, k| object(ObjectKind::Creature, x, look("tst_cape", "cpause1"), k);
+    let mut area = area(&game, vec![cape(3.0, Some(1)), cape(8.0, None)]);
+    let scene = AreaScene::new(&gpu, &game, &area);
+    let mut live = Live::default();
+    live.add(ObjectKey(1));
+    let v = view(&area, 0.0);
+    let foot = |s: &Scene| {
+        let state = of(s, 0)[0].state.clone()?;
+        let v = state.meshes[0].vertices.clone()?;
+        Some((v[0].pos, v[2].pos))
+    };
+    let dt = 1.0 / 60.0;
+    scene.step(&area, &mut live, dt);
+    let s = scene.scene_live(&area, &v, &live);
+    assert_eq!(foot(&s), None, "standing still: drawn as its model has it");
+    assert_eq!(drawn(&s), drawn(&scene.scene_live(&area, &v, &Live::default())));
+    // A metre east at once through the world: nothing swings.
+    area.objects[0].position.x += 1.0;
+    scene.step(&area, &mut live, dt);
+    let s = scene.scene_live(&area, &v, &live);
+    assert_eq!(foot(&s), None, "moved through the world: drawn as its model has it");
+    assert!(!live.swing(ObjectKey(1)).unwrap().swung());
+    // Its animation puts the node a metre east at once.
+    live.play(ObjectKey(1), Play::new("step", Mode::Loop));
+    scene.step(&area, &mut live, dt);
+    let s = scene.scene_live(&area, &v, &live);
+    let (top, low) = foot(&s).expect("the strip swings");
+    assert_eq!(top, [0.0, 0.0, 0.0], "its top is on its node");
+    let reach = 1.0 - 128.0 / 255.0;
+    assert!(low[0] < -1e-3 && low[0] >= -reach - 1e-4, "its foot lags, within reach: {low:?}");
+    assert!(live.swing(ObjectKey(1)).is_some_and(|s| s.swung()));
+    assert!(of(&s, 1)[0].state.is_none(), "the unkeyed one stands as it is");
+    // Held still, it comes to rest.
+    for _ in 0..1200 {
+        scene.step(&area, &mut live, dt);
+    }
+    let s = scene.scene_live(&area, &v, &live);
+    assert_eq!(foot(&s), None, "at rest again");
+    assert!(!live.swing(ObjectKey(1)).unwrap().swung());
+    // Moved by its idle again, then out of sight: it settles, to start on
+    // its mesh once seen.
+    live.play(ObjectKey(1), Play::new("cpause1", Mode::Loop));
+    scene.step(&area, &mut live, dt);
+    assert!(live.swing(ObjectKey(1)).unwrap().swung());
+    let camera = mg_render::Camera {
+        eye: Vec3::new(40.0, -10.0, 2.0),
+        target: Vec3::new(40.0, 5.0, 0.0),
+        fov_y: 0.3,
+        near: 0.1,
+        far: 100.0,
+    };
+    let sight = mg_area::Sight::of(&camera, 1.0);
+    scene.step_seen(&area, &mut live, dt, Some(&sight));
+    assert!(!live.swing(ObjectKey(1)).unwrap().swung(), "out of sight: settled");
+}

@@ -175,6 +175,20 @@ impl Binding {
         let nodes = Nodes::of(model, None);
         anims.into_iter().map(|(a, scale)| nodes.bind(model, a, Some(scale))).collect()
     }
+
+    /// `anim` played by `model` as [`pose_scaled`] binds it (`scale`: the
+    /// scale through the chain of supermodels), to be kept and played
+    /// again with [`Playing::new`]: binding is most of what posing a body
+    /// costs.
+    pub fn scaled(model: &Model, anim: &Animation, scale: f32) -> Binding {
+        Nodes::of(model, None).bind(model, anim, Some(scale))
+    }
+
+    /// `anim` played by `model` worn by another, as [`pose_worn`] binds it
+    /// (`scale`: the wearer's).
+    pub fn worn(model: &Model, anim: &Animation, scale: f32) -> Binding {
+        Nodes::of(model, Some(scale)).bind(model, anim, None)
+    }
 }
 
 /// A model's nodes as an animation's are bound to them: by number, if
@@ -354,7 +368,13 @@ pub fn locals_layers(model: &Model, layers: &[&Animation], t: f32) -> Vec<Local>
 /// model has no scale of its own, sits on an elf's shoulders, not at a
 /// human's height.
 pub fn pose_worn(model: &Model, anim: &Animation, t: f32, scale: f32) -> Vec<Mat4> {
-    Playing::unbound(model, &[anim], t, Some(scale), None).pose(model)
+    compose(model, &locals_worn(model, anim, t, scale))
+}
+
+/// [`pose_worn`]'s transforms relative to their parents (what a blend
+/// from one pose to another works on: [`blend`]).
+pub fn locals_worn(model: &Model, anim: &Animation, t: f32, scale: f32) -> Vec<Local> {
+    Playing::unbound(model, &[anim], t, Some(scale), None).locals(model)
 }
 
 /// [`pose`] of an animation found through the model's chain of
@@ -364,7 +384,12 @@ pub fn pose_worn(model: &Model, anim: &Animation, t: f32, scale: f32) -> Vec<Mat
 /// takes the model's own scale alone. The model's own animation is played
 /// as keyed, whatever `scale` says.
 pub fn pose_scaled(model: &Model, anim: &Animation, t: f32, scale: f32) -> Vec<Mat4> {
-    Playing::unbound(model, &[anim], t, None, Some(scale)).pose(model)
+    compose(model, &locals_scaled(model, anim, t, scale))
+}
+
+/// [`pose_scaled`]'s transforms relative to their parents.
+pub fn locals_scaled(model: &Model, anim: &Animation, t: f32, scale: f32) -> Vec<Local> {
+    Playing::unbound(model, &[anim], t, None, Some(scale)).locals(model)
 }
 
 /// [`pose_scaled`] of several animations played together (see
@@ -372,18 +397,28 @@ pub fn pose_scaled(model: &Model, anim: &Animation, t: f32, scale: f32) -> Vec<M
 /// arm raised for a torch), each at its own scale through the chain of
 /// supermodels.
 pub fn pose_layers_scaled(model: &Model, layers: &[(&Animation, f32)], t: f32) -> Vec<Mat4> {
+    compose(model, &locals_layers_scaled(model, layers, t))
+}
+
+/// [`pose_layers_scaled`]'s transforms relative to their parents.
+pub fn locals_layers_scaled(model: &Model, layers: &[(&Animation, f32)], t: f32) -> Vec<Local> {
     let bound = Binding::all_scaled(model, layers.iter().copied());
     let layers: Vec<(&Animation, &Binding)> = layers.iter().map(|(a, _)| *a).zip(&bound).collect();
-    Playing::new(model, &layers, t).pose(model)
+    Playing::new(model, &layers, t).locals(model)
 }
 
 /// [`pose_worn`] of several animations played together (see
 /// [`pose_layers`]), each at its own scale (the wearer's for it).
 pub fn pose_worn_layers(model: &Model, layers: &[(&Animation, f32)], t: f32) -> Vec<Mat4> {
+    compose(model, &locals_worn_layers(model, layers, t))
+}
+
+/// [`pose_worn_layers`]'s transforms relative to their parents.
+pub fn locals_worn_layers(model: &Model, layers: &[(&Animation, f32)], t: f32) -> Vec<Local> {
     let bound: Vec<Binding> =
         layers.iter().map(|(a, s)| Nodes::of(model, Some(*s)).bind(model, a, None)).collect();
     let layers: Vec<(&Animation, &Binding)> = layers.iter().map(|(a, _)| *a).zip(&bound).collect();
-    Playing::new(model, &layers, t).pose(model)
+    Playing::new(model, &layers, t).locals(model)
 }
 
 /// The rest pose's transforms relative to their parents.
@@ -463,9 +498,11 @@ pub struct Lamp {
     pub multiplier: f32,
     pub ambient_only: bool,
     pub priority: u32,
-    /// Its node's `shadow` flag, and its `verticaldisplacement`.
+    /// Its node's `shadow` flag, its `verticaldisplacement` and its
+    /// `shadowradius` (its radius where it has none).
     pub shadow: bool,
     pub lift: f32,
+    pub shadow_radius: f32,
 }
 
 impl Lamp {
@@ -499,7 +536,7 @@ impl Lamp {
             self.ambient_only,
             self.priority,
         );
-        Some(light.casting(self.shadow, radius, self.lift))
+        Some(light.casting(self.shadow, radius, self.lift, self.shadow_radius))
     }
 }
 
@@ -560,6 +597,8 @@ impl Playing<'_> {
         let mult_len = value("multiplier", &mut mult_buf);
         let mut lift_buf = [0.0; 4];
         let lift_len = value("verticaldisplacement", &mut lift_buf);
+        let mut shadow_buf = [0.0; 4];
+        let shadow_len = value("shadowradius", &mut shadow_buf);
         let lower = n.name.to_ascii_lowercase();
         let main = if lower.ends_with("ml1") {
             Some(0)
@@ -568,6 +607,7 @@ impl Playing<'_> {
         } else {
             None
         };
+        let radius = if radius_len >= 1 { radius_buf[0] } else { 5.0 };
         Lamp {
             at: node_position(pose, i),
             main,
@@ -576,12 +616,17 @@ impl Playing<'_> {
             } else {
                 Vec3::ONE
             },
-            radius: if radius_len >= 1 { radius_buf[0] } else { 5.0 },
+            radius,
             multiplier: if mult_len >= 1 { mult_buf[0] } else { 1.0 },
             ambient_only: l.ambient_only,
             priority: l.priority.clamp(1, 5),
             shadow: l.shadow,
             lift: if lift_len >= 1 { lift_buf[0] } else { 0.0 },
+            shadow_radius: if shadow_len >= 1 && shadow_buf[0] > 0.0 {
+                shadow_buf[0]
+            } else {
+                radius
+            },
         }
     }
 
@@ -618,7 +663,7 @@ impl Playing<'_> {
     }
 }
 
-/// Cached rest upload and normal smoothing equivalence classes for a [`GpuMesh`]
+/// Cached rest upload and normal smoothing equivalence classes for a [`crate::model::GpuMesh`]
 /// so animated vertex updates avoid rebuilding topology each frame.
 #[derive(Debug)]
 pub struct AnimMeshCache {
@@ -743,6 +788,7 @@ mod tests {
             priority: 2,
             shadow: false,
             lift: 0.0,
+            shadow_radius: radius,
         }
     }
 
@@ -773,6 +819,7 @@ mod tests {
         let casting =
             |radius: f32| at(Lamp { shadow: true, lift: 3.0, ..lamp(Vec3::ONE, radius, 1.0) });
         assert!(casting(10.0).casts_shadows && casting(10.0).shadow_lift == 3.0);
+        assert_eq!(casting(10.0).shadow_radius, 10.0);
         assert!(!casting(7.0).casts_shadows && !at(lamp(Vec3::ONE, 10.0, 1.0)).casts_shadows);
         // A main light keeps the engine's radius, times its multiplier (the
         // game's tiles have 1).

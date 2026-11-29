@@ -4764,6 +4764,80 @@ fn script_reference_layouts() {
     }
 }
 
+/// A builder's reports on 5.5.0: a script's window with its Reference
+/// dragged to its least (the names cut short), its Replace Text window
+/// after a search that found nothing (the footer's red note), the
+/// header's Reference Pane switch at 600, and the pane hidden.
+#[test]
+#[ignore]
+fn script_reports_5_5_0() {
+    mg_testkit::gpu::hold();
+    let root = mg_testkit::corpus!();
+    let dir = mg_testkit::scratch_dir("screens-script-5-5-0");
+    let mut m = mg_module::Module::new();
+    let mut info = mg_gff::Gff::new(*b"IFO ");
+    info.root.set("Mod_Name", mg_gff::Value::String(b"x".to_vec()));
+    m.set_info(&info).unwrap();
+    let key = ResKey::parse("hello", ResType::NSS).unwrap();
+    m.set(key, b"void main()\n{\n    ActionMoveToObject(OBJECT_SELF);\n}\n".to_vec());
+    let path = dir.join("s.mod");
+    m.save_as(&mg_module::ModuleLocation::Archive(path.clone())).unwrap();
+    let script = mg_ui::Tab::Script(key);
+    let mut app =
+        Moonglow::new(Some(GameInstall::new(&root, None, "en")), Box::new(NoDialogs::default()));
+    app.open_module(&path);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .wgpu()
+        .build_ui_state(|ui, app: &mut Moonglow| app.ui(ui), app);
+    h.run();
+    h.state_mut().actions.push(mg_ui::Action::OpenTab(script.clone()));
+    h.run_steps(5);
+    place(&mut h, &script, (60.0, 60.0), (900.0, 600.0));
+    h.run_steps(8);
+    // (Reference's edge dragged far to the right: to its least.)
+    let edge = {
+        let body = h.get_by_label(mg_ui::SCRIPT_REFERENCE);
+        body.get_by_role(egui::accesskit::Role::TextInput).rect().left() - 8.0
+    };
+    let from = egui::pos2(edge, 400.0);
+    let to = from + egui::vec2(500.0, 0.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(from));
+    h.run();
+    h.event(button(from, true));
+    h.run();
+    for i in 1..=10 {
+        h.event(egui::Event::PointerMoved(from.lerp(to, i as f32 / 10.0)));
+        h.run();
+    }
+    h.event(button(to, false));
+    h.run_steps(5);
+    shoot(&mut h, &dir, "script-reference-least");
+    // Replace Text, a search of nothing.
+    h.state_mut().script_tools.jump = Some((key, 0));
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::R);
+    h.run_steps(3);
+    h.state_mut().script_tools.search.find = "nowhere".into();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(5);
+    shoot(&mut h, &dir, "script-replace-not-found");
+    h.state_mut().script_tools.search.open = false;
+    place(&mut h, &script, (60.0, 60.0), (600.0, 600.0));
+    h.run_steps(8);
+    shoot(&mut h, &dir, "script-header-600");
+    h.state_mut().settings.hide_script_reference = true;
+    h.run_steps(5);
+    shoot(&mut h, &dir, "script-reference-hidden");
+}
+
 /// M4's U12 review: the script's header with OK and Cancel at its end, As
 /// Tabs at 1600 and at 420 (the header's least: Save, Compile, More, OK,
 /// Cancel), and Help over the game's own functions whose documentation
@@ -18488,4 +18562,92 @@ fn export_changed_resources() {
     h.state_mut().actions.push(mg_ui::Action::ExportChangedDialog);
     settle(&mut h);
     shoot(&mut h, &dir, "export-changed-resources");
+}
+
+/// Floating windows minimized to the Status Bar (docs/manual/02-main-window.md):
+/// Chapter 1's `map_m1q1a` at 1600 by 900, a script and a creature's
+/// Properties floating over it (`minimize-before`); both minimized, their
+/// chips after the hints, before the counts (`minimize-after`); at 1000 wide the hints given way
+/// (`minimize-1000`); at 560 the chips' icons alone (`minimize-560`).
+#[test]
+#[ignore]
+fn minimized_windows() {
+    mg_testkit::gpu::hold();
+    let root = mg_testkit::corpus!();
+    let dir = mg_testkit::output_dir("screens");
+    let rs = egui_kittest::wgpu::create_render_state(
+        mg_ui::graphics_setup(egui_kittest::wgpu::default_wgpu_setup()),
+        egui_wgpu::RendererOptions::PREDICTABLE,
+    );
+    let path = root.join("data/nwm/Chapter1.nwm");
+    let module = mg_module::Module::open(&path).unwrap();
+    let script = *module.keys_of(ResType::NSS).min().unwrap();
+    let creature = *module.keys_of(ResType::UTC).min().unwrap();
+    let mut app =
+        Moonglow::new(Some(GameInstall::new(&root, None, "en")), Box::new(NoDialogs::default()));
+    app.set_render_state(rs.clone());
+    app.settings.hide_log = true;
+    app.open_module(&path);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1600.0, 900.0))
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+        .build_ui_state(|ui, app: &mut Moonglow| app.ui(ui), app);
+    h.run_steps(3);
+    let area = mg_core::ResRef::from_str("map_m1q1a").unwrap();
+    h.state_mut().actions.push(mg_ui::Action::OpenTab(mg_ui::Tab::Area(area)));
+    h.run_steps(30);
+    let tabs = [mg_ui::Tab::Script(script), mg_ui::Tab::Blueprint(creature)];
+    for tab in &tabs {
+        h.state_mut().actions.push(mg_ui::Action::OpenTab(tab.clone()));
+        h.run_steps(20);
+    }
+    shoot(&mut h, &dir, "minimize-before");
+    for tab in &tabs {
+        h.state_mut().actions.push(mg_ui::Action::MinimizeWindow(tab.clone(), true));
+        h.run_steps(10);
+    }
+    assert_eq!(h.state().minimized_windows().len(), 2);
+    shoot(&mut h, &dir, "minimize-after");
+    // (The hints give way first, then the chips' words.)
+    h.set_size(egui::vec2(1000.0, 900.0));
+    h.run_steps(20);
+    shoot(&mut h, &dir, "minimize-1000");
+    h.set_size(egui::vec2(560.0, 900.0));
+    h.run_steps(20);
+    shoot(&mut h, &dir, "minimize-560");
+}
+
+/// The Left Dock beside an area with the Outliner shown and folded to its
+/// header by its chevron (Taro49's report, the owner's ruling of
+/// 2026-11-28, option B), Chapter1's 113 areas in the tree: the window
+/// whole (`window_<name>.png`) and the dock cropped (`dock_<name>.png`)
+/// in `screens/outliner-fold/`.
+#[test]
+#[ignore]
+fn shell_outliner_folded() {
+    mg_testkit::gpu::hold();
+    let root = mg_testkit::corpus!();
+    let dir = mg_testkit::output_dir("screens").join("outliner-fold");
+    std::fs::create_dir_all(picture_dir(&dir)).unwrap();
+    let size = egui::vec2(1600.0, 1000.0);
+    let mut h = shell_with_area(&root, size);
+    unfold_left_dock(&mut h);
+    for (name, chevron) in [("shown", None), ("folded", Some(mg_ui::FOLD_OUTLINER))] {
+        if let Some(chevron) = chevron {
+            h.get_by_label(mg_ui::OUTLINER).get_by_label(chevron).click();
+            frames_until(&mut h, "the Outliner folded", |h| {
+                h.query_by_label(mg_ui::UNFOLD_OUTLINER).is_some()
+            });
+        }
+        h.hover_at(egui::pos2(800.0, 500.0));
+        h.run_steps(10);
+        shoot(&mut h, &dir, &format!("window_{name}"));
+        let dock = h.state().left_dock_rect().expect("the Left Dock");
+        let image = h.render().expect("render");
+        let ppp = image.width() as f32 / size.x;
+        let (x, y) = ((dock.left() * ppp) as u32, (dock.top() * ppp) as u32);
+        let (w, hh) = ((dock.width() * ppp) as u32, (dock.height() * ppp) as u32);
+        let crop = image::imageops::crop_imm(&image, x, y, w, hh).to_image();
+        crop.save(picture_dir(&dir).join(format!("dock_{name}.png"))).unwrap();
+    }
 }

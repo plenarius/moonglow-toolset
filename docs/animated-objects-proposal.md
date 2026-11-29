@@ -1,10 +1,10 @@
 ---
 type: Proposal
 title: 'Animated objects in the area scene: a proposal'
-description: How mg-area's AreaScene could play each object's own animation for a game client (Moonglow Client's request) - the cut between crates (a GPU-free player and the visual effects' rows in mg-preview, a per-object pose with transitions on Composed, the run-time state held by the caller beside the scene and keyed by a key of the caller's), one section for each of the eight capabilities asked with its API sketch and cost, how the run-time state relates to the saved AnimationState, the viewer's part, the migration of today's idle animation, the tests and client comparisons, risks, open questions and milestones after 5.5.0.
+description: How mg-area's AreaScene could play each object's own animation for a game client (Moonglow Client's request) - the cut between crates (a GPU-free player and the visual effects' rows in mg-preview, a per-object pose with transitions on Composed, the run-time state held by the caller beside the scene and keyed by a key of the caller's), one section for each of the eight capabilities asked with its API sketch and cost, how the run-time state relates to the saved AnimationState, the viewer's part, the migration of today's idle animation, the tests and client comparisons, risks, open questions and milestones after 5.5.0; and dangly meshes swung in Composed by the client's rule, as read in the client.
 tags: [proposal, animation, mg-area, mg-preview, mg-render, moonglow-client, moonglow-viewer, visual-effects]
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-11-27T09:05:39Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-11-29T01:23:12Z }
 sources:
   - id: request
     resource: '~/Projects/moonglow-client, branch main at b6d7bbb: docs/research/stage-for-a-client.md, the section "Draft request for Moonglow Toolset" (a draft Finding, read at the client''s pin v5.4.0)'
@@ -18,6 +18,9 @@ sources:
   - id: render
     resource: crates/mg-render/src/anim.rs, scene.rs (Instance), renderer.rs (bones from Instance::pose), particles.rs, dangly.rs, reach.rs (Frustum) at develop 321a1ef2
     title: The renderer's animation primitives, instances, skinning and particles
+  - id: dangly-readings
+    resource: crates/mg-corpus-tests/tests/client_render/dangly.rs (reading_dangly_strips, reading_dangly_limits, reading_dangly_on_a_walker, reading_dangly_stock_walkers), run 2026-11-28 on 89.8193.37
+    title: The client's dangly meshes read
   - id: mgv-stage
     resource: '~/Projects/moonglow-viewer at b81b03e (on toolset tag v5.4.0): crates/mgv-stage/src/lib.rs, actor.rs, vfx.rs, subject.rs; crates/mgv-library/src/lib.rs'
     title: Moonglow Viewer's stage
@@ -47,7 +50,12 @@ Moonglow Client asked for creatures, doors and placeables in an
 `AreaScene` that animate as a server tells them.[^request] It asked for
 eight capabilities. The cut between crates is ours to decide. This
 proposal answers each of the eight, says where each part lives, and gives
-an order to build it in after 5.5.0. Nothing here has been built.
+an order to build it in after 5.5.0. M0 (the measures and the client's
+readings) and M1 (the player and the pose) are built: see
+[Built so far](#built-so-far-m0-and-m1-2026-11-28). M2 (the objects
+live in the area) is built too: see
+[M2 as built](#m2-as-built-live-in-the-area-2026-11-28). M3 (the cost)
+is built: see [M3 as built](#m3-as-built-the-cost-2026-11-28).
 
 **Marks.** *Read* means read in the code at develop `321a1ef2` (the
 viewer at `b81b03e`). *Inferred* means reasoned from the code but not run.
@@ -130,32 +138,60 @@ door has `opening1`, `closing1`, `opening2` and others.[^door-model]
 Blends of two loops by weight come later, in the same `Pose`.
 
 ```rust
-// mg_preview::play (no GPU, no feature)
+// mg_preview::play (no GPU, no feature): built in M1 as sketched here
 pub enum Then { Loop, Hold, Next(String), Idle }
 pub enum Mode { Loop, Once(Then) }
 pub struct Play { pub animation: String, pub mode: Mode, pub speed: f32, pub start: f32 }
-pub struct Player { /* playing, time, speed, queue */ }
+impl Play { pub fn new(animation: impl Into<String>, mode: Mode) -> Play; } // speed 1, start 0
+pub enum Heard { Ended { animation: String }, Event { animation: String, name: String } }
+pub struct Player { /* what plays (None: the idle), its time, speed, queue, blend */ }
 impl Player {
-    pub fn play(&mut self, play: Play);
+    pub fn new() -> Player;                  // the idle, from its start
+    pub fn play(&mut self, play: Play);      // drops the queue
     pub fn queue(&mut self, play: Play);
+    pub fn stop(&mut self);                  // back to the idle, blended
     pub fn set_speed(&mut self, speed: f32);
     pub fn restart(&mut self);
     pub fn pause(&mut self, paused: bool);
-    pub fn now(&self) -> Option<(&str, f32)>;
-    /// `find` looks a name up in the model and its supermodels.
-    pub fn step<'a>(&mut self, dt: f32, find: &dyn Fn(&str) -> Option<&'a Animation>,
+    pub fn now(&self) -> Option<(&str, f32)>; // None while the idle plays
+    pub fn animation(&self) -> Option<&str>;
+    pub fn time(&self) -> f32;               // the idle's too
+    pub fn blend_weight(&self) -> Option<f32>;
+    pub fn changes(&self) -> u64;            // moves when what plays changes
+    /// `find` looks a name up in the model and its supermodels; `None` is the idle.
+    pub fn step<'a>(&mut self, dt: f32, find: &dyn Fn(Option<&str>) -> Option<&'a Animation>,
                     heard: &mut Vec<Heard>);
 }
 
 // mg_preview::compose (feature render)
-pub struct Pose { /* locals: the base's, then each animated part's */ }
+pub struct Pose { /* nodes and locals: the base's, then each animated part's */ }
+impl Pose { pub fn base(&self) -> &[Mat4]; }
 impl Composed {
     pub fn sample(&self, animation: Option<&str>, t: f32) -> Pose;
     pub fn blend(&self, from: &Pose, to: &Pose, f: f32) -> Pose;
     pub fn instances_posed(&self, pose: &Pose, animation: Option<&str>, t: f32,
                            transform: Mat4) -> Vec<Instance>;
+    pub fn stance_posed(&self, pose: &Pose) -> Stance;
+    pub fn animation(&self, name: Option<&str>) -> Option<&Animation>; // None: the idle
 }
 ```
+
+**As built (M1, 2026-11-28).** Two changes from the first sketch:
+
+- `step`'s `find` takes `Option<&str>`, `None` being the object's idle.
+  The `Player` keeps no copy of the idle's name (the look holds it, and
+  `set_state` changes it), yet a blend back to the idle needs the idle's
+  `transtime`: the caller's lookup answers for it
+  (`|n| composed.animation(n)`).
+- The `Player` holds no pose: it says how far a blend is
+  (`blend_weight`) and when what plays changed (`changes`), and the
+  caller keeps the pose it drew last as the blend's start (the example
+  in `compose.rs`'s module documentation; `Live` in M2). An object back
+  in its idle starts it from its beginning, and a loop with something
+  queued plays its round out first: neither was read in the game.
+
+The client's own `Play` has no `start`; `Play::new` fills it (and the
+speed) for a literal written without them.
 
 `instances(animation, t, transform)` becomes
 `instances_posed(&self.sample(animation, t), …)`: one rule for both.
@@ -309,6 +345,9 @@ extra. *Inferred from `part_pose`.*
 
 ## 5. Visual effects on hooks, by the caller's key
 
+*As built in M4, with the size, hook and location rules the client
+showed: "M4 as built" below.*
+
 **Answer.** Move the viewer's rows, hooks and sequences into
 `mg_preview::vfx`, GPU-free and reading `visualeffects.2da` through
 `GameData`. An applied effect is a small set of `Composed` effect models
@@ -357,8 +396,9 @@ key, (object id, row), becomes `ObjectKey` plus `EffectKey`.
 Effects' particles are keyed by object, effect and source. They must
 **not run ahead** when new: `PARTICLES_AHEAD` would spend an impact's
 burst before the first frame (*inferred from the code*). Effects' light
-nodes join the area's lights. Whether effect models cast the sun's
-shadows in the client is *unread*: a reading decides the flag. Beams,
+nodes join the area's lights. Effect models cast the sun's
+shadows in the client (read in M0, open question 7), so they go into the
+shadow pass as any object's model does, by their meshes' `shadow` flag. Beams,
 projectiles and `progfx` are not asked and not proposed.
 
 **Cost.** Loading happens once per effect model, at application. Each
@@ -417,9 +457,12 @@ October's work, down from 1.2. The area view redraws for animation every
 40 ms (`ANIMATION_STEP`), not every frame.[^frames] A client draws every
 frame, so its whole scene cost counts each time.
 
-**Unmeasured.** How long one part-based creature takes to pose, and so
-how many fit. This is the first thing to measure (M0 below), before 2
-and 3 are built.
+**Measured in M0** (2026-11-28; the table in
+[Built so far](#built-so-far-m0-and-m1-2026-11-28)): about 11 µs a
+body of parts, 8.5 µs for the game's mix of creatures, linear in the
+count. Most of a base's cost is binding its animation to its nodes
+again at each call: a cache of the bindings comes before measures 2
+and 3.
 
 Sharing one pose among creatures with the same look, animation and time
 (as tiles share theirs) works only while they play in step. A client
@@ -440,6 +483,763 @@ Nothing depends on mgv-library. The viewer passes its `Library`'s
 `game()` and `|n| lib.model(n)`.
 
 **Cost.** None beyond what is loaded.
+
+## Built so far: M0 and M1 (2026-11-28)
+
+**M0, the cost of posing (measured).** mg-preview's
+`posing_stock_creatures_costs_a_frame` (ignored; release, under the quiet
+lock): the game's creature blueprints spread evenly over all 1,582 (of
+300, 65 have parts) and its 349 bodies of parts, each standing in its idle
+at a phase of its own, posed every frame through `Composed::instances`
+and drawn at 3440×1440 (4x MSAA, the game's shaders, no tiles, shadows
+or particles). Medians of 600 frames, three runs:
+
+| Creatures | Instances | Posed | A creature | Draws encoded | The frame |
+| --- | --- | --- | --- | --- | --- |
+| 50 of the game's | 134 | 0.38–0.40 ms | 7–8 µs | 0.52 ms | 0.9 ms |
+| 150 of the game's | 400 | 1.1–1.2 ms | 7–8 µs | 1.45 ms | 2.6–2.7 ms |
+| 300 of the game's | 818 | 2.5–2.7 ms | 8.5–8.9 µs | 3.2–3.4 ms | 5.8–6.1 ms |
+| 50 bodies of parts | 404 | 0.46–0.48 ms | 9.5 µs | 0.68 ms | 1.2 ms |
+| 150 bodies of parts | 1,198 | 1.5 ms | 10 µs | 1.75 ms | 3.2–3.3 ms |
+| 300 bodies of parts | 2,382 | 3.3–3.4 ms | 11 µs | 4.2 ms | 7.6 ms |
+
+The budget is 6.94 ms. The GPU was never what the frame waited for.
+
+- **What changes M3.** 300 bodies of parts are over the budget before
+  any tile is drawn: posing takes half of it and encoding the draws
+  (2,382 instances) the other half. Of a base's posing, 5.3 µs, binding
+  its animation to its nodes again at each call (`anim::pose_scaled`
+  through `Playing::unbound`: two maps and a lower-case name for each
+  node) is 3.8 µs; with the binding made once it is 1.5 µs. So M3 begins
+  with **a cache of the bindings in `Composed`** (by model and
+  animation, for the base and the worn parts), which should take posing
+  to about half; out-of-sight culling comes next. Parallel posing is
+  then needed only if the 300-creature test is still over. **The
+  draws' encoding is a cost of its own** (4.2 ms for 300 bodies, each
+  pose its own so nothing is instanced): M3 takes it as a renderer item
+  beside posing.
+- **M1 against M0**, the same test in alternate runs in one quiet hold:
+  the same within 0.1 ms everywhere.
+
+**M0, the client's readings** (`client_render/animated_objects.rs`,
+2026-11-28; each prediction written in the test before the run):
+
+- **Question 4: the replacement survives every state change**, as
+  predicted. A door whose opened1 and opened2 were replaced by `closed`
+  opened (state 2, `GetIsOpen` 1) and looked shut. A door whose `closed`
+  was replaced by `opened1` looked open at load, showed `opened2` once
+  opened, and the opened1 pose again once closed. Chests alike: `open`
+  replaced by `close` opened and looked shut, and `close` replaced by
+  `open` closed and looked open. Door states: 0 closed. An opener on the
+  door's +y side gives 1 (`opened1`), one on its −y side 2 (`opened2`),
+  the panel swinging away from the opener. A door opened by a script
+  (`ActionOpenDoor` on itself) takes 2, which the prediction did not
+  cover. A placeable saves its state as `Animation` (75 open, 76
+  closed), not `AnimationState`.
+- **Question 7: effect models cast the sun's shadows**, against the
+  prediction. A box hung by an effect on an invisible placeable and on a
+  badger cast full-dark shadows, gone in the same scene without the
+  effect, and also with the model loaded only as an effect. Two things
+  were not drawn at all and stay unexplained: the same effect on a
+  pillar placeable (the log counts it) and the effects at a location.
+
+**M1, the player and the pose (built).** `mg_preview::play` and the
+pose on `Composed`, as in [section 1](#1-per-object-animation-set-by-the-caller)'s
+sketch (as built). `Composed::instances` is now
+`instances_posed(&sample(..), ..)`, and `stance` is `stance_posed` of
+the same sample, so what is drawn, boxed and picked keep one rule. The
+mesh state (alpha, self-illumination, vertex keys) follows whatever
+plays, not only the idle. `mg_render::anim` gained `locals_scaled`,
+`locals_worn`, `locals_layers_scaled` and `locals_worn_layers`, and the
+`pose_` functions are composed from them.
+
+- **Pictures unchanged:** 21 of 21 byte for byte, drawn before and after
+  by binaries copied out: Chapter1's `map_m1q1a` (an overview and a close
+  view) and `m1q3a` at clocks of 1.3 and 2.7 s, each with both shader
+  paths (`render_area`'s new `MG_CLOCK`); mg-preview's previews (own and
+  game shaders: a cloaked henchman, an armor, a sword, a helmet, an
+  armoire); and M0's grid of 300 posed creatures. Two runs before the
+  change were also identical to each other.
+- **Tests:** `play`'s nine (loops and their events over several rounds,
+  split steps against one, an end exactly at the length, then loop,
+  hold, the next and the idle, the queue, an animation the model lacks,
+  blend weights, pause and speed); `compose`'s `pose_tests` (instances
+  are the sample drawn and stances what is drawn; a blend halfway for
+  the base and a robe; a player's change drawn blended; the mesh state
+  follows what plays) and a documentation example of an object's frame.
+
+## M2 as built: live in the area (2026-11-28)
+
+**What a client calls** (mg-area unless named; the module documentation
+of `mg_area::live` has the whole frame as an example):
+
+```rust
+pub struct ObjectKey(pub u64);                      // values::Object::key, AreaObject::key
+impl AreaModel { pub fn position_of(&self, key: ObjectKey) -> Option<usize>; }
+impl AreaObject { pub fn set_state(&mut self, state: u8); }  // state and the look's idle, through AnimationReplace
+impl Look { pub fn door(game: &GameData, appearance: u32, generic: u32, state: u8) -> Look; }
+#[non_exhaustive] pub enum Notice { Ended { object, animation }, Event { object, animation, name } }
+impl Live {                                         // Default: empty
+    pub fn add(&mut self, key: ObjectKey);          // its own clock from 0, in its idle
+    pub fn forget(&mut self, key: ObjectKey);
+    pub fn play(&mut self, key: ObjectKey, play: Play);   // adds it if not added
+    pub fn queue(..); pub fn stop(..); pub fn set_speed(..); pub fn pause(..); pub fn restart(..);
+    pub fn player(&self, key) -> Option<&Player>;
+    pub fn current(&self, key) -> Option<&Play>;    // what plays as asked: mode and speed
+    pub fn playing(&self, key) -> Option<(&str, f32)>;
+    pub fn contains(..); pub fn len(..); pub fn is_empty(..); pub fn keys(..);
+}
+impl AreaScene {
+    pub fn step(&self, area: &AreaModel, live: &mut Live, dt: f32) -> Vec<Notice>;
+    pub fn scene_live(&self, area: &AreaModel, view: &View, live: &Live) -> Scene;
+    pub fn particles_live(&self, area, view, live: &Live, sims: &mut HashMap<SimKey, Particles>,
+                          dt: f32, camera: Mat4) -> (Vec<ParticleBatch>, Vec<Instance>);
+    pub fn ray_hit_live(&self, area, i: usize, ray: &Ray, live: &Live) -> Option<Option<f32>>;
+    pub fn bounds_live(&self, area, i: usize, live: &Live) -> (Vec3, Vec3);
+}
+pub struct SimKey { /* opaque */ }                  // particles' and particles_and_chunks' key
+// mg_preview
+pub struct Preview { /* … */ pub animation_replace: Vec<(String, String)> }
+impl Preview { pub fn replaced_name<'a>(&'a self, asked: &'a str) -> &'a str; }
+impl Composed { pub fn play_name<'a>(&'a self, asked: &'a str) -> Cow<'a, str>; }
+impl Player { pub fn current(&self) -> Option<&Play>; }
+pub fn state_idle(kind: ObjectKind, state: u8) -> Option<&'static str>;
+pub fn saved_state(kind: ObjectKind, s: &Struct) -> u8;     // AnimationState, else a placeable's Animation
+pub fn placeable_state_of(animation: u32) -> Option<u8>;    // 0, 75 open, 76 closed
+```
+
+**How Moonglow Client drives it.** Its `ObjectId` becomes the key
+(`ObjectKey(id.0.into())`, set on the values it builds each object
+from). Its stand-in's calls map one to one: `Stage::play(id, animation,
+mode)` is `live.play(key, Play::new(animation, mode))` (its `Mode` and
+`Then` are mg-preview's of the same names, so the swap is the rename the
+stand-in planned; asking again for what plays in the same mode is
+`live.current(key)`'s mode compared, as its `play` does now);
+`Stage::stop` is `live.stop`; `Stage::step(dt)` is `scene.step(&model,
+&mut live, dt)`, whose notices it reads; its scene is `scene_live` and
+its particles `particles_live`; its pick is `ray_hit_live` and the
+anchor of a floating text `bounds_live`. Its own resolution of `run` to
+`crun` is in the toolset now (`Composed::play_name`). A door the server
+opens: `opening1` (or `opening2`) played `Once(Then::Hold)`; on its
+`Notice::Ended`, `set_state(1)` (or 2), `update_objects(&[i])` and
+`live.stop(key)`, which blends into the new idle. A placeable whose
+state the server gives as the engine's `Animation` takes it through
+`placeable_state_of`.
+
+**Decisions made in building it.**
+
+- **`step` poses; `scene_live` draws.** The scene takes `&Live`, so the
+  pose a blend runs from is kept by `step` (in `Live`, with the look it
+  was made of). A pose of another look (re-dressed since, or a state set)
+  is not drawn: the scene samples what plays at its time instead, until
+  the next step. A blend from a pose of another look takes what fits
+  (`Composed::blend` takes the new pose where node counts differ).
+- **The replacement is applied once.** `Preview::idle` stays the
+  replaced idle (as the area view has always drawn it), and a play's
+  name goes through `Composed::play_name` (`Preview::replaced_name`,
+  then a creature model's `c` name). The idle (`None`) is never replaced
+  again, so a list that swaps two names (`open` to `close`, `close` to
+  `open`) does not swap back.
+- **A static placeable stands at its idle's start** whatever is asked,
+  as the client plays no animation of one; its time still steps, its
+  one-shots still end, and its emitters run on its own time.
+- **Particles by key.** A keyed object's simulations are kept by its key,
+  the model's number among its looks' and the emitting model's address:
+  across shifts of its place, and across a re-dress that keeps the base
+  model. Unkeyed objects keep `object_place` and `carry_over`.
+- **A loop the look lacks keeps its time running** (a change to M1's
+  `Player`, which had stood it at 0). The full corpus found it: an
+  invisible creature's base (`invis_cr_030`) carrying a cat as a part has
+  no `cpause1`, while the cat does and plays it on the area view's clock.
+  Played once, an animation the look lacks still ends at once.
+- **Notices in key order.** `Live` is a `BTreeMap`, so the notices of
+  one step come object by object in the order of their keys, the same
+  each run.
+- **Not in M2:** `View::sight` and `Usage::posed` (M3), and
+  `Notice::EffectEnded` (M4; `Notice` is `non_exhaustive` for it).
+
+**Pictures unchanged.** M1's 21 pictures (the areas at two clocks with
+both shader paths, the previews, M0's grids), drawn by binaries copied
+out after M1 and after M2: 21 of 21 byte for byte. And again with
+`render_area`'s new `MG_LIVE=1`, which keys every object and draws
+through `scene_live` with an empty `Live`: 21 of 21. `MG_LIVE=open`
+(every door playing `opening1` and held) drew Chapter 1's tower door
+open, with 21 notices heard; looked at. The particles, whose keys M2
+changed for every tile and object: `render_area`'s new `MG_PARTICLES=60`
+(sixty frames of a thirtieth), the same patch built at the commit before
+M2 and after it, Chapter 1's `map_m1q1a` and `m1q3a` (an overview and a
+close view, both shader paths, 14,000 to 48,000 pixels of particles
+each): 8 of 8 byte for byte. A keyed object's particles are seeded by
+its key, so they differ from its unkeyed self's by design: what is
+unchanged is every unkeyed object's and tile's.
+
+**Tests.** mg-area's `tests/live.rs` (seven, on synthetic models: an
+empty `Live` draws the scene, keyed or not; each object's own clock,
+and steps of 0.5 + 0.5 against 1; a door opened, its event and end
+heard, set open and blended into `opened1`, and blended shut; a
+replaced animation through `set_state` and plays, and a chest's (Q4's
+C2: `open` shown as `close`); `run` played as
+`crun` and a static placeable standing still; picked and boxed by its
+pose; particles kept by key across a removal and a re-dress); `live`'s
+unit tests; mg-preview's `states_are_the_idles_they_stand_in` and the
+replacement list in `replacements_reach_the_preview`; and the corpus's
+`shipped_areas_draw_through_live_as_the_area_view` (`--test areas`):
+136 areas and 15,237 objects of the swept modules (1,460 areas,
+144,034 objects and 7,964 doors with `MOONGLOW_FULL_CORPUS=1`, run once
+by hand), each keyed and not added drawn as the area
+view draws it, and each added and stepped 1.3 s in tenths drawn as the
+area view's idle at 1.3 s; and every stock door of those areas made by
+`Look::door` as read from its GIT.
+
+**For M3 and M4.** Posing moved from the scene into `step`: every added
+object is sampled each step, whether it is seen or not, so M3's sight
+culling has to cover `step` too (its time still moves; its pose waits),
+and its timing test is `step` plus `scene_live`. The binding cache still
+comes first. M4's effects key by `ObjectKey` and add
+`Notice::EffectEnded`.
+
+## M3 as built: the cost (2026-11-28)
+
+**The target is met.** 300 bodies of parts, each idling at a phase of
+its own, posed and drawn at 3440×1440 (4x MSAA, the game's shaders):
+the frame was 6.4–7.8 ms before M3 (by the run; M0 measured 7.6): over
+the 6.94 ms budget, or under it without margin in the quietest run.
+It is 3.3 ms now on the path a game client
+drives (`step_seen`, `scene_live`, the draw), 3.8 ms in M0's test.
+Parallel posing was not needed: posing 300 bodies of parts takes about
+a millisecond now.
+
+Medians of five rounds, the builds alternated in one quiet hold
+(2026-11-28, `tools/locks.sh hold quiet`), in ms. *Before* is develop
+`b54b1aab`; *s1* adds the binding cache; *s2* the lights' cache too;
+*tip* is M3's tip (with the still and unseen skips, which M0's test does
+not reach: it poses every creature each frame).
+
+M0's test (`posing_stock_creatures_costs_a_frame`), the frame (posed, the
+draws encoded):
+
+| Set | before | s1 | s2 | tip |
+| --- | --- | --- | --- | --- |
+| The game's mix, 50 | 0.82 (0.31, 0.50) | 0.76 | 0.66 | 0.65 (0.10, 0.39) |
+| The game's mix, 150 | 2.42 (1.00, 1.39) | 1.72 | 1.40 | 1.40 (0.32, 1.06) |
+| The game's mix, 300 | 5.29 (2.27, 2.99) | 3.57 | 2.84 | 2.87 (0.68, 2.15) |
+| Bodies of parts, 50 | 1.06 (0.38, 0.66) | 0.94 | 0.83 | 0.83 (0.14, 0.55) |
+| Bodies of parts, 150 | 2.93 (1.27, 1.65) | 2.12 | 1.77 | 1.76 (0.44, 1.28) |
+| Bodies of parts, 300 | 6.44 (2.91, 3.50) | 4.40 | 3.80 | 3.76 (1.03, 2.72) |
+
+The client's path (`live_creatures_cost_a_frame`), the frame (stepped,
+the draws encoded), and how many were posed at the tip:
+
+| Set | before | tip | posed |
+| --- | --- | --- | --- |
+| The game's mix, 50 | 0.81 (0.30, 0.49) | 0.49 (0.10, 0.38) | 50 |
+| The game's mix, 150 | 2.03 (0.89, 1.09) | 1.45 (0.29, 1.10) | 150 |
+| The game's mix, 300 | 4.12 (1.80, 2.19) | 2.85 (0.58, 2.15) | 292 |
+| Bodies of parts, 50 | 0.99 (0.34, 0.62) | 0.65 (0.11, 0.51) | 50 |
+| Bodies of parts, 150 | 2.72 (1.05, 1.58) | 1.67 (0.34, 1.23) | 150 |
+| Bodies of parts, 300 | 5.73 (2.28, 3.21) | 3.26 (0.71, 2.30) | 300 |
+| 300, paused | 4.74 (2.17, 2.35) | 2.40 (0.02, 2.16) | 0 |
+| 300, the camera near | 2.68 (2.02, 0.49) | 0.78 (0.17, 0.44) | 47 |
+
+An earlier five rounds, on a busier machine and before the lights'
+gate took in parts that their node's transform carries, ran higher on
+every build (300 bodies of parts: 7.77, 4.84, 3.93 ms in M0's test,
+6.53 before and 3.97 at the tip on the client's path) and in the same
+order. The game's mix at 300 had 8 creatures wholly out of the
+camera's sight.
+
+**What cost, and what was done.** Stacks of M0's test were sampled
+(`eu-stack` over the test's thread: this machine's
+`perf_event_paranoid` of 2 keeps `perf` and `samply` out). Before M3,
+binding each animation to its model's nodes at every call (`Nodes::of`:
+two maps, a lower-case name for every node) was a third of the frame;
+encoding the draws was 58% of it, and of that, choosing the lights
+again for nearly every mesh was the largest part.
+
+1. **A cache of animation bindings in `Composed`.** Each placed model
+   keeps its bindings (`Placed::bindings`, by the animation's address and
+   a worn part's wearer's scale), made once by `anim::Binding::scaled` and
+   `anim::Binding::worn`, which bind exactly as `locals_scaled` and
+   `locals_worn` did (a test compares the poses). Posing 300 bodies of
+   parts went from 2.9–3.5 ms to 1.1–1.2 ms (by the run).
+2. **The draws' encoding: the lights chosen again for every mesh that
+   moves with a node.** 300 bodies of parts are 2,382 instances and
+   6,521 draws, and 6,388 meshes chose their lights anew every frame
+   (`Drawn::lights_chosen`). A part hung from a node of its body (a
+   weapon, a head, a robe's pieces) is not skinned: the lights' cache
+   knew it by its own ball, which moves every frame of an idle.
+   `ReachCache::moving` now gives such a mesh its coarse ball once its
+   own has moved since the frame before, as a skinned mesh already had
+   (the lights still chosen for its own ball: the decision of
+   2026-11-24, `coarse_ball`). Any instance's mesh counts but a tile's
+   or grass's, so a part carried by its node's transform, with no pose
+   of its own, counts too (a test holds it); a still mesh and every
+   mesh in a renderer's first frame keep their own ball (a still one
+   but for a frame after the scene's meshes shift: see the decisions),
+   so a picture drawn once is drawn as before. Nine meshes a frame choose their
+   lights afterwards, and the encoding at 300 bodies went from 3.30 ms
+   to 2.77 ms (M0's test, s1 to s2). What is left of
+   the encoding is the cost of each draw (about 0.4 µs a draw):
+   wgpu's recording of the pass, the game's draw values
+   (`GameShaders::push`), a model's surfaces looked up for each
+   instance, the uploads. Nothing more is instanced, since each pose is
+   its own. Fewer draws (posed meshes instanced with their bones in a
+   storage buffer) would cut it further, but the target is met without
+   that.
+3. **Still playbacks posed once.** `step` keeps an object's pose when
+   what it plays and its time are the same as at the last step and no
+   blend runs (paused, held at a one-shot's end, a static placeable,
+   whose time is always its idle's start). `Composed` keeps its idle's
+   start, posed once (`start_pose`): what holds still is drawn in it (a
+   view that does not animate, a static placeable, an object out of
+   sight).
+4. **`View::sight` and `AreaScene::step_seen`.** An object whose box as
+   it stands, grown to twice its size for what its animations reach,
+   is wholly out of the camera's sight is not posed. It **stays in the
+   scene**, so its shadow still falls into view: the sun's shadow plan
+   takes every instance as a caster, whatever the camera sees. A keyed
+   object keeps the pose of its last step in sight, its time, lights
+   and emitters running on, and is posed where it then is once seen; an
+   unkeyed one is drawn at its idle's start. `step_seen` is a sibling of
+   `step` (`step` is `step_seen` with no sight), so M2's signature stays.
+   The area view passes no sight: it poses its objects only every 40 ms.
+5. **`Usage::posed`**: the objects posed anew by the last step and by
+   the last scene (not those drawn from a step's pose, nor those out of
+   sight).
+6. **The timing test.** M0's test (mg-preview's
+   `posing_stock_creatures_costs_a_frame`) gained `POSE_SETS` and
+   `POSE_DRAWN`, and the client's path has its own:
+   `live_creatures_cost_a_frame` (mg-corpus-tests, `--test areas`, run
+   by hand): the same creatures, keyed and added to a `Live` one after
+   another, and each frame `step_seen`, `scene_live` and the draw; then
+   300 bodies of parts paused, and with the camera near.
+7. **A time kept for days.** Only one time grew without bound: a loop
+   the look lacks, which M2 kept running for the parts that have one of
+   the name. A playback is now timed by the first animated part that
+   has the animation where the base has none (`Composed::timed_by`:
+   `invis_cr_030` carrying `c_cat`), so its loop comes round where the
+   part's does. A loop no model has is taken back by `play::REBASE`
+   (an hour) each time it reaches one. Tested over three days of steps:
+   each event heard once, and a frame's step still moving the part a
+   frame on.
+
+**Decisions.**
+
+- **Out of sight stays drawn** (above), rather than being left out of
+  the scene: leaving it out would lose its shadow, and the renderer
+  culls its meshes from the main pass anyway.
+- **A one-shot that only a part has now lasts the part's length**
+  (a change to M2, through `timed_by`), where it ended at once.
+- **A mesh's place is its number among the scene's meshes**, counted
+  before the camera culls, so it stays as the camera moves. It shifts
+  when an object is put in or taken out ahead of it, when a model's
+  textures finish reading, and when a sky fade begins or ends. For that
+  one frame, a still mesh that comes to a place another mesh had is
+  taken for moving: its coarse ball's choice, made for its own ball
+  unless another mesh in the same coarse ball chose first. The next
+  frame it is known by its own ball again (the render test holds it). A
+  shift-proof check would take a hash lookup for every moving mesh in
+  every frame, about 0.2 ms at 300 bodies, for a choice that is wrong
+  only at a light's cutoff and only for a frame.
+- **The lights' coarse ball for meshes a node carries** keeps the
+  accepted trade-off of the skinned ones: while a mesh drifts within
+  its coarse ball (0.25 m), a light at its cutoff that reaches only the
+  drifted ball is not added, and two moving meshes in one coarse ball
+  share the first one's choice.
+
+**Pictures unchanged.** At M3's tip, against M1's 21 pictures: 21 of
+21 byte for byte, and 21 of 21 through `scene_live` (`MG_LIVE=1`). The
+particles against the build before M2: 8 of 8. The doors drawn open
+after 60 steps (`MG_LIVE=open`) against M2's: identical. And what the
+lights' cache keeps from frame to frame: `render_area`'s new
+`MG_LIVE_FRAMES=1` has one renderer draw each of the 60 steps' scenes
+before the last, against a renderer drawing the last at once, for
+Chapter 1's two areas (an overview and a close view, both shader paths,
+lit): 8 of 8 byte for byte.
+
+**Tests.** mg-area's `tests/live.rs`: `what_holds_still_is_posed_once`
+(paused, held, a static placeable, posed again once asked),
+`what_is_out_of_sight_is_not_posed_and_stays_drawn` (a narrow camera:
+the one out of sight kept as it was and still drawn, its time running
+on; the unkeyed one at its idle's start) and
+`a_time_kept_for_days_stays_fine` (three days of quarter-hour steps: a
+loop's events each heard once, a part-timed idle within the part's
+length, and four frames' steps moving it a frame each). mg-preview's
+`bindings_and_the_idle_s_start_are_made_once` (the poses equal to the
+unbound ones, each binding made once, the start pose kept) and
+`a_loop_the_model_lacks_is_taken_back_by_an_hour`. mg-render's
+`a_mesh_its_node_carries_takes_its_lights_as_chosen` (chosen at the
+first frame and once by its coarse ball, the picture after eight frames
+equal to a fresh renderer's, a still mesh and a tile by their own
+balls, a part its node's transform carries by its coarse one, and an
+object put in ahead of a still one, the picture a fresh renderer's). The corpus's `shipped_areas_draw_through_live_as_the_area_view`
+passes over the whole install with `timed_by`.
+
+**For M4.** Effects key by `ObjectKey` and add `Notice::EffectEnded`,
+and an effect's model out of sight follows the same rule (not posed,
+still drawn). The area view's own clock (`View::time`, counted from
+when its tab opened) is an `f32` too: a tab kept open for days loses
+its grain as the player's time did. That is the caller's clock, not
+M3's.
+
+## M4 as built: effects (2026-11-28)
+
+**The API.** A visual effect is applied by the caller's keys and lives
+in its `Live`, beside the objects:
+
+```rust
+// mg_preview::vfx: rows, hooks and sequences, GPU-free.
+pub fn row(game: &GameData, row: u32) -> Option<VisualEffect>;
+pub fn table(game: &GameData) -> Vec<VisualEffect>;      // rows with a model
+pub fn light(game: &GameData, fx: &VisualEffect) -> Option<(String, String, bool)>;
+pub fn hook_node(model: &Model, target: Target, hook: Hook) -> Option<Option<usize>>;
+pub fn sequence(has: &dyn Fn(&str) -> bool, kind: Kind, fired: bool) -> Vec<Play>;
+pub fn lasts(has: &dyn Fn(&str) -> bool, kind: Kind, fired: bool) -> bool;
+impl VisualEffect { pub fn root_for(&self, size: u32) -> Option<&str>; pub fn models(&self, size: u32) -> Vec<(Hook, &str)>;
+                    pub fn model_at_location(&self) -> Option<(Hook, &str)>; }
+pub enum Applied { Kept, Instant, AtLocation }
+
+// mg_area
+pub struct EffectKey(pub u64);
+pub enum EffectDuration { Instant, Lasting }
+impl AreaScene {
+    pub fn apply_effect(&mut self, gpu, game, area, live: &mut Live, object: ObjectKey,
+                        effect: EffectKey, row: u32, duration: EffectDuration)
+                        -> Result<Vec<String>, EffectError>;
+    pub fn apply_effect_at(&mut self, gpu, game, live: &mut Live, effect: EffectKey,
+                           row: u32, at: Mat4) -> Result<Vec<String>, EffectError>;
+}
+impl Live {
+    pub fn remove_effect(&mut self, object: ObjectKey, effect: EffectKey);
+    pub fn remove_effect_at(&mut self, effect: EffectKey);
+    pub fn effects(&self) -> impl Iterator<Item = (Option<ObjectKey>, EffectKey, u32)>;
+}
+Notice::EffectEnded { object: Option<ObjectKey>, effect: EffectKey }
+```
+
+**How a client drives it.** On the server's word that an effect was
+applied to an object, `apply_effect` with that object's key, a key of
+its own for the effect (the game's effect id fits), the row and its
+duration type (`EffectDuration::Instant` for `DURATION_TYPE_INSTANT`,
+`Lasting` for a temporary or permanent one, which the client removes
+itself when its time is up; since 2026-11-28); at a location,
+`apply_effect_at` with where and how it is turned (one model of the row
+drawn there: the head's, else the impact's, else the ground's). Both give
+the names of models the row names that could not be loaded; the effect
+is applied with the rest. Removed on the object, `remove_effect`: a
+model with a `cessation` plays it, the others go at once. Then nothing
+new: each frame's `step` (or `step_seen`) moves the effects on with the
+objects and pushes `Notice::EffectEnded` once an effect is gone (a fired
+one by itself, a kept one after its removal), and `scene_live` and
+`particles_live` draw them, their models where their object's hooks
+stand this frame. Forgetting an object (`Live::forget`) drops its
+effects. An effect's particles start with it (no run-ahead, where an
+object's emitters run 20 s ahead as they are first seen). A lighting
+effect (its `ProgFX_Duration` a `progfx.2da` row of type 4) lights its
+object while it lasts, at a creature's `headconjure` as a held light
+is, at another object's origin; none at a location. Effect models cast
+the sun's shadows where Creature Shadows is on, each mesh by its own
+`shadow` flag (question 7).
+
+**What the client showed, and changed from the viewer's rules** (six
+client readings beside Moonglow's pictures; [findings](findings.md),
+"Visual effects: sizes, hooks and effects fired"):
+
+- **The size's column:** a large target's `L`, a huge one's `H`, either
+  `M` where its own is empty; every other size `M`. `S` is never read.
+  The viewer took each size's own column only, so a small creature lost
+  the elemental shield the client draws.
+- **Hooks by their exact names, by the target's kind:** a placeable's
+  `<name less 4>_ground`, `_impact`, `_head_hit`; a creature's `head`
+  (else `headconjure`, `head_g`) and `impact`, its ground at its
+  origin; a door's nodes ending `hhit`, `impc`, `grnd`. A missing hook
+  draws no model (the viewer matched name endings and fell back to the
+  origin, drawing the shield on two pillars the client leaves bare).
+  Read in the client: a placeable's exact `_ground`, a creature lacking
+  `impact` (the parrot), a door's `grnd`. Taken by analogy, not read: a
+  creature's names whole rather than by ending (the parrot has no node
+  ending `impact` to tell them apart), `head` before `headconjure`, a
+  placeable's `_impact` and `_head_hit`, a door lacking its hook.
+- **Kept or fired:** a row of `D`, `B` or no `Type_FD` on an object is
+  kept (impact, then `duration` looped); `F` and `P` are fired (the
+  Lexicon's word, not read: batch 2's were applied as instant). At a
+  location every effect is fired: a model with an `impact` plays it,
+  stands held at its end 3 s (`FIRED_HOLD`, read in the client as 2.9
+  to 3.0 s by a clock in the picture, whatever the impact's length), and goes with its particles;
+  one without stays (`vfx::lasts`) until `remove_effect_at`. (A row of
+  two models at a location, one on the ground with an impact and one on
+  the impact node with only a duration, drew the second alone in the
+  client; Moonglow draws both: filed in [deferred](deferred.md).) This is
+  why M0's effects at a location were not seen. (M4 had read "plays it
+  and goes": the pictures were timed from the first, not from the
+  effect.)
+- **Kept particles by their flag:** `inherit_local` particles go with
+  their object but not with the node an animation moves, `inherit`
+  ones turn with the node too (the shield's ring, whose dummy turns,
+  glows evenly as shipped and shows two spots going round with
+  `inherit`). `Particles::update` moves `inherit_local` particles back
+  by the node's change in the model each step, so a still emitter is
+  untouched (with both flags, not read, `inherit` is taken). M4 had
+  read the three flags as alike and drawn every kept emitter as
+  `inherit`; the change is to `inherit_local`'s: in the install 382
+  emitters on a node some animation moves (412 `inherit` ones keep
+  their behavior); at rest or in an effect's `duration`, 167 emitters
+  of 45 models: 41 effects', the invisible stalker's, shadow's and
+  shadow fiend's (`pause1`), and `px2_g01`'s (`on`).
+- **A gone model's particles** (the owner's ruling, as the client
+  showed it): `Notice::EffectEnded` comes as the effect's last model
+  goes. A model removed with a `cessation` plays it and goes, and its
+  particles go on under a key the effect no longer owns, born no more
+  (`Particles::stop`), drawn until the last has died (at most 30 s,
+  `LEFTOVER_LONGEST`): `remove_effect` does not cut them (the
+  shield's were seen 1.4 to 2.4 s after, past its 1 s cessation).
+  `Live::leftovers` counts them. A model removed with none, or a fired
+  one that has stood its while, takes its particles with it, as the
+  client's did.
+- **A `D` row applied to an object as `DURATION_TYPE_INSTANT`** stands
+  as a fired one does, its impact and 3 s (with no impact, 3.4 to 4.4
+  s, as long as one with a 1 s impact). The API takes no duration type;
+  a client that gets such an effect removes it itself.
+
+**The row sweep** (`effects_sweep.rs`, the whole install with
+`MOONGLOW_FULL_CORPUS=1`): 10,100 rows, 773 labeled (Duration 501,
+Instant 245, Beam 21, Projectile 6), 503 with a model and 39 lighting
+effects; every one of the 503 applied to a medium creature, a small
+one, a placeable and a location (2,012 effects), stepped and drawn with
+its particles (95,764,608 particle vertices in all, at most 4 models at
+once, since fired models stand 3 s after their impacts), a kept one
+removed after 2 s: every one ended, and every cessation's particles
+lived out and were let go. One model named is nowhere in the install
+(`vdr_light`); the longest to play out is `VFX_IMP_CLOUD` (19.7 s, of
+which 3 s standing after its impact).
+
+**Pictures unchanged where no effect is applied:** M1's 21 pictures and
+M3's through `Live` (the 8 with particles, the doors open) are
+byte-identical to the M3 build's, and the area view's frames
+(`MG_LIVE_FRAMES`) too, at the branch's tip after develop was merged.
+After the follow-up (kept particles by their flag, fired models' while)
+they are again. Those pictures simulate particles with the objects'
+clock held, so they show only that a still emitter is untouched; what
+changes where a node moves is the effects' pictures (the shield's ring
+whole, as the client's) and mg-render's
+`particles_stay_in_the_model_as_its_animation_turns_their_emitter`.
+
+**The area view's clock.** `View::time` was the time since the tab
+opened, an `f32`. The view keeps it as an `f64` now and gives the scene
+`time mod play::REBASE` (an hour), as the player's time is rebased, so a
+tab open for days keeps its grain and the first hour's pictures are
+unchanged; the model view's clock wraps at the hour too. Tests:
+`the_area_view_s_clock_kept_for_days_stays_fine` and
+`the_model_view_s_clock_stays_within_the_hour`.
+
+**Tests.** mg-preview's `vfx` tests (rows through `GameData`, the size
+rule, hooks by kind and name, sequences kept and fired); mg-area's
+`tests/effects.rs` (an effect on its hook through its `cessation`;
+turned as its row says, the size's column and a missing hook; an
+instant one ending by itself with its particles begun with it; a
+lighting effect and shadows; a duration effect fired at a location);
+the corpus sweep; and the six client readings (by hand).
+
+**For M5 (the viewer).** Drop mgv-stage's `vfx.rs` rows, hooks and the
+effect branch of `subject.rs`'s `default_sequence` for
+`mg_preview::vfx` (`row`, `table`, `hook_node` with a `Target`,
+`sequence`, `lasts`, `light`) and `play`, taking over the rules the
+client showed: `root_for`'s `M` fallback and no `S`, hooks by exact
+name and none drawn where missing, fired effects at a location. Its
+`clip` of an effect alone (no target) is a location's: fired. A
+`Preview` literal without `..` adds `size`.
+
+## Dangly meshes in Composed (2026-11-28)
+
+**The ruling (owner, 2026-11-28): "Viewer M5 dangly: b, Engine adds
+swing to Composed".** Dangly meshes (hair, robes' panels, tails, beards)
+swing in `Composed` as the game client swings them, so the area view,
+the previews, the model view and Moonglow Client all get them from one
+place, and the viewer's M5 drops its own.
+
+### The client's rule
+
+Three client batches settled it (`client_render/dangly.rs` in
+mg-corpus-tests, 2026-11-28, 89.8193.37). The probes are strips of
+eleven rows of vertices hung from a node, which each placeable's
+`default` animation moves. A patched `inc_standard` paints each row's
+place in the world into the picture. A probe running east at a steady
+speed paints the time since the last step.
+
+| What | Predicted (the wiki, the old approximation) | Seen in the client |
+| --- | --- | --- |
+| A constraint's sense | 0 fixed, 255 free | 0 **and** 255 fixed. Between them, the higher the constraint the less a vertex strays and the stiffer its spring. |
+| How far a vertex strays | `displacement` × 0.5 m × c / 255 | `displacement` × (1 − c / 255) m. Steps of 0.6 m at displacement 0.5: c 64 lagged 0.35 m, c 127/128 0.22, c 192 0.13 (predicted by the rule: 0.37, 0.25, 0.12). |
+| `period` | the spring's angular frequency | **Damping**. `p2` swings on, `p4` overshoots once, `p8` barely passes its anchor. |
+| `tightness` | damping (ratio tightness / 10) | **Stiffness**. `t8` swings twice as fast as `t2`. `t05` creeps back with no swing. |
+| Constraint and speed | none | The higher, the sooner back: past the anchor at about 275, 140 and 90 ms for c 64, 127 and 192. Stiffness ∝ c. |
+| World motion | swings it (simulated in the world) | **None.** A strip worn as an effect by a walking bandit stayed within 0.02 m of its marker through walking, stopping and turning. Only the node's moving in the model swings it. |
+| Frame rate | none | The client steps its springs **once a frame**. At 30 frames a second every swing takes twice as long as at 60. |
+| ASCII or compiled | the same | The same: nwnmdlcomp's binary strips swung row for row as the ASCII ones did. |
+
+The first batch read the old sense backwards. Its strips (0 at the top,
+255 at the foot) swung in the middle with both ends still. The limits
+batch's strips of one constraint throughout (`u0` to `u255`) settled it.
+
+The game's own models agree with this rule. Antoine's beard and bangs
+have 0 at the root and up to 225 at the tips, and the manticore's hips
+have 200 to 240 on the body. Most of the 7,444 stock dangly meshes are
+foliage at displacement 0.3, tightness 1, period 0.8. Body parts and
+creatures have reaches of 0.02 to 0.1 m.
+
+### Moonglow's rule (`mg_render::dangly`)
+
+Each vertex of constraint 0 < c < 255 is a damped spring anchored where
+its node carries it, in the **model's** space. Its values:
+
+- **Reach**: `displacement` × (1 − c / 255) m.
+- **Stiffness**: `STIFFNESS` (180) × `tightness` × c / 127.5 s⁻², at
+  most `STIFFEST`² (120²).
+- **Damping**: `DAMPING` (2.4) × `period` per second.
+
+Constraints of 0, of 255 and above, and of no number are fixed, and are
+not simulated. These values are fitted to the client at 60 frames a
+second:
+
+| Reading at 60 frames a second | Client | Moonglow (`a_step_swings_as_the_client_s_does`) |
+| --- | --- | --- |
+| Most behind after the step | 0.19 m at 69 ms | 0.25 m at 33 ms |
+| First past the anchor | by 134 ms | 108 ms |
+| Most ahead | 0.11 m at 212 ms | 0.13 m at 180 ms |
+| Behind again | 0.04 m at 356–422 ms | 0.06 m at 350 ms |
+| At rest | from 500 ms | within 0.015 m from 700 ms |
+
+The client's times are known to about 60 ms: in its pictures its
+animated nodes moved in steps of about 66 ms, so its readings may lag
+by up to a step.
+
+Other parts of the rule:
+
+- The steps are 1/120 s with implicit damping, stable however damped.
+- `period` from 60 up locks the mesh, as the wiki says (not re-read).
+- A tightness of 0 or less is no spring: the mesh is not simulated.
+- A mesh whose vertices are all within `SHOWN` (0.2 mm) of their anchors
+  is drawn as the model has it, moving or not. This is a fifth of a
+  pixel 1 m away. A creature's breathing does not upload its hair anew
+  every frame.
+
+**Where it diverges from the client, and why:**
+
+- **Time, not frames.** Moonglow steps by the time passed, as the client
+  does at 60 frames a second. A view at 144 frames a second would swing
+  2.4 times as fast if it stepped by frames.
+- **Wind is not read.** The client's area wind (`WindPower`) was not
+  read. `step_seen` passes none; `Composed::swing` takes one for a
+  caller that has it.
+
+### The API
+
+```rust
+// mg_render::dangly: the viewer's own code, kept (same names, structure, API)
+pub const STIFFNESS: f32;  pub const DAMPING: f32;  pub const SHOWN: f32;
+impl Dangly {
+    pub fn new(model: &GpuModel) -> Dangly;
+    pub fn update(&mut self, dt: f32, pose: &[Mat4], transform: Mat4, wind: Vec3); // model space: transform the identity
+    pub fn apply(&self, state: &mut MeshState, pose: &[Mat4], transform: Mat4);    // the same transform
+    pub fn settle(&mut self);           // new: start again on the anchors
+    pub fn swung(&self) -> bool;        // new: some mesh beyond SHOWN (what apply writes)
+    pub fn last_offset(&self) -> f32;   // new
+    pub fn moving(&self) -> bool;  pub fn max_offset(&self, pose: &[Mat4], transform: Mat4) -> f32;
+    pub fn is_empty(&self) -> bool;
+}
+
+// mg_preview::compose
+#[derive(Debug, Clone, Default)] pub struct Swing { .. }   // the caller's, per object
+impl Swing { pub fn swung(&self) -> bool; pub fn settle(&mut self); pub fn max_offset(&self) -> f32; }
+impl Composed {
+    pub fn swings(&self) -> bool;                                          // any dangly mesh
+    pub fn swing(&self, swing: &mut Swing, pose: &Pose, dt: f32, wind: Vec3);
+    pub fn instances_swung(&self, pose: &Pose, swing: &Swing, animation: Option<&str>,
+                           t: f32, transform: Mat4) -> Vec<Instance>;     // instances_posed + the swing
+}
+
+// mg_area
+impl Live { pub fn swing(&self, key: ObjectKey) -> Option<&Swing>; }
+```
+
+**Who drives it:**
+
+- **`Live`** holds a `Swing` per object (`Entry::swing`), beside its pose.
+  `step_seen` steps it with the pose it draws.
+  - A playback holding still steps it only while it is swung, to rest.
+  - Out of sight, it settles.
+  - `scene_live` draws through `instances_swung`.
+- **Effects** hold one per model (`EffectModel::swing`), stepped with the
+  model's own animation.
+- **The model view** holds one for the composed preview. A single model
+  keeps its own `Dangly`.
+- **An unkeyed object** (the area view without `Live`) never swings, and
+  is drawn as before.
+- **The client (Moonglow Client)** gets it through `Live` with no change
+  to its calls.
+- **The viewer** calls `Composed::swing` and `instances_swung` per actor
+  with its actor's pose. For a single model, it calls `Dangly::update` and
+  `apply` with `Mat4::IDENTITY` as the transform (the model's space), not
+  the actor's world transform.
+
+**Pictures.** Where nothing swings, the drawn instances are
+`instances_posed`'s, with no mesh state. Three tests cover this:
+
+- `a_cape_swings_as_its_wearer_s_animation_moves_it_and_rests_as_posed`;
+- `a_dangly_mesh_swings_as_its_animation_moves_it`, which also compares
+  with an empty `Live`;
+- the render test `a_swung_cape_is_drawn_where_it_swings_and_at_rest_as_posed`,
+  which is byte for byte.
+
+mg-preview's `previews_render` and
+`previews_draw_with_the_game_s_shaders` pictures (13) are byte-identical
+to 5.6.0's.
+
+### What the viewer's M5 drops
+
+- Its own call of `Dangly::update` and `apply` per actor in the world's
+  space, for `Composed::swing` and `instances_swung` (model space).
+- `FIGURES_SWING = false`: composed figures now swing.
+- The old math, which it had from the toolset: 0 fixed and 255 free, a
+  reach of 0.5 m × displacement, `period` as frequency. It gets the
+  client's rule with the toolset tag that carries this work.
+- `Dangly::apply` now writes only meshes beyond `SHOWN`. A caller that
+  read `moving()` to redraw should read `swung()`.
+
+### The cost
+
+`live_creatures_cost_a_frame` at 300 creatures (3440 by 1440, 4x MSAA,
+the game's shaders): three alternating pairs of 5.6.0 and this work, in
+one quiet hold (2026-11-28, 20:33 to 20:34). The figures are ms, the
+median frame of each run, given as the median of the three runs. Base
+pair 2 ran slow on the bodies (5.50 ms), so for the bodies the base is
+the median of pairs 1 and 3.
+
+| Set (swinging of 300) | 5.6.0: stepped, scene, encoded, frame | Dangly: stepped, scene, encoded, frame |
+| --- | --- | --- |
+| The game's mix (60) | 0.60, 0.13, 2.30, 3.02 | 0.76, 0.23, 2.76, 3.75 |
+| Bodies of parts (163) | 0.76, 0.33, 2.66, 3.76 | 1.14, 0.58, 3.82, 5.58 |
+| 300 paused (3) | 0.02, 0.34, 2.42, 2.79 | 0.04, 0.38, 2.41, 2.85 |
+| 300, camera near (15) | 0.17, 0.19, 0.45, 0.81 | 0.19, 0.22, 0.47, 0.88 |
+
+The worst case is 300 idling bodies of parts, with every head, chest,
+bicep and robe panel stepped. It costs 1.8 ms more a frame and stays
+within the budget of 6.94 ms. The cost is in three places:
+
+- the springs (stepped: +0.38 ms);
+- the swung meshes' vertices written (scene: +0.25 ms);
+- their upload and draws (encoded: +1.2 ms).
+
+163 bodies breathe their meshes further than `SHOWN`. At 1 mm only 99
+did, a cut that would show in a model view near a head, so `SHOWN`
+stays at 0.2 mm. Paused or out of sight, nothing swings or costs.
+
+Decision: **CPU**. A vertex shader cannot carry the springs' state from
+frame to frame. Each dangly vertex's state needs a compute pass and
+buffers per object, a larger change in mg-render than the cost asks for.
+The cost is in stepping the free vertices (fixed ones are not
+simulated) and in uploading the meshes drawn swung. `SHOWN` keeps
+breathing below a fifth of a pixel off the upload.
 
 ## AnimationState and the run-time state
 
@@ -487,8 +1287,12 @@ Nothing depends on mgv-library. The viewer passes its `Library`'s
   ```
 
   The caller then calls `update_objects(at)`, which hits the look cache.
-  A preview whose idle was replaced (`AnimationReplace`) needs care
-  (open question 4).
+  A replaced idle survives the change (open question 4, read in M0):
+  the replacement is a name map the engine consults at every state
+  change (and, inferred, for every animation the object plays). Today `mg_preview` applies `AnimationReplace` to the
+  idle alone when it reads the look and drops the rest. M2 keeps the map
+  on the look, applies it in `state_idle`'s result and resolves every
+  `Play` through it (`Composed::animation`).
 - A door opening then plays, for example:
 
   ```rust
@@ -537,7 +1341,9 @@ its step in `lib.rs` (`Stage::step`), and its effects in `vfx.rs` and
   `replace_model`, `reload` on edits), on the shared `Player`;
 - the camera, lighting rigs, ground and its shadow, the casters view,
   overlays, `posed`, framing, and headless stills and turntables;
-- dangly meshes, per actor (the area scene has none: not asked);
+- dangly meshes for a single model alone (`Dangly`, in the model's
+  space); composed previews swing through `Composed::swing` (see
+  "Dangly meshes in Composed");
 - its texture fallbacks, if `Composed` does not already do the same
   (*not compared*).
 
@@ -591,18 +1397,41 @@ These are breaking for code written against `v5.4.0`:
 
 - **New public fields** on `values::Object` (`key`) and `AreaObject`
   (`key`). Struct literals without `..` must add them. Objects made with
-  `Object::new` or `facing` are not affected. How the client builds its
-  objects was *not checked*.
+  `Object::new` or `facing` are not affected. The client builds its
+  objects with `Object { is_static, ..Object::new(..) }` and
+  `AreaObject::from_values` (read at its `main`, 441afc8): not affected.
+- **New public field** on `mg_preview::Preview` (`animation_replace`,
+  M2). A literal without `..` must add it: the viewer's
+  `mgv-stage/tests/stage.rs` has one (at line 745) and must add it when
+  it takes the tag.
 - **New public field** on `View` (`sight`). `View::of` fills it with
   `None`. `View` already gained `player` after `v5.4.0`, so a literal
   without `..` breaks at 5.5.0 anyway.
 - **The particle sims' key type** changes from `(usize, usize)` to
-  `SimKey`, in `particles` and `particles_and_chunks` (settled by the
+  `SimKey`, in `particles` and `particles_and_chunks` (built in M2; settled by the
   client's answer to question 5). The client calls `particles` in one
   place, through one type alias, so the break costs it one line. An
   opaque key that follows `ObjectKey` keeps particles across shifts and
   re-dresses.
 - **New public field** on `Usage` (`posed`).
+- **Added, not breaking** (M3): `AreaScene::step_seen`,
+  `Composed::timed_by`, `play::REBASE`, `anim::Binding::scaled` and
+  `anim::Binding::worn`.
+- **`Notice::object()`** returns `Option<ObjectKey>` (M4): an effect at a
+  location has no object. A client that matched on `Notice` exhaustively
+  was already told by `non_exhaustive`; one that called `object()` adds
+  an `Option`.
+- **New public field** on `mg_preview::Preview` (`size`, M4: a
+  creature's `SIZECATEGORY`). A literal without `..` must add it, as for
+  `animation_replace`.
+- **The particle sims' key** `SimKey` gains an effect's part (M4), keyed
+  by `SimKey::of_effect`; built by the scene, so nothing changes for its
+  callers.
+- **Added, not breaking** (M4): `mg_preview::vfx` (whole),
+  `Player::held`, `Composed::effect_lamps` made public, `AreaScene::apply_effect`,
+  `apply_effect_at`, `EffectError`, `EffectKey`, `Live::remove_effect`,
+  `remove_effect_at`, `effects`, `effect_models` and `effect_player`, and
+  `Notice::EffectEnded`.
 
 Nothing is removed, and nothing depends on the `edit` feature.
 
@@ -638,16 +1467,24 @@ Nothing is removed, and nothing depends on the `edit` feature.
 3. **Each creature's idle phase:** settled by the client's reading:
    each creature's idle runs on its own clock from when it is listed, so
    `Live` keeps a time per object (see [point 2](#2-time-stepped-by-the-caller)).
-4. **`set_state` and a replaced idle:** when an object's
-   `AnimationReplace` replaced its idle, does a state change keep the
-   replacement? It needs an engine or client reading.
+4. **`set_state` and a replaced idle:** settled by the client's reading
+   (M0, 2026-11-28): yes, the replacement survives every state change,
+   for doors and placeables. Only the resting states' animations were
+   replaced and seen; that transitions and scripted plays go through it
+   too is inferred. A door opened by a script takes state 2 (`opened2`).
 5. **The particle key:** settled, an opaque `SimKey` (the client's
    answer: the break costs it one line).
 6. **Picking a playing creature:** settled by the client's reading: by
    its pose (its posed meshes, or at least its posed bounds), since the
    retail client picks a lying creature against its lying pose.
-7. **Do effect models cast the sun's shadows** in the client? This is a
-   reading, not a ruling, but it is needed before M4.
+7. **Do effect models cast the sun's shadows** in the client? Settled
+   by the client's reading (M0, 2026-11-28): yes, as a placeable of the
+   same model does (predicted no), for an authored opaque box of
+   `shadow 1`; no stock effect model was tried. Effects at a location and the effect
+   on one pillar placeable were not drawn at all in that scene; M4's
+   client comparison settled why: the pillar lacked the placeable's
+   ground hook by its exact name, and an effect at a location is fired,
+   gone before the picture ("M4 as built").
 8. **An effect's target size:** settled, read from the look's
    `appearance.2da` row (`SIZECATEGORY`; 3 for doors and placeables).
 
@@ -660,12 +1497,13 @@ moving and removing objects held with 184 objects live.
 
 | Milestone | What | Size |
 | --- | --- | --- |
-| **M0 Measure** | Time posing 50, 150 and 300 stock creatures through today's `Composed::instances` in a `world_perf`-style test. Read in the client: door states and a replaced idle (Q4), effects' shadows (Q7). (Q3 and Q6 are read: Moonglow Client, 2026-11-27.) | S |
-| **M1 Player and Pose** | `mg_preview::play` (`Player`, `Heard`). `Composed::sample`, `blend` and `instances_posed`, with `instances` rewritten over them (pictures unchanged). The mesh state follows what plays. The viewer can start on `play`. | M |
-| **M2 Live in the area** | `ObjectKey`, `SimKey`, `Live`, `step`, `scene_live`, `particles` by key, notices (ends and events), `set_state` and `state_idle`. Migration test with an empty `Live`. Doors and placeables. | M–L |
-| **M3 Cost** | Still playbacks posed once, `View::sight` culling, `Usage::posed`, the 300-creature timing test, and parallel posing only if M0 and this test ask for it. | M |
-| **M4 Effects** | `mg_preview::vfx`, `apply_effect` and `remove_effect`, effect particles without run-ahead, effect lights, the row sweep and the client comparison. | M |
-| **M5 Viewer** | In the viewer's repository, after a toolset tag: mgv-stage on `play` and `vfx`, and on `Composed` per open question 1. | M (viewer) |
+| **M0 Measure** (done 2026-11-28) | Time posing 50, 150 and 300 stock creatures through today's `Composed::instances` in a `world_perf`-style test. Read in the client: door states and a replaced idle (Q4), effects' shadows (Q7). (Q3 and Q6 are read: Moonglow Client, 2026-11-27.) | S |
+| **M1 Player and Pose** (done 2026-11-28) | `mg_preview::play` (`Player`, `Heard`). `Composed::sample`, `blend` and `instances_posed`, with `instances` rewritten over them (pictures unchanged). The mesh state follows what plays. The viewer can start on `play`. | M |
+| **M2 Live in the area** (done 2026-11-28) | `ObjectKey`, `SimKey`, `Live`, `step`, `scene_live`, `particles` by key, notices (ends and events), `set_state` and `state_idle`. The look keeps `AnimationReplace` whole, and every play and state goes through it (Q4). Migration test with an empty `Live`. Doors and placeables. | M–L |
+| **M3 Cost** (done 2026-11-28) | A cache of animation bindings in `Composed` first (M0: binding is 70% of a base's posing), then still playbacks posed once, `View::sight` culling (of `step`'s posing as well as the scene's: M2 poses in `step`), `Usage::posed`, the 300-creature timing test (M0's test is its start), the draws' encoding of many posed instances, and parallel posing only if the test still asks for it (it did not). | M |
+| **M4 Effects** (done 2026-11-28) | `mg_preview::vfx`, `apply_effect` and `remove_effect`, effect particles without run-ahead, effect lights, effect models in the shadow pass by their meshes' `shadow` flag (Q7), the row sweep and the client comparison (which also settles why M0's effects at a location were not drawn). | M |
+| **M5 Viewer** (waits on a toolset tag) | In the viewer's repository, after a toolset tag: mgv-stage on `play` and `vfx`, and on `Composed` per open question 1. | M (viewer) |
+| **Dangly** (done 2026-11-28) | Dangly meshes swing in `Composed` by the client's rule (`Swing`, `Composed::swing` and `instances_swung`), held per object in `Live` and per effect model; the client's rule read in three batches. | M |
 | Later | Blends of two loops by weight, once the client has measured the need (`Pose` takes it). Beams, projectiles and `progfx`, if asked. | — |
 
 M1 to M4 each land in a toolset release. The client can move objects and

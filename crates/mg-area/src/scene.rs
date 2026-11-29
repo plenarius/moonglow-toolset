@@ -22,8 +22,12 @@ use mg_rules::GameData;
 use crate::grass::GrassLook;
 pub use crate::grass_view::Sight;
 use crate::grass_view::{ChunkGrass, GrassDraw, Grown, MadeOf, TileGrass};
+use crate::live::{Drawn, EffectKey, Live, Notice, ObjectKey};
+
+mod effects;
 use crate::walk::Walkmesh;
 use crate::{AreaModel, AreaObject, AreaTile, Lighting, ObjectKind, TILE_SIZE};
+pub use effects::EffectError;
 
 /// How many objects' particles are simulated in a frame at most (an area
 /// of hundreds of torches still draws at once): those nearest the view.
@@ -92,6 +96,15 @@ pub struct View {
     /// Grass is drawn wherever this camera sees it ([`Sight`]); `None`:
     /// none.
     pub grass: Option<Sight>,
+    /// What the camera sees, for the objects' posing: an object whose box
+    /// as it stands, grown to twice its size for what its animations
+    /// reach, is wholly out of it is not posed anew. It is drawn still,
+    /// so that its shadow falls where it did: a keyed object of
+    /// [`crate::Live`] in the pose its last step in sight left it in
+    /// ([`AreaScene::step_seen`], given the same), any other as it stands
+    /// at its idle's start. Its time runs on, its lights and emitters
+    /// with it. `None`: every object is posed.
+    pub sight: Option<Sight>,
     /// The sun's or moon's shadows are drawn where the area has them
     /// ([`View::shadows_of`]): cast by tiles, placeables and doors.
     pub shadows: bool,
@@ -117,12 +130,29 @@ pub struct View {
     /// `night_fog.rs`, 11 m for 12 in `armourer.rs`): the client's fog
     /// was read back against the script's distance.
     pub camera: f32,
+    /// The height of the ground where the camera looks, metres: the
+    /// player's feet in the game, the orbit's target in the area view.
+    /// The skybox and its horizon fade stand on it, as the client draws
+    /// them: a field raised whole by a level (5 m), the player and camera
+    /// with it, gives the client the same picture to the pixel, sky and
+    /// all (`sky_fog_look` in `client_render`, 2026-11-28), where a sky at
+    /// height 0 showed its fade's band 5 m too low. [`View::of`] gives 0.
+    pub ground: f32,
     /// The game's player stands here (on the ground) facing this way
     /// (radians, counter-clockwise from east), carrying its vision light
     /// where the area is dim as shown ([`crate::player_light`]): the area
     /// view's Player's Light, at the start location. `None`: no player's
     /// light, as the editor has no player.
     pub player: Option<(Vec3, f32)>,
+    /// The script uniforms the game's shaders read
+    /// ([`mg_render::ScriptUniforms`]: what `SetShaderUniformFloat`,
+    /// `SetShaderUniformInt` and `SetShaderUniformVec` set for the player
+    /// who sees the area). `Some`: these, as a client has them from its
+    /// server (messages 56.1 to 56.3), and nothing else (a module that
+    /// tints its wallpaper sends that itself). `None`: the editor's, as no
+    /// server sends any: zero but for the wallpaper's tint the area's GIT
+    /// gives (`tdod_wallpaper`, `scriptableVec1`: `mg_rules::tint`).
+    pub script_uniforms: Option<mg_render::ScriptUniforms>,
 }
 
 impl View {
@@ -138,12 +168,15 @@ impl View {
             animate: true,
             fade: false,
             grass: None,
+            sight: None,
             shadows: true,
             creature_shadows: true,
             light_shadows: true,
             border: false,
             camera: GAME_CAMERA,
+            ground: 0.0,
             player: None,
+            script_uniforms: None,
         }
     }
 
@@ -178,8 +211,10 @@ impl View {
     /// [`View::light_shadows`] asks for them, [`View::creature_shadows`] are
     /// on ([`View::light_shadows_cast`]) and the area has no sun or moon
     /// shadows at the time (as the client: each creature then casts one
-    /// from the nearest light that casts them, `mg_render::PointLight::casts_shadows`;
-    /// with the sun's or moon's, it casts that alone), as opaque as its
+    /// from each light that casts them and reaches it, of the one nearest
+    /// the player by day and the three by night,
+    /// `mg_render::PointLight::casts_shadows`; with the sun's or moon's,
+    /// it casts that alone), as opaque as its
     /// Shadow Opacity (measured in `shadows_look`).
     pub fn light_shadows_of(&self, l: &Lighting) -> Option<mg_render::SunShadows> {
         let sky = l.sky(self.night).shadows;
@@ -409,6 +444,30 @@ fn hidden_tiles(tiles: usize, hidden: &[usize]) -> Vec<bool> {
     mask
 }
 
+/// A tile's model `name`, read by `models`, given its animations and put
+/// on the GPU. (A model that is read and then breaks what builds it is left
+/// out, as a missing one is: the toolset carries on.) `None`: it broke;
+/// `Some(None)`: not found, or not readable.
+fn build_tile(gpu: &Gpu, models: &Models<'_>, name: &str) -> Option<Option<Loaded>> {
+    let load = |name: &str| models.load(name);
+    mg_render::guard::guarded(name, || {
+        let model = load(name)?;
+        let anims = anim::animations_scaled(&model, &load);
+        Some(Loaded::new(name, Arc::new(GpuModel::new(gpu, model)), anims))
+    })
+}
+
+/// The tiles of `area` that grow grass (`grass`, by tile), where they
+/// stand and their grass's sphere, as [`crate::grass_chosen`] takes them.
+fn grown(area: &AreaModel, grass: &[Option<Arc<TileGrass>>]) -> Vec<Grown> {
+    (area.tiles.iter().zip(grass).enumerate())
+        .filter_map(|(i, (t, g))| {
+            let g = g.as_ref()?;
+            Some((i, t.position, t.transform().transform_point3(g.centre), g.radius))
+        })
+        .collect()
+}
+
 /// The most objects a list is taken to have, for [`object_place`].
 const OBJECT_PLACES: usize = 1 << 24;
 
@@ -431,8 +490,70 @@ fn object_place(o: &AreaObject) -> usize {
 /// above every object's ([`carry_over`] takes one's particles only to
 /// another place of the same kind and source), and its shown models'
 /// address.
-fn source_key(place: usize, shown: &Arc<Shown>, source: usize) -> (usize, usize) {
-    (place + (source << SOURCE_SHIFT), Arc::as_ptr(shown) as usize)
+fn source_key(place: usize, shown: &Arc<Shown>, source: usize) -> SimKey {
+    SimKey::placed((place + (source << SOURCE_SHIFT), Arc::as_ptr(shown) as usize))
+}
+
+/// What a particle simulation of [`AreaScene::particles`] is kept by from
+/// one frame to the next: a tile's emitter, or an object's model that
+/// emits. An object with a key of its caller's ([`AreaObject::key`]) has
+/// its own by that key, the model's number among its models and the
+/// model: they stay with it as its place among the area's objects moves,
+/// and its base's across a re-dress that keeps the base's model. The
+/// others are kept by their place in their own list
+/// ([`AreaScene::particles`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SimKey {
+    object: Option<ObjectKey>,
+    /// A visual effect's ([`AreaScene::apply_effect`]): on `object`, or at
+    /// a location where that is `None`.
+    effect: Option<EffectKey>,
+    /// A gone effect model's particles living out: by its number
+    /// ([`crate::live::Leftover`]), no effect's.
+    leftover: Option<u64>,
+    at: (usize, usize),
+}
+
+impl SimKey {
+    const fn placed(at: (usize, usize)) -> SimKey {
+        SimKey { object: None, effect: None, leftover: None, at }
+    }
+
+    /// Of keyed object `object`'s model `model` (its address), its
+    /// `source`th that emits.
+    fn keyed(object: ObjectKey, source: usize, model: &mg_mdl::Model) -> SimKey {
+        let at = (source, std::ptr::from_ref(model) as usize);
+        SimKey { object: Some(object), effect: None, leftover: None, at }
+    }
+
+    /// Of effect `effect` on `object` (`None`: at a location), its
+    /// `n`th model's `source`th that emits, `model`.
+    fn of_effect(
+        object: Option<ObjectKey>,
+        effect: EffectKey,
+        n: usize,
+        source: usize,
+        model: &mg_mdl::Model,
+    ) -> SimKey {
+        let at = ((n << 16) + source, std::ptr::from_ref(model) as usize);
+        SimKey { object, effect: Some(effect), leftover: None, at }
+    }
+
+    /// Of a gone effect model's particles living out (leftover `serial`),
+    /// its `source`th that emits, `model`: the effect's key for it
+    /// ([`SimKey::of_effect`]) less the effect.
+    fn of_leftover(serial: u64, n: usize, source: usize, model: &mg_mdl::Model) -> SimKey {
+        let at = ((n << 16) + source, std::ptr::from_ref(model) as usize);
+        SimKey { object: None, effect: None, leftover: Some(serial), at }
+    }
+
+    /// The seed of its simulation's random numbers: each its own.
+    fn seed(&self) -> u64 {
+        let of = |k: u64| k.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let object = self.object.map_or(0, |k| of(k.0));
+        let effect = self.effect.map_or(0, |k| of(k.0 ^ 0x5bd1_e995).rotate_left(17));
+        object ^ effect ^ self.at.0 as u64
+    }
 }
 
 /// Where [`source_key`] puts a part's number: above every object's
@@ -441,18 +562,21 @@ fn source_key(place: usize, shown: &Arc<Shown>, source: usize) -> (usize, usize)
 const SOURCE_SHIFT: u32 = 40;
 
 fn carry_over<T>(
-    sims: &mut HashMap<(usize, usize), T>,
-    key: (usize, usize),
-    wanted: &std::collections::HashSet<(usize, usize)>,
+    sims: &mut HashMap<SimKey, T>,
+    key: SimKey,
+    wanted: &std::collections::HashSet<SimKey>,
 ) {
-    if sims.contains_key(&key) {
+    // (A keyed object's keep their key.)
+    if key.object.is_some() || sims.contains_key(&key) {
         return;
     }
     let kind = |place: usize| place / OBJECT_PLACES;
+    let (key_place, key_look) = key.at;
     let from = (sims.keys())
-        .filter(|k| k.1 == key.1 && kind(k.0) == kind(key.0) && !wanted.contains(k))
+        .filter(|k| k.object.is_none())
+        .filter(|k| k.at.1 == key_look && kind(k.at.0) == kind(key_place) && !wanted.contains(k))
         // (The nearest place: the one it most likely was.)
-        .min_by_key(|k| k.0.abs_diff(key.0))
+        .min_by_key(|k| k.at.0.abs_diff(key_place))
         .copied();
     if let Some(sim) = from.and_then(|k| sims.remove(&k)) {
         sims.insert(key, sim);
@@ -468,6 +592,11 @@ pub struct Usage {
     pub triangles: usize,
     pub buffer_bytes: u64,
     pub textures: usize,
+    /// The objects posed anew by the last step ([`AreaScene::step`]) and
+    /// by the last scene drawn: not those holding still as they were
+    /// (paused, held at a one-shot's end, a static placeable), drawn as a
+    /// step posed them, or out of sight ([`View::sight`]).
+    pub posed: usize,
 }
 
 /// An area's models, loaded. Models are kept by name (tiles) and by
@@ -503,7 +632,7 @@ pub struct AreaScene {
     /// lightcolor.2da colours by row.
     colors: Vec<Vec3>,
     /// Models named by the area's tiles or its objects' previews that
-    /// could not be loaded: of what it has now ([`missing_models`]).
+    /// could not be loaded: of what it has now (`missing_models`).
     pub missing: Vec<String>,
     /// Of those, the tiles' models that were read and then broke what
     /// builds them (a panic, caught): a renderer that fails every model
@@ -523,6 +652,12 @@ pub struct AreaScene {
     grown_tiles: Vec<Grown>,
     grass_gen: u64,
     grass_sight_cache: RefCell<Option<(u64, Sight, Vec<GrassDraw>)>>,
+    /// The objects the last step and the last scene posed anew
+    /// ([`Usage::posed`]).
+    posed: std::cell::Cell<(usize, usize)>,
+    /// Visual effects' models, by name, while an effect in some
+    /// [`Live`] has them ([`AreaScene::apply_effect`]).
+    effect_cache: HashMap<String, std::sync::Weak<Composed>>,
     /// What grows (by material) that the grass was made for, and the
     /// grass of each tile model, by name.
     grass_for: Vec<(u32, GrassLook)>,
@@ -588,7 +723,15 @@ impl AreaScene {
     /// read that nothing drawn is made of; and says what is missing of
     /// what `area` has now.
     fn settle(&mut self, area: &AreaModel) {
-        let mut gone = self.object_cache.sweep();
+        let gone = self.object_cache.sweep();
+        self.settle_tiles(area, gone);
+    }
+
+    /// [`AreaScene::settle`]'s tiles' half (the looks of objects left as
+    /// they are; `gone`: where the looks let go were): lets go of the
+    /// tiles' models, walkmeshes, grass and chunk models nothing of `area`
+    /// has any more, and says what is missing.
+    fn settle_tiles(&mut self, area: &AreaModel, mut gone: Vec<usize>) {
         let active_tiles: std::collections::HashSet<&str> =
             area.tiles.iter().filter_map(|t| t.model.as_deref()).collect();
         let loaded_tiles: std::collections::HashSet<&str> = active_tiles
@@ -682,6 +825,11 @@ impl AreaScene {
     /// [`AreaScene::update`]'s tiles and objects, their models read by
     /// `models`.
     fn update_with(&mut self, gpu: &Gpu, area: &AreaModel, models: &Models<'_>) {
+        // (The area's meshes lie together in the meshes' chunks, in the
+        // order its tiles and objects are met: the game's solid draws of a
+        // material, in that order, then bind few chunks. A chunk made for
+        // them is of about their size: that of the models not built yet.)
+        let _together = gpu.meshes_together(self.unbuilt_extent(area, models));
         let load = |name: &str| models.load(name);
         // (A model that is read and then breaks what builds it is left out,
         // as a missing one is: the toolset carries on.)
@@ -694,37 +842,10 @@ impl AreaScene {
             })
         };
         let loaded = |name: &str| built(name).flatten();
-        let tile_cache = &mut self.tile_cache;
-        let broken = &mut self.broken;
-        self.tiles = area
-            .tiles
-            .iter()
-            .map(|t| {
-                let name = t.model.as_ref()?;
-                tile_cache
-                    .entry(name.clone())
-                    .or_insert_with(|| {
-                        let b = built(name);
-                        if b.is_none() {
-                            broken.insert(name.clone());
-                        }
-                        b.flatten().map(Arc::new)
-                    })
-                    .clone()
-            })
+        self.tiles = (area.tiles.iter())
+            .map(|t| self.tile_model(gpu, models, t.model.as_deref()?))
             .collect();
-        // The tile border's (a model not found or broken is left out, and
-        // not counted among the area's missing ones: the area names none).
-        self.border = area
-            .border
-            .iter()
-            .map(|b| {
-                tile_cache
-                    .entry(b.model.clone())
-                    .or_insert_with(|| built(&b.model).flatten().map(Arc::new))
-                    .clone()
-            })
-            .collect();
+        self.load_border(gpu, area, models);
         // Objects that look the same share their models.
         let object_cache = &mut self.object_cache;
         (self.objects, self.object_missing) =
@@ -734,6 +855,145 @@ impl AreaScene {
             self.flame = Some(loaded("fx_flame01"));
         }
         self.load_chunks(gpu, models);
+    }
+
+    /// About how many vertices and indices the rigid meshes of `area`'s
+    /// tiles, tile border and objects' base models have, of those the
+    /// scene has not built ([`mg_render::rigid_extent`]): each model
+    /// counted once (models are read once, [`Models`]).
+    fn unbuilt_extent(&self, area: &AreaModel, models: &Models<'_>) -> (u64, u64) {
+        let mut extent = (0, 0);
+        let mut add = |name: &str| {
+            if let Some(model) = models.load(name) {
+                let (v, i) = mg_render::rigid_extent(&model);
+                extent = (extent.0 + v, extent.1 + i);
+            }
+        };
+        let tiles: std::collections::HashSet<String> =
+            (area.tiles.iter().filter_map(|t| t.model.as_deref()))
+                .chain(area.border.iter().map(|b| b.model.as_str()))
+                .filter(|name| !self.tile_cache.contains_key(*name))
+                .map(str::to_ascii_lowercase)
+                .collect();
+        tiles.iter().for_each(|name| add(name));
+        // (Each look of the objects its base model's, a look its own
+        // meshes (a tinted one's are copies); only while the scene has
+        // none built: after an edit few are new, and their keys are dear
+        // to make.)
+        if self.object_cache.kept.is_empty() {
+            let looks: HashMap<String, &str> = (area.objects.iter())
+                .filter_map(|o| o.preview.as_ref())
+                .map(|p| (format!("{p:?}"), p.base.model.as_str()))
+                .collect();
+            looks.values().for_each(|name| add(name));
+        }
+        extent
+    }
+
+    /// A tile's model `name` as it is drawn: built (read, given its
+    /// animations, put on the GPU) unless the scene has it already. `None`
+    /// where it is not found, not readable or broke what builds it (noted
+    /// in [`AreaScene::broken`]).
+    fn tile_model(&mut self, gpu: &Gpu, models: &Models<'_>, name: &str) -> Option<Arc<Loaded>> {
+        if let Some(loaded) = self.tile_cache.get(name) {
+            return loaded.clone();
+        }
+        let built = build_tile(gpu, models, name);
+        if built.is_none() {
+            self.broken.insert(name.to_owned());
+        }
+        let loaded = built.flatten().map(Arc::new);
+        self.tile_cache.insert(name.to_owned(), loaded.clone());
+        loaded
+    }
+
+    /// The tile border's models ([`AreaModel::border`]), each built once.
+    /// (A model not found or broken is left out, and not counted among the
+    /// area's missing ones: the area names none.)
+    fn load_border(&mut self, gpu: &Gpu, area: &AreaModel, models: &Models<'_>) {
+        let tile_cache = &mut self.tile_cache;
+        self.border = (area.border.iter())
+            .map(|b| {
+                tile_cache
+                    .entry(b.model.clone())
+                    .or_insert_with(|| build_tile(gpu, models, &b.model).flatten().map(Arc::new))
+                    .clone()
+            })
+            .collect();
+    }
+
+    /// Follows `area` after the tiles at `at` (their indexes) were set
+    /// anew, as a server's `SetTile` sets them (another tile of the
+    /// tileset, turned or raised: [`AreaModel::set_tiles`] sets them and
+    /// says which changed). Only those tiles are shown anew:
+    ///
+    /// - **models**: a model no tile had is read and built; one another
+    ///   tile (or the tile border) has is shared, with nothing read. The
+    ///   other tiles keep theirs, and the scene keeps what it has loaded
+    ///   (objects' looks, the sky, chunk models, read models); a model no
+    ///   tile has any more is let go.
+    /// - **grass**: those tiles' grown again, for what grows now
+    ///   ([`AreaScene::grass_grown`]); a far chunk of grass with one of them
+    ///   in it is put together again when it is next seen
+    ///   ([`AreaScene::grow_grass`]).
+    /// - **the tile border**, which follows the edge tiles' heights, and
+    ///   the source lights' flame, if a tile now has one.
+    /// - **lights**: nothing to load. A tile's lights (its main and source
+    ///   lights, its lights' nodes) and the scene's list of lights are made
+    ///   with each scene ([`AreaScene::scene`]) from the tile as it is now.
+    ///
+    /// The scene is then as [`AreaScene::new`] makes it of `area`. The
+    /// ground's walkmeshes, for height and picking, are the
+    /// [`crate::walk::Ground`]'s: [`crate::walk::Ground::update_tiles`]
+    /// follows the same tiles. An area of another size than the one shown,
+    /// and a change beyond its tiles (lighting, the sky, objects), are
+    /// [`AreaScene::update`]'s.
+    ///
+    /// ```no_run
+    /// # fn f(gpu: &mg_render::Gpu, game: &mg_rules::GameData, set: &mg_set::Tileset,
+    /// #      area: &mut mg_area::AreaModel, scene: &mut mg_area::AreaScene,
+    /// #      ground: &mut mg_area::walk::Ground) {
+    /// use mg_area::values::Tile;
+    /// // A server set tile 216 to the tileset's tile 12, a quarter turn, one step up.
+    /// let set_tile = Tile { orientation: 1, height: 1, ..Tile::new(12) };
+    /// let changed = area.set_tiles(game, Some(set), &[(216, set_tile)]);
+    /// scene.update_tiles(gpu, game, area, &changed);
+    /// ground.update_tiles(game, area, &changed);
+    /// # }
+    /// ```
+    pub fn update_tiles(&mut self, gpu: &Gpu, game: &GameData, area: &AreaModel, at: &[usize]) {
+        let count = area.tiles.len();
+        if self.tiles.len() != count || self.tile_grass.len() != count {
+            self.update(gpu, game, area);
+            return;
+        }
+        let at: Vec<usize> = at.iter().copied().filter(|&i| i < count).collect();
+        let models = self.models(game);
+        for &i in &at {
+            self.tiles[i] = (area.tiles[i].model.as_deref())
+                .and_then(|name| self.tile_model(gpu, &models, name));
+        }
+        self.load_border(gpu, area, &models);
+        let flames = at.iter().any(|&i| area.tiles[i].source_lights.iter().any(|&s| s > 0));
+        if flames && self.flame.is_none() {
+            self.flame = Some(build_tile(gpu, &models, "fx_flame01").flatten());
+        }
+        // (The chunk models the emitters of these tiles, the border and the
+        // flame throw; the other tiles' are loaded.)
+        let tiles = (at.iter().filter_map(|&i| self.tiles[i].as_ref()))
+            .chain(self.border.iter().flatten())
+            .map(|l| &l.gpu);
+        let names = self.chunks_of(tiles.chain(self.flame.iter().flatten().map(|l| &l.gpu)));
+        self.load_chunk_models(gpu, &models, names);
+        self.keep(models);
+        let growing = self.grass_for.clone();
+        for &i in &at {
+            self.tile_grass[i] = self.grow_tile(gpu, game, &area.tiles[i], &growing);
+        }
+        self.grown_tiles = grown(area, &self.tile_grass);
+        self.grass_gen = self.grass_gen.wrapping_add(1);
+        *self.grass_sight_cache.borrow_mut() = None;
+        self.settle_tiles(area, Vec::new());
     }
 
     /// Loads the models the chunk emitters of the tiles' and objects'
@@ -865,39 +1125,37 @@ impl AreaScene {
                 worker.reset();
             }
         }
-        let (grass, walkmeshes) = (&mut self.grass_cache, &mut self.walkmesh_cache);
-        self.tile_grass = area
-            .tiles
-            .iter()
-            .map(|t| {
-                let name = t.model.as_ref().filter(|_| !growing.is_empty())?;
-                let variant = crate::grass::variant(t.column, t.row);
-                grass
-                    .entry((name.clone(), variant))
-                    .or_insert_with(|| {
-                        let walk = walkmeshes
-                            .entry(name.clone())
-                            .or_insert_with(|| Walkmesh::of_tile(game, name).map(Arc::new));
-                        let faces = &walk.as_ref()?.faces;
-                        let model = crate::grass::tufts(name, variant, faces, growing)?;
-                        let densities = crate::grass::densities(&model, faces, growing);
-                        Some(Arc::new(TileGrass::new(gpu, model, densities)))
-                    })
-                    .clone()
-            })
-            .collect();
-        self.grown_tiles = area
-            .tiles
-            .iter()
-            .zip(&self.tile_grass)
-            .enumerate()
-            .filter_map(|(i, (t, g))| {
-                let g = g.as_ref()?;
-                Some((i, t.position, t.transform().transform_point3(g.centre), g.radius))
-            })
-            .collect();
+        self.tile_grass =
+            (area.tiles.iter()).map(|t| self.grow_tile(gpu, game, t, growing)).collect();
+        self.grown_tiles = grown(area, &self.tile_grass);
         self.grass_gen = self.grass_gen.wrapping_add(1);
         *self.grass_sight_cache.borrow_mut() = None;
+    }
+
+    /// The grass `tile` grows of `growing`: made once for each model (and
+    /// its variant, [`crate::grass::variant`]), its walkmesh read once.
+    fn grow_tile(
+        &mut self,
+        gpu: &Gpu,
+        game: &GameData,
+        tile: &AreaTile,
+        growing: &[(u32, GrassLook)],
+    ) -> Option<Arc<TileGrass>> {
+        let name = tile.model.as_ref().filter(|_| !growing.is_empty())?;
+        let variant = crate::grass::variant(tile.column, tile.row);
+        let walkmeshes = &mut self.walkmesh_cache;
+        self.grass_cache
+            .entry((name.clone(), variant))
+            .or_insert_with(|| {
+                let walk = walkmeshes
+                    .entry(name.clone())
+                    .or_insert_with(|| Walkmesh::of_tile(game, name).map(Arc::new));
+                let faces = &walk.as_ref()?.faces;
+                let model = crate::grass::tufts(name, variant, faces, growing)?;
+                let densities = crate::grass::densities(&model, faces, growing);
+                Some(Arc::new(TileGrass::new(gpu, model, densities)))
+            })
+            .clone()
     }
 
     /// What grows that the grass shown was made for.
@@ -919,13 +1177,7 @@ impl AreaScene {
         let draws = if area.tiles.len() == self.tile_grass.len() {
             crate::grass_chosen(&self.grown_tiles, sight)
         } else {
-            let grown: Vec<Grown> = (area.tiles.iter().zip(&self.tile_grass).enumerate())
-                .filter_map(|(i, (t, g))| {
-                    let g = g.as_ref()?;
-                    Some((i, t.position, t.transform().transform_point3(g.centre), g.radius))
-                })
-                .collect();
-            crate::grass_chosen(&grown, sight)
+            crate::grass_chosen(&grown(area, &self.tile_grass), sight)
         };
         *cache = Some((self.grass_gen, *sight, draws.clone()));
         draws
@@ -1162,6 +1414,37 @@ impl AreaScene {
         Some(shown.composed.ray_hit_in(&shown.stance, origin, dir))
     }
 
+    /// [`AreaScene::ray_hit`] of an object as [`Live`] has it: a keyed
+    /// object added to `live` met in the pose it is drawn in
+    /// ([`AreaScene::scene_live`]), as the game client picks a lying
+    /// creature against its lying pose; the others as they stand.
+    pub fn ray_hit_live(
+        &self,
+        area: &AreaModel,
+        i: usize,
+        ray: &crate::pick::Ray,
+        live: &Live,
+    ) -> Option<Option<f32>> {
+        let (shown, _, origin, dir) = self.ray_in_model(area, i, ray)?;
+        let posed = live_stance(&area.objects[i], shown, live);
+        let stance = posed.as_ref().unwrap_or(&shown.stance);
+        Some(shown.composed.ray_hit_in(stance, origin, dir))
+    }
+
+    /// [`AreaScene::bounds`] of an object as [`Live`] has it: a keyed
+    /// object added to `live` boxed in the pose it is drawn in (where it
+    /// has models of its own to box); the others as they stand.
+    pub fn bounds_live(&self, area: &AreaModel, i: usize, live: &Live) -> (Vec3, Vec3) {
+        let posed = (self.model_bounds(area, i).is_some())
+            .then(|| self.objects.get(i)?.as_ref())
+            .flatten()
+            .and_then(|shown| {
+                let stance = live_stance(&area.objects[i], shown, live)?;
+                Some(shown.composed.bounds_of(&stance))
+            });
+        posed.unwrap_or_else(|| self.bounds(area, i))
+    }
+
     /// Every place `ray` crosses object `i`'s model (its triangles, as it
     /// stands), as [`AreaScene::ray_hit`] meets it: how far along, and the
     /// triangle's unit normal there in the area's space (up is `+Z`).
@@ -1188,19 +1471,35 @@ impl AreaScene {
     /// nothing without them), moved on by `dt` seconds and drawn for a
     /// camera with the view matrix `camera`. `sims` keeps each object's
     /// particles from frame to frame, by its kind and place in its own
-    /// list ([`object_place`]) and its model; an object whose place moved
+    /// list (`object_place`) and its model; an object whose place moved
     /// (one before it in its list deleted or placed) takes its particles
-    /// with it ([`carry_over`]), and those of objects no longer shown are
+    /// with it (`carry_over`), and those of objects no longer shown are
     /// dropped. The tiles' emitters follow.
     pub fn particles(
         &self,
         area: &AreaModel,
         view: &View,
-        sims: &mut HashMap<(usize, usize), mg_render::particles::Particles>,
+        sims: &mut HashMap<SimKey, mg_render::particles::Particles>,
         dt: f32,
         camera: Mat4,
     ) -> Vec<mg_render::particles::ParticleBatch> {
         self.particles_and_chunks(area, view, sims, dt, camera).0
+    }
+
+    /// [`AreaScene::particles_and_chunks`] of the objects as [`Live`] has
+    /// them: a keyed object's emitters follow what it plays and its time
+    /// ([`AreaScene::step`]). Every keyed object's simulations, added or
+    /// not, are kept by its key ([`SimKey`]).
+    pub fn particles_live(
+        &self,
+        area: &AreaModel,
+        view: &View,
+        live: &Live,
+        sims: &mut HashMap<SimKey, mg_render::particles::Particles>,
+        dt: f32,
+        camera: Mat4,
+    ) -> (Vec<mg_render::particles::ParticleBatch>, Vec<Instance>) {
+        self.particles_with(area, view, Some(live), sims, dt, camera)
     }
 
     /// [`AreaScene::particles`], and the models their chunk emitters
@@ -1210,7 +1509,19 @@ impl AreaScene {
         &self,
         area: &AreaModel,
         view: &View,
-        sims: &mut HashMap<(usize, usize), mg_render::particles::Particles>,
+        sims: &mut HashMap<SimKey, mg_render::particles::Particles>,
+        dt: f32,
+        camera: Mat4,
+    ) -> (Vec<mg_render::particles::ParticleBatch>, Vec<Instance>) {
+        self.particles_with(area, view, None, sims, dt, camera)
+    }
+
+    fn particles_with(
+        &self,
+        area: &AreaModel,
+        view: &View,
+        live: Option<&Live>,
+        sims: &mut HashMap<SimKey, mg_render::particles::Particles>,
         dt: f32,
         camera: Mat4,
     ) -> (Vec<mg_render::particles::ParticleBatch>, Vec<Instance>) {
@@ -1236,10 +1547,12 @@ impl AreaScene {
         // An object's simulations, one a model of it that emits (its base,
         // a tail, a held torch), by its place and its shown models' and
         // the model's number among them ([`source_key`]).
-        let wanted: std::collections::HashSet<(usize, usize)> = chosen
+        let wanted: std::collections::HashSet<SimKey> = chosen
             .iter()
             .filter_map(|&i| {
                 let shown = self.objects[i].as_ref()?;
+                // (A keyed object's are its own: no other's to take.)
+                area.objects[i].key.is_none().then_some(())?;
                 let place = object_place(&area.objects[i]);
                 Some(shown.composed.emitting_sources().map(move |s| source_key(place, shown, s)))
             })
@@ -1255,20 +1568,34 @@ impl AreaScene {
             let name = o.preview.as_ref().map_or("an object", |p| p.base.model.as_str());
             let transform = o.model_transform();
             let place = object_place(o);
+            let now = live_now(o, shown, live);
+            let (animation, time) = match &now {
+                // (A static placeable's model stands at its start, and its
+                // emitters run on, as on the view's clock: on its own.)
+                Some(_) if o.kind == ObjectKind::Placeable && o.is_static => {
+                    let player = o.key.and_then(|k| live?.player(k));
+                    (c.idle.as_deref(), player.map_or(view.time, |p| p.time()))
+                }
+                Some(now) => now.played(),
+                None => (c.idle.as_deref(), view.time),
+            };
             let drawn = mg_render::guard::guarded(name, || {
                 let (mut batches, mut thrown) = (Vec::new(), Vec::new());
                 let mut keys = Vec::new();
-                for e in c.emitting(c.idle.as_deref(), view.time) {
-                    let key = source_key(place, shown, e.source);
+                for e in c.emitting(animation, time) {
+                    let key = match o.key {
+                        Some(k) => SimKey::keyed(k, e.source, e.model),
+                        None => source_key(place, shown, e.source),
+                    };
                     carry_over(sims, key, &wanted);
                     let (model, playing) = (e.model, e.animation);
-                    let t = e.held_at.unwrap_or(view.time);
+                    let t = e.held_at.unwrap_or(time);
                     let (pose, at) = (&e.pose, transform * e.transform);
                     let new = !sims.contains_key(&key);
                     // (Each its own random numbers, by its number: emitters
                     // of one model side by side are no copies of one
                     // another.)
-                    let seed = key.0 as u64;
+                    let seed = key.seed();
                     let sim = sims.entry(key).or_insert_with(|| {
                         mg_render::particles::Particles::new_seeded(model, seed)
                     });
@@ -1300,6 +1627,9 @@ impl AreaScene {
                     self.failed.borrow_mut().insert(object);
                 }
             }
+        }
+        if let Some(live) = live {
+            self.effect_particles(live, sims, dt, camera, &mut seen, &mut out);
         }
         // Cache tile poses keyed by `(loaded ptr, anim_loops)` across both
         // emitting tiles and source-light tiles for this frame.
@@ -1337,8 +1667,8 @@ impl AreaScene {
             let (tile, Some(loaded)) = (&area.tiles[i], &self.tiles[i]) else { continue };
             let model = &*loaded.gpu.model;
             // (Told apart from the objects' by counting down from the top.)
-            let key = (usize::MAX - i, Arc::as_ptr(loaded) as usize);
-            if self.failed.borrow().contains(&key.1) {
+            let key = SimKey::placed((usize::MAX - i, Arc::as_ptr(loaded) as usize));
+            if self.failed.borrow().contains(&key.at.1) {
                 continue;
             }
             let name = tile.model.as_deref().unwrap_or("a tile");
@@ -1367,7 +1697,7 @@ impl AreaScene {
                 // (Each its own random numbers, by its number: emitters of
                 // one model side by side are no copies of one another.)
                 let sim = sims.entry(key).or_insert_with(|| {
-                    mg_render::particles::Particles::new_seeded(model, key.0 as u64)
+                    mg_render::particles::Particles::new_seeded(model, key.seed())
                 });
                 sim.ground = transform.w_axis.z;
                 // (Run ahead as an object's: a forge's fire was dark for
@@ -1391,7 +1721,7 @@ impl AreaScene {
                     chunks.extend(thrown.into_iter().filter_map(chunk));
                 }
                 None => {
-                    self.failed.borrow_mut().insert(key.1);
+                    self.failed.borrow_mut().insert(key.at.1);
                 }
             }
         }
@@ -1431,8 +1761,11 @@ impl AreaScene {
             for (_, i, slot, value, at) in burning {
                 // (Told apart from the tiles' by counting down from the
                 // middle: two a tile.)
-                let key = (usize::MAX / 2 - 2 * i - slot, Arc::as_ptr(&flame.gpu) as usize);
-                if self.failed.borrow().contains(&key.1) {
+                let key = SimKey::placed((
+                    usize::MAX / 2 - 2 * i - slot,
+                    Arc::as_ptr(&flame.gpu) as usize,
+                ));
+                if self.failed.borrow().contains(&key.at.1) {
                     continue;
                 }
                 let entry = flame_poses.entry(value).or_insert_with(|| {
@@ -1449,7 +1782,7 @@ impl AreaScene {
                 let (playing, pose) = match entry {
                     FlamePose::Missing => continue,
                     FlamePose::Failed => {
-                        self.failed.borrow_mut().insert(key.1);
+                        self.failed.borrow_mut().insert(key.at.1);
                         continue;
                     }
                     FlamePose::Ready(playing, pose) => (*playing, pose),
@@ -1457,7 +1790,7 @@ impl AreaScene {
                 let drawn = mg_render::guard::guarded("fx_flame01", || {
                     let new = !sims.contains_key(&key);
                     let sim = sims.entry(key).or_insert_with(|| {
-                        mg_render::particles::Particles::new_seeded(model, key.0 as u64)
+                        mg_render::particles::Particles::new_seeded(model, key.seed())
                     });
                     sim.ground = at.w_axis.z - 2.0;
                     if new {
@@ -1476,7 +1809,7 @@ impl AreaScene {
                         out.extend(batches);
                     }
                     None => {
-                        self.failed.borrow_mut().insert(key.1);
+                        self.failed.borrow_mut().insert(key.at.1);
                     }
                 }
             }
@@ -1506,7 +1839,117 @@ impl AreaScene {
     /// The scene of `area` (the model these models were loaded for) as
     /// `view` shows it.
     pub fn scene(&self, area: &AreaModel, view: &View) -> Scene {
-        self.scene_hiding(area, view, &[])
+        self.scene_with(area, view, &[], None)
+    }
+
+    /// [`scene`](Self::scene) with the objects in `live` drawn as it has
+    /// them: each in the pose of the last [`AreaScene::step`], what it
+    /// plays and its own time (a static placeable stands at its idle's
+    /// start, as the client plays none of one). The others are drawn as
+    /// [`scene`](Self::scene) draws them; with an empty `live`, it is that
+    /// scene.
+    pub fn scene_live(&self, area: &AreaModel, view: &View, live: &Live) -> Scene {
+        self.scene_with(area, view, &[], Some(live))
+    }
+
+    /// Moves the time of what the objects in `live` play on by `dt`
+    /// seconds (each at its speed; nothing reads a clock: the same steps
+    /// give the same poses) and poses each for [`AreaScene::scene_live`]:
+    /// blended from the pose drawn before what it plays changed, over the
+    /// new animation's `transtime`. What it asks is looked up in the
+    /// object's look through its `AnimationReplace`
+    /// ([`Composed::play_name`]). Says what ended and what events were
+    /// crossed ([`Notice`]), object by object in the order of their keys.
+    /// An object `live` has that the area has not (not listed yet, or a
+    /// marker) has its time moved on, its one-shots ending at once.
+    /// Every object is posed; [`AreaScene::step_seen`] leaves out those
+    /// out of a camera's sight.
+    pub fn step(&self, area: &AreaModel, live: &mut Live, dt: f32) -> Vec<Notice> {
+        self.step_seen(area, live, dt, None)
+    }
+
+    /// [`AreaScene::step`], posing only what may be seen: an object out of
+    /// `sight` (as [`View::sight`] has it: give the view's) keeps the pose
+    /// it had, its time running on; one holding still as it was (paused,
+    /// held at a one-shot's end, a static placeable) keeps its pose too.
+    /// Either is posed once where it has none of its look.
+    /// [`Usage::posed`] counts those posed anew.
+    pub fn step_seen(
+        &self,
+        area: &AreaModel,
+        live: &mut Live,
+        dt: f32,
+        sight: Option<&Sight>,
+    ) -> Vec<Notice> {
+        let at: HashMap<ObjectKey, usize> =
+            (area.objects.iter().enumerate()).filter_map(|(i, o)| Some((o.key?, i))).collect();
+        let mut notices = Vec::new();
+        let mut heard = Vec::new();
+        let mut posed = 0;
+        // (No wind: how an area's wind swings them in the client is not
+        // read yet.)
+        let wind = Vec3::ZERO;
+        for (&key, e) in &mut live.objects {
+            let shown = at.get(&key).and_then(|&i| {
+                let shown = self.objects.get(i)?.as_ref()?;
+                Some((&area.objects[i], shown))
+            });
+            let Some((o, shown)) = shown else {
+                e.player.step(dt, &|_| None, &mut heard);
+                notices.extend(heard.drain(..).map(|h| Notice::of(key, h)));
+                continue;
+            };
+            let c = &shown.composed;
+            let find = |n: Option<&str>| match n {
+                Some(n) => c.timed_by(Some(&c.play_name(n))),
+                None => c.timed_by(None),
+            };
+            e.player.step(dt, &find, &mut heard);
+            notices.extend(heard.drain(..).map(|h| Notice::of(key, h)));
+            // (What plays changed: the blend runs from the pose drawn last.)
+            if e.player.changes() != e.changes {
+                e.changes = e.player.changes();
+                e.from = e.drawn.take().map(|d| d.pose);
+            }
+            let (animation, time) = played(o, c, &e.player);
+            let look = Arc::as_ptr(shown) as usize;
+            // (Holding still as it was, or out of sight: as it stood. Its
+            // dangly meshes still swing on where it holds still; out of
+            // sight they settle, to start again on their meshes once seen.)
+            let blending = e.player.blend_weight().is_some() && e.from.is_some();
+            if let Some(d) = e.drawn.as_mut().filter(|d| d.look == look) {
+                let same = d.animation == animation && d.time.to_bits() == time.to_bits();
+                if out_of(sight, o, shown) {
+                    (d.animation, d.time) = (animation, time);
+                    e.swing.settle();
+                    continue;
+                }
+                if same && !blending {
+                    (d.animation, d.time) = (animation, time);
+                    // (Its meshes swung: on to rest. Else what moved them
+                    // stands still, and so do they.)
+                    if e.swing.swung() {
+                        c.swing(&mut e.swing, &d.pose, dt, wind);
+                    }
+                    continue;
+                }
+            }
+            posed += 1;
+            let to = c.sample(animation.as_deref(), time);
+            let pose = match (e.player.blend_weight(), &e.from) {
+                (Some(w), Some(from)) => c.blend(from, &to, w),
+                _ => {
+                    e.from = None;
+                    to
+                }
+            };
+            c.swing(&mut e.swing, &pose, dt, wind);
+            e.drawn = Some(Drawn { look, pose, animation, time });
+        }
+        // (The effects after their objects: hung where this step put them.)
+        posed += self.step_effects(area, live, dt, &mut notices);
+        self.posed.set((posed, self.posed.get().1));
+        notices
     }
 
     /// [`scene`](Self::scene) without the tiles of index `hidden` (a
@@ -1532,6 +1975,16 @@ impl AreaScene {
     }
 
     pub fn scene_hiding(&self, area: &AreaModel, view: &View, hidden: &[usize]) -> Scene {
+        self.scene_with(area, view, hidden, None)
+    }
+
+    fn scene_with(
+        &self,
+        area: &AreaModel,
+        view: &View,
+        hidden: &[usize],
+        live: Option<&Live>,
+    ) -> Scene {
         let mut instances = Vec::new();
         let mut lights = Vec::new();
         let mut shared = Shared::default();
@@ -1621,6 +2074,7 @@ impl AreaScene {
             }
         }
         let lit_shadows = view.light_shadows_of(&area.lighting).is_some();
+        let mut posed = 0;
         for (n, (o, shown)) in area.objects.iter().zip(&self.objects).enumerate() {
             if !view.shows(o.kind) {
                 continue;
@@ -1641,12 +2095,32 @@ impl AreaScene {
                 continue;
             }
             let idle = c.idle.as_deref();
-            let drawn = c.instances(idle, time, transform);
+            // (A keyed object in `live`: as its last step posed it. One out
+            // of sight that no step posed: as it stands at its idle's
+            // start, the pose kept once, its time running on.)
+            let now = live_now(o, shown, live);
+            let unseen =
+                !matches!(now, Some(Now::Posed(..))) && out_of(view.sight.as_ref(), o, shown);
+            posed += usize::from(!unseen && !matches!(now, Some(Now::Posed(..))));
+            let (drawn, animation, time) = match &now {
+                Some(Now::Posed(d, swing)) => {
+                    let a = d.animation.as_deref();
+                    (c.instances_swung(&d.pose, swing, a, d.time, transform), a, d.time)
+                }
+                _ if unseen => {
+                    let (a, t) = now.as_ref().map_or((idle, time), Now::played);
+                    (c.instances(idle, 0.0, transform), a, t)
+                }
+                Some(Now::Asked(a, t)) => {
+                    (c.instances(a.as_deref(), *t, transform), a.as_deref(), *t)
+                }
+                None => (c.instances(idle, time, transform), idle, time),
+            };
             let lit = if view.lit {
                 let name = o.preview.as_ref().map_or("an object", |p| p.base.model.as_str());
-                let Some(lit) =
-                    mg_render::guard::guarded(name, || c.point_lights_at(idle, time, transform))
-                else {
+                let Some(lit) = mg_render::guard::guarded(name, || {
+                    c.point_lights_at(animation, time, transform)
+                }) else {
                     self.failed.borrow_mut().insert(key);
                     continue;
                 };
@@ -1666,17 +2140,32 @@ impl AreaScene {
                 }
                 _ => false,
             };
-            let from_lights = lit_shadows && o.kind == ObjectKind::Creature;
+            // The lights' shadows: cast by what moves, as the sun's are by
+            // Creature Shadows (a lamp post from the other lamps that cast,
+            // as the client's: `batch10_casting_lights`' `kinds`).
+            let from_lights = lit_shadows
+                && match o.kind {
+                    ObjectKind::Creature | ObjectKind::Door => true,
+                    ObjectKind::Placeable => !o.is_static,
+                    _ => false,
+                };
             instances.extend(drawn.into_iter().map(|i| Instance {
                 unlit,
                 casts_shadows: casts && i.casts_shadows,
                 casts_light_shadows: from_lights && i.casts_shadows,
+                // (A placeable's or a door's: capped at High, by the owner's
+                // ruling, "high cost for placeables: cap".)
+                light_shadow_capped: o.kind != ObjectKind::Creature,
                 // (Its parts are one object: one shadow from a light.)
                 object: Some(n as u32),
                 receives_shadows: o.is_static,
                 ..i
             }));
-            lights.extend(lit);
+            // (Its own lights: it casts no shadow from them.)
+            lights.extend(lit.into_iter().map(|l| PointLight { object: Some(n as u32), ..l }));
+        }
+        if let Some(live) = live {
+            self.effect_instances(area, view, live, &mut instances, &mut lights);
         }
         if !view.lit {
             lights.clear();
@@ -1714,6 +2203,7 @@ impl AreaScene {
         } else {
             [0.0; 3]
         };
+        self.posed.set((self.posed.get().0, posed));
         Scene {
             instances,
             lights,
@@ -1722,24 +2212,27 @@ impl AreaScene {
             background,
             particles: Vec::new(),
             env_map: l.env_map.clone(),
+            // (On the ground where the camera looks: `View::ground`.)
             sky: self.sky[usize::from(view.night)]
                 .clone()
-                .map(|m| Instance::new(m, glam::Mat4::IDENTITY)),
+                .map(|m| Instance::new(m, sky_ground(view))),
             // Over a sky, the fade in the fog's colour (whether or not the
             // fog is shown).
             sky_fade: self.sky[usize::from(view.night)]
                 .as_ref()
                 .and(self.sky_fade.clone())
-                .map(|m| (Instance::new(m, glam::Mat4::IDENTITY), self::fog(l, view.night).color)),
+                .map(|m| (Instance::new(m, sky_ground(view)), self::fog(l, view.night).color)),
             lines: Vec::new(),
             line_shapes: Vec::new(),
             boxes: Vec::new(),
+            outlines: Vec::new(),
             // (Water ripples whether or not the objects' animations play,
             // as the tiles' animations go on.)
             time: view.time,
-            environment: environment(l),
+            environment: environment(l, view.script_uniforms),
             shadows: view.shadows_of(l),
             light_shadows: view.light_shadows_of(l),
+            light_shadows_by_day: !view.night,
         }
     }
 
@@ -1880,6 +2373,7 @@ impl AreaScene {
         textures.sort_unstable();
         textures.dedup();
         u.textures = textures.len();
+        u.posed = self.posed.get().0 + self.posed.get().1;
         u
     }
 }
@@ -1932,12 +2426,21 @@ fn shown(
 }
 
 /// What the game's shaders read of the area: its flags and wind, and
-/// the wallpaper's tint its script sets (strength 0 without one, as it
-/// sets for an area without its local).
-pub(crate) fn environment(l: &Lighting) -> mg_render::Environment {
+/// the script uniforms: `script` where a view gives them
+/// ([`View::script_uniforms`]), else the wallpaper's tint its script sets
+/// (strength 0 without one, as it sets for an area without its local).
+pub(crate) fn environment(
+    l: &Lighting,
+    script: Option<mg_render::ScriptUniforms>,
+) -> mg_render::Environment {
     let mut e = mg_render::Environment::from_are(l.flags, l.wind_power);
-    if let Some(c) = l.wallpaper {
-        e.scriptable[mg_rules::tint::WALLPAPER_UNIFORM] = mg_rules::tint::uniform(c);
+    match script {
+        Some(script) => e.script = script,
+        None => {
+            if let Some(c) = l.wallpaper {
+                e.script.set_vec(mg_rules::tint::WALLPAPER_UNIFORM, mg_rules::tint::uniform(c));
+            }
+        }
     }
     e
 }
@@ -1979,6 +2482,13 @@ fn sun_direction() -> Vec3 {
     Vec3::new(4000.0, 4500.0, 7000.0).normalize()
 }
 
+/// Where the skybox and its fade stand ([`mg_render::Scene::sky`]): on
+/// the ground where the view's camera looks ([`View::ground`]), the
+/// renderer putting them about the camera's eye from there.
+fn sky_ground(view: &View) -> glam::Mat4 {
+    glam::Mat4::from_translation(Vec3::new(0.0, 0.0, view.ground))
+}
+
 /// How far the game's camera stands from the player as a player enters
 /// an area (its distance as the client keeps it, metres, in the terms of
 /// `SetCameraFacing`'s distance; the eye Moonglow draws that camera from
@@ -2013,6 +2523,88 @@ pub fn fog_from(l: &Lighting, night: bool, camera: f32) -> Fog {
     let c = sky.fog_color;
     let ch = |shift: u32| ((c >> shift) & 0xFF) as f32 / 255.0;
     Fog { start, end, color: Vec3::new(ch(0), ch(8), ch(16)) }
+}
+
+/// What a keyed object in `live` is drawn in: the pose of its last step,
+/// where that was of the look it has now; else (not stepped since it was
+/// added or re-dressed) what it plays, at its time, posed as it is drawn.
+enum Now<'a> {
+    Posed(&'a Drawn, &'a mg_preview::compose::Swing),
+    Asked(Option<String>, f32),
+}
+
+impl Now<'_> {
+    /// The animation and the time.
+    fn played(&self) -> (Option<&str>, f32) {
+        match self {
+            Now::Posed(d, _) => (d.animation.as_deref(), d.time),
+            Now::Asked(a, t) => (a.as_deref(), *t),
+        }
+    }
+}
+
+/// Whether object `o`, shown as `shown`, is wholly out of `sight`
+/// ([`View::sight`]): its box as it stands, grown to twice its size (what
+/// its animations may reach: an arm swung, wings spread), where it is.
+/// None is without a sight, or with a box that is nowhere.
+fn out_of(sight: Option<&Sight>, o: &AreaObject, shown: &Shown) -> bool {
+    let Some(sight) = sight else { return false };
+    let (min, max) = shown.bounds;
+    if !(min.is_finite() && max.is_finite()) || bare(shown.bounds) {
+        return false;
+    }
+    let t = o.model_transform();
+    let scale = t
+        .x_axis
+        .truncate()
+        .length()
+        .max(t.y_axis.truncate().length())
+        .max(t.z_axis.truncate().length());
+    let centre = t.transform_point3((min + max) * 0.5);
+    sight.frustum.hides(centre, (max - min).length() * scale)
+}
+
+fn live_now<'a>(o: &AreaObject, shown: &Arc<Shown>, live: Option<&'a Live>) -> Option<Now<'a>> {
+    let key = o.key?;
+    let live = live?;
+    if let Some(d) = live.drawn(key, Arc::as_ptr(shown) as usize) {
+        return Some(Now::Posed(d, live.swing(key)?));
+    }
+    let (animation, time) = played(o, &shown.composed, live.player(key)?);
+    Some(Now::Asked(animation, time))
+}
+
+/// How a keyed object added to `live` stands as it is drawn: its pose's
+/// stance; `None` for the others.
+fn live_stance(
+    o: &AreaObject,
+    shown: &Arc<Shown>,
+    live: &Live,
+) -> Option<mg_preview::compose::Stance> {
+    let c = &shown.composed;
+    Some(match live_now(o, shown, Some(live))? {
+        Now::Posed(d, _) => c.stance_posed(&d.pose),
+        Now::Asked(a, t) => c.stance(a.as_deref(), t),
+    })
+}
+
+/// The animation (after the object's replacements: [`Composed::play_name`];
+/// its idle while none plays) and the time a keyed object is posed at. A
+/// static placeable stands at its idle's start whatever is asked, as the
+/// client plays no animation of one ([`object_time`]).
+fn played(
+    o: &AreaObject,
+    c: &Composed,
+    player: &mg_preview::play::Player,
+) -> (Option<String>, f32) {
+    if o.kind == ObjectKind::Placeable && o.is_static {
+        return (c.idle.clone(), 0.0);
+    }
+    let animation = match player.animation() {
+        Some(a) => Some(c.play_name(a).into_owned()),
+        None => c.idle.clone(),
+    };
+    (animation, player.time())
 }
 
 /// The time a placed object's models are posed at: the view's while it
@@ -2144,14 +2736,14 @@ mod tests {
         // A hundred placeables with emitters, each of its own model (its
         // address); the particles of each are its number.
         let place = |i: usize| object_place(&object(ObjectKind::Placeable, i));
-        let mut sims: HashMap<(usize, usize), usize> =
-            (0..100).map(|i| ((place(i), 1000 + i), i)).collect();
+        let mut sims: HashMap<SimKey, usize> =
+            (0..100).map(|i| (SimKey::placed((place(i), 1000 + i)), i)).collect();
         // Placeable 3 is deleted: those after it are one place up.
-        let now: Vec<((usize, usize), usize)> = (0..100)
+        let now: Vec<(SimKey, usize)> = (0..100)
             .filter(|i| *i != 3)
-            .map(|i| ((place(if i > 3 { i - 1 } else { i }), 1000 + i), i))
+            .map(|i| (SimKey::placed((place(if i > 3 { i - 1 } else { i }), 1000 + i)), i))
             .collect();
-        let wanted: HashSet<(usize, usize)> = now.iter().map(|(k, _)| *k).collect();
+        let wanted: HashSet<SimKey> = now.iter().map(|(k, _)| *k).collect();
         for (key, _) in &now {
             carry_over(&mut sims, *key, &wanted);
         }
@@ -2160,13 +2752,14 @@ mod tests {
         }
         // A creature of the same model at a placeable's old place takes
         // none of theirs.
-        let creature = (object_place(&object(ObjectKind::Creature, 98)), 1099);
+        let creature = SimKey::placed((object_place(&object(ObjectKind::Creature, 98)), 1099));
         carry_over(&mut sims, creature, &wanted);
         assert!(!sims.contains_key(&creature));
         // Of several of one model (candles), the one left over is taken.
-        let mut same: HashMap<(usize, usize), usize> = (0..5).map(|i| ((place(i), 7), i)).collect();
-        let wanted: HashSet<(usize, usize)> = (0..4).map(|i| (place(i), 7)).collect();
-        carry_over(&mut same, (place(2), 7), &wanted);
+        let mut same: HashMap<SimKey, usize> =
+            (0..5).map(|i| (SimKey::placed((place(i), 7)), i)).collect();
+        let wanted: HashSet<SimKey> = (0..4).map(|i| SimKey::placed((place(i), 7))).collect();
+        carry_over(&mut same, SimKey::placed((place(2), 7)), &wanted);
         assert_eq!(same.len(), 5, "what is where it was stays");
     }
 
@@ -2200,12 +2793,15 @@ mod tests {
             animate: true,
             fade: false,
             grass: None,
+            sight: None,
             shadows: false,
             creature_shadows: false,
             light_shadows: false,
             border: false,
             camera: GAME_CAMERA,
+            ground: 0.0,
             player: None,
+            script_uniforms: None,
         };
         assert_eq!(object_time(ObjectKind::Placeable, true, &view), 0.0);
         assert_eq!(object_time(ObjectKind::Placeable, false, &view), 7.5);
@@ -2331,12 +2927,15 @@ mod tests {
             animate: false,
             fade: false,
             grass: None,
+            sight: None,
             shadows: true,
             creature_shadows: true,
             light_shadows: false,
             border: false,
             camera: GAME_CAMERA,
+            ground: 0.0,
             player: None,
+            script_uniforms: None,
         };
         let s = day.shadows_of(&l).unwrap();
         assert_eq!((s.opacity, s.fade_limit), (0.3, 60.0));
@@ -2401,12 +3000,15 @@ mod tests {
             animate: false,
             fade: false,
             grass: None,
+            sight: None,
             shadows: true,
             creature_shadows: true,
             light_shadows: true,
             border: false,
             camera: GAME_CAMERA,
+            ground: 0.0,
             player: None,
+            script_uniforms: None,
         };
         assert!(both.light_shadows_of(&l).is_some());
         let lights_alone = View { creature_shadows: false, ..both };
