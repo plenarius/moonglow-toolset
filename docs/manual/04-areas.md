@@ -3,7 +3,7 @@ type: Manual Page
 title: Areas
 description: Areas - the viewer's header and its popovers, minimaps and camera, selecting, arranging and placing objects, Setup Store, duplicate tags, claimed and protected areas, painting placeables, painting terrain, tiles, Area Properties, area sounds and making tilesets.
 tags: [manual, areas, terrain, tiles]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-11-27T06:41:14Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-11-29T02:40:13Z }
 ---
 
 # Areas
@@ -167,11 +167,22 @@ then the shadows, the fog and how the scene is drawn.
     Creature Shadow Detail at Best has them (its default; at Fast or Off,
     none of them casts).
   - **Light shadows**: where the area has no sun's or moon's shadows at
-    the time (an interior, or night without Moon Shadows), each creature
-    casts one from the nearest light that casts shadows, as in the game: a
+    the time (an interior, or night without Moon Shadows), the lights
+    that cast shadows cast the creatures' shadows, as in the game: a
     light with `shadow 1` and a radius of 10 m or more (a placeable's
     light, a lamp post; the tiles' torches, 7 m, cast none), from a little
-    above it (its `verticaldisplacement`: a placeable's light 3 m).
+    above it (its `verticaldisplacement`: a placeable's light 3 m). As in
+    the game, by night the three such lights nearest the player cast
+    (the camera's focus stands in for the player), by day only the
+    nearest (the header's **Night** toggle says which), and each casts the
+    shadow of every creature, door and dynamic placeable in its reach, so
+    a creature between two lamps casts two shadows by night; where they
+    lie over each other, the darker shows. Static placeables cast none,
+    and a lamp post casts none from its own light, as in the game.
+    With High, only the six placeables and doors nearest each light
+    cast its shadow, so that a crowd of them by a lamp stays quick
+    (every creature in reach still casts); the game, and Fast, cast
+    them all.
     They are the creatures' shadows, so they need **Creature shadows**
     too, as the game's Creature Shadow Detail Off takes them away: with
     Creature shadows unchecked, Light shadows is grayed out and no light
@@ -188,10 +199,11 @@ then the shadows, the fog and how the scene is drawn.
   Opacity 100 is as dark as the game makes them; like the game, Moonglow
   fades them toward the top of the picture (from a camera looking
   straight down, not at all), so they look as dark as in the game from
-  the same angle; a light's shadow is lighter than the sun's at the same
-  opacity, as the game's, and darkens the floor only by the light's share
-  of the light falling there: dark near the lamp, fainter farther off and
-  where other lights and the area's light are bright. Grass stays bright
+  the same angle; a light's shadow fades with the floor's distance from
+  the light, as the game's: dark near a lamp, fainter farther off, and
+  gone where the light's `shadowradius` ends (a lamp post's, 15 m, from
+  3 m above its light), as dark in a bright area as in a dim one and
+  whatever the light's color. Grass stays bright
   in a shadow, and with **Fade Geometry** on the roofs it leaves out
   still cast their shadows, as in the game. Switched off (or with
   **Lighting** off) there are none; areas opened later open as you left
@@ -252,7 +264,11 @@ then the shadows, the fog and how the scene is drawn.
   (it has not the focus), the views hold still and draw nothing, and go
   on as you come back to it: an area left open costs the GPU nothing in
   the background (unless **Keep animating behind other windows** is
-  checked in [Tools › Options › Area](10-options.md)). An area whose tab is closed, or behind another tab,
+  checked in [Tools › Options › Area](10-options.md)). Where the GPU
+  takes longer over the area's picture than a frame at 144 a second
+  gives it, the animations move on less often (down to five times a
+  second), so that the rest of the window stays quick; what they show
+  at a moment is the same. An area whose tab is closed, or behind another tab,
   lets go of what its picture took of the GPU's memory after a couple of
   seconds, and of its models too once closed (it is read again, where
   its camera was, when it is opened again).
@@ -1663,7 +1679,11 @@ as Aurora's Terrain tab does:
   chooses the tool, and pressed again puts it down. Their tips in the
   palette name them.
 - Select Tiles, the Eraser, Refine Tile, the three tools above and
-  Raise/Lower head the Terrain list, whatever the tileset's order. A
+  Raise/Lower head the Terrain list, whatever the tileset's order.
+  Raise/Lower is there wherever the tileset's palette
+  (`<tileset>palstd.itp`) lists it, as in Aurora, whatever the `.set`'s
+  HasHeightTransition says. A name the talk tables lack (a custom
+  string, without the module's talk table) shows as its resref. A
   right click with the Eraser, Refine Tile or the three opens the tile
   menu.
 
@@ -1841,6 +1861,33 @@ group)" (unless **Allow editing tiles of groups and
 features** is on). The minimap shows a tile's picture whatever its
 height, as the game's does.
 
+**Shift Height…** (Moonglow's own, after a builder's request) raises or
+lowers tiles by so many height steps, each from its own height: in the
+tile menu (a right click on a tile in Select Tiles, or with a tile
+brush) and in **Edit › Shift Height…** for the area shown last. Its
+window takes **By** (steps up, or down below 0) and **Tiles**:
+**Selected** (the tiles selected in Select Tiles, or the tile clicked)
+or **All** of the area's; with none selected, All is the only choice.
+OK is **one step to undo**, and what stands on the tiles goes with
+them, as far: creatures, doors, placeables, items, sounds, stores,
+waypoints, encounters (their spawn points too) and triggers (area
+transitions too), and the module's start location. An object stands on
+the tile under it, or the edge tile nearest it when it is past the
+area's edge (an area transition drawn along the edge); each point of a
+trigger's or an encounter's outline goes with the tile under it, so an
+outline across shifted and unshifted tiles keeps to the ground. Like
+Height, a shift of selected tiles fits nothing around them: steps
+(gaps) are left at the selection's border, and the log and the status
+line say so. A shift that would take a tile past the -1024 to 1024
+steps Moonglow reads is refused, with nothing written, and the window
+says which tile and why (the game stands a tile at any height tested,
+from 3 steps below 0 to 1000 above). A group's tile is shifted only with
+the rest of its group, as Height has it. The
+game's client draws a shifted area as before: its lights and shadows
+are the same (Rural and an interior, seen 3 steps up), and its tile
+border goes up or down with it, as the area view's **Tile Border**
+does.
+
 **All Tiles (Ignore Fit)** (Moonglow's own; off until you check it, and
 kept while the same tiles stay selected) shows every tile of the tileset in place of the variants, in the
 tileset's order, groups' pieces too, with **Turn** (0°, ↺90°, ↺180°,
@@ -2006,7 +2053,10 @@ header, which shows the area's name and ResRef:
 - **Grass**: the grass the area grows, by surface material (see
   [Grass](#grass)).
 - **Audio**: day and night ambient sounds and their volumes, music, battle
-  music, the environment's sound effects.
+  music, the environment's sound effects, and the music's playing delay
+  in seconds, as Aurora shows it: the file keeps milliseconds, so 90
+  is stored as 90000, and a delay that isn't whole seconds shows its
+  whole seconds (47500 as 47) until it is changed.
 - **Events**, **Advanced** (the tag, the loading screen, Variables; flags
   such as interior, underground, natural, no rest, PvP; **Shader Flags**, the area flags past those three, which
   custom shaders read from their `areaFlags` uniform: they do nothing
@@ -2024,7 +2074,10 @@ header, which shows the area's name and ResRef:
   its wallpaper as a player enters (`SetShaderUniformVec`'s
   `SHADER_UNIFORM_1`, which the wallpaper materials' shader reads as
   `scriptableVec1`): with **Shaders** on, the view draws the area's
-  wallpaper in it.
+  wallpaper in it. The other script uniforms (`SetShaderUniformFloat`,
+  `SetShaderUniformInt`, `SetShaderUniformVec`, which a module's custom
+  shaders read as `scriptableFloat1` to `scriptableVec16`) are zero in
+  the view, as no script runs in the editor.
 
 ### Grass
 
@@ -2383,7 +2436,8 @@ The header also has:
 - **Make Palette** writes `<tileset>palstd.itp` beside the `.set`, the
   palette the painter offers: one-tile groups as Features, the others as
   Groups, the terrains and crossers, the eraser and (with height
-  transitions) raise and lower. Features and Groups are in a folder a
+  transitions, or any tile with a raised corner) raise and lower.
+  Features and Groups are in a folder a
   terrain, as hand-made palettes keep them (Grass, Water, Castle…): the
   terrain most of a group's tile corners have, named as the terrain is;
   one whose corners name no terrain of the set goes in Special, and a

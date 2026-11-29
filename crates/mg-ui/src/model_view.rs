@@ -16,6 +16,7 @@ use mg_gff::{Gff, Struct};
 use mg_mdl::Model;
 use mg_preview::Preview;
 use mg_preview::compose::Composed;
+use mg_preview::compose::Swing;
 use mg_render::anim;
 use mg_render::dangly::Dangly;
 use mg_render::particles::Particles;
@@ -158,7 +159,7 @@ impl Viewport3d {
 
     /// Of [`mg_render::SAMPLE_COUNTS`], those the 3D views can be drawn
     /// with on this GPU (Options › Area › Anti-aliasing offers them).
-    pub(crate) fn sample_counts(&self) -> &[u32] {
+    pub fn sample_counts(&self) -> &[u32] {
         &self.sample_counts
     }
 
@@ -392,6 +393,10 @@ pub struct ModelView {
     pub playing: bool,
     /// Light the model with its own light nodes.
     pub model_lights: bool,
+    /// The animation's clock, seconds: taken back by an hour
+    /// ([`mg_preview::play::REBASE`]) each time it reaches one, so that a
+    /// view kept open for days steps as finely as in its first hour, as
+    /// the area view's ([`crate::area_view::AreaView::clock`]).
     pub time: f32,
     /// The camera, turned about what it looks at, as the area view's.
     pub orbit: Orbit,
@@ -410,6 +415,9 @@ pub struct ModelView {
     /// ([`mg_preview::compose::Emitting::source`]).
     part_particles: HashMap<usize, Particles>,
     dangly: Option<Dangly>,
+    /// How a blueprint's parts' dangly meshes swing (a cape, a robe's
+    /// panels, a tail): the base's are [`ModelView::dangly`].
+    swing: Swing,
     /// Chunk emitters' models, by name.
     chunk_models: HashMap<String, Option<Arc<GpuModel>>>,
     /// The base model with its attached parts (a blueprint's body parts,
@@ -1045,7 +1053,7 @@ impl ModelView {
                 self.model = Err(e);
                 (self.composed, self.preview) = (None, None);
                 self.composed_own.clear();
-                (self.particles, self.dangly) = (None, None);
+                (self.particles, self.dangly, self.swing) = (None, None, Swing::default());
                 self.part_particles.clear();
                 self.last_sim_time = None;
                 self.content_gen = self.content_gen.wrapping_add(1);
@@ -1077,7 +1085,7 @@ impl ModelView {
         self.anims_cache = None;
         self.drawn = None;
         self.last_sim_time = None;
-        (self.particles, self.dangly) = (None, None);
+        (self.particles, self.dangly, self.swing) = (None, None, Swing::default());
         self.part_particles.clear();
         self.chunk_models.clear();
         // (Another model, framed anew where the camera is where Frame put
@@ -1141,6 +1149,7 @@ impl ModelView {
             particles: None,
             part_particles: HashMap::new(),
             dangly: None,
+            swing: Swing::default(),
             chunk_models: HashMap::new(),
             composed,
             preview: preview.ok(),
@@ -1808,7 +1817,7 @@ fn show(app: &mut Moonglow, ui: &mut egui::Ui, source: Source, shown: Shown) -> 
         (Some(last), true) => ((now - last) as f32).min(0.25),
         _ => 0.0,
     };
-    view.time += dt;
+    view.time = advanced(view.time, dt);
     view.last_frame = Some(now);
     let has_anim =
         view.animation.as_ref().is_some_and(|name| anims.iter().any(|(n, ..)| n == name));
@@ -1928,7 +1937,16 @@ fn show(app: &mut Moonglow, ui: &mut egui::Ui, source: Source, shown: Shown) -> 
                 chunk_instances.push(Instance::new(gm, c.transform));
             }
         }
-        let dangly_moving = dangly.moving();
+        // (The parts' dangly meshes swing as the base stands, where it is
+        // stood. The base's are the viewer's own above.)
+        let asked = view.animation.clone();
+        let asked = asked.as_deref();
+        let posed = view.composed.as_ref().map(|c| {
+            let pose = c.sample(asked, view.time);
+            c.swing(&mut view.swing, &pose, render_dt, Vec3::ZERO);
+            pose
+        });
+        let dangly_moving = dangly.moving() || view.swing.swung();
         let has_emitters =
             !particles.is_empty() || view.part_particles.values().any(|p| !p.is_empty());
         // Keep drawing while something moves (an animation, live particles or
@@ -1946,9 +1964,11 @@ fn show(app: &mut Moonglow, ui: &mut egui::Ui, source: Source, shown: Shown) -> 
         let (targets, _) = view.targets.as_ref().expect("made above");
         // The base (with the viewer's animated meshes and dangly state), then
         // what hangs from it.
-        let mut instances = match &view.composed {
-            Some(c) => c.instances(view.animation.as_deref(), view.time, view.stand),
-            None => vec![Instance::new(model.clone(), Mat4::IDENTITY)],
+        let mut instances = match (&view.composed, &posed) {
+            (Some(c), Some(pose)) => {
+                c.instances_swung(pose, &view.swing, asked, view.time, view.stand)
+            }
+            _ => vec![Instance::new(model.clone(), Mat4::IDENTITY)],
         };
         if let Some(base) = instances.first_mut() {
             base.pose = pose;
@@ -2161,6 +2181,14 @@ pub struct Thumbnails {
     /// waiting to be drawn (for their textures, read apart too).
     loading: HashMap<Kept, Loading>,
     ready: HashMap<Kept, Ready>,
+    /// The models of pictures drawn this frame, let go of after it on a
+    /// thread of their own (a creature's, dropped on the window's, took
+    /// 5 to 9 ms: most of a picture's frame).
+    drawn_models: Vec<Ready>,
+    /// How much the renderer was still reading and making apart as the
+    /// pictures of this frame began to be made
+    /// ([`mg_render::Renderer::take_finished`]).
+    in_flight: usize,
     /// Bumped as pictures are let go of: what was being read before is
     /// dropped as it comes.
     era: u64,
@@ -2475,6 +2503,13 @@ const THUMBNAIL_TIME: std::time::Duration = std::time::Duration::from_millis(2);
 /// to show those made).
 pub(crate) fn make_thumbnails(app: &mut Moonglow, ctx: &egui::Context) {
     let wanted = app.thumbnails.pictures.take_wanted();
+    // (What was read apart since the last frame taken, so that a picture
+    // that waited for it sees it has come: [`Ready::waited`].)
+    if !app.thumbnails.ready.is_empty()
+        && let Some(vp) = app.viewport.as_mut()
+    {
+        app.thumbnails.in_flight = vp.renderer.take_finished();
+    }
     let started = std::time::Instant::now();
     let revision = app.thumbnails.revision;
     // The editors' working copies, which a blueprint's look is read from.
@@ -2497,7 +2532,7 @@ pub(crate) fn make_thumbnails(app: &mut Moonglow, ctx: &egui::Context) {
     let gone: Vec<Ready> =
         app.thumbnails.ready.extract_if(|k, _| !asked.contains(k)).map(|(_, r)| r).collect();
     if !gone.is_empty() {
-        std::thread::spawn(move || drop(gone));
+        crate::jobs::let_go(gone);
     }
     if let Some(reader) = &app.thumbnails.reader {
         for kept in reader.keep(&asked) {
@@ -2526,6 +2561,10 @@ pub(crate) fn make_thumbnails(app: &mut Moonglow, ctx: &egui::Context) {
     // (Being read apart: looked for again soon.)
     if !app.thumbnails.loading.is_empty() || !app.thumbnails.ready.is_empty() {
         ctx.request_repaint_after(std::time::Duration::from_millis(8));
+    }
+    let drawn = std::mem::take(&mut app.thumbnails.drawn_models);
+    if !drawn.is_empty() {
+        crate::jobs::let_go(drawn);
     }
     app.thumbnails.pictures.set_wanted(waiting);
     // Those not shown any more go, the longest unseen first, when there
@@ -2574,7 +2613,17 @@ fn make_thumbnail(app: &mut Moonglow, kept: Kept) {
     let revision = app.thumbnails.revision;
     let key = kept.0;
     // Its models read apart: drawn once its textures are read too.
-    if let Some(ready) = app.thumbnails.ready.remove(&kept) {
+    if let Some(mut ready) = app.thumbnails.ready.remove(&kept) {
+        // (Nothing read or made since it last waited, while something
+        // is: it would wait again. Drawn again each frame, a gallery's
+        // pictures in sight were drawn and thrown away three times in
+        // five. Nothing being read or made: drawn, to ask again for what
+        // was let go of.)
+        let progress = app.viewport.as_ref().map(|v| v.renderer.progress());
+        if ready.waited.is_some() && ready.waited == progress && app.thumbnails.in_flight > 0 {
+            app.thumbnails.ready.insert(kept, ready);
+            return;
+        }
         let drawn = match &ready.subject {
             Some((source, preview)) => match ready.composed.first() {
                 Some((composed, _)) => draw_composed(app, key, source, preview, composed, true),
@@ -2583,11 +2632,14 @@ fn make_thumbnail(app: &mut Moonglow, kept: Kept) {
             None => draw_group(app, &ready.composed, true),
         };
         match drawn {
-            Err(Waiting) => _ = app.thumbnails.ready.insert(kept, ready),
+            Err(Waiting) => {
+                ready.waited = app.viewport.as_ref().map(|v| v.renderer.progress());
+                app.thumbnails.ready.insert(kept, ready);
+            }
             Ok(picture) => {
-                let made =
-                    Made { picture, look: ready.look, revision: ready.revision, no_model: false };
-                keep_made(app, kept, made);
+                let (look, revision) = (ready.look.take(), ready.revision);
+                keep_made(app, kept, Made { picture, look, revision, no_model: false });
+                app.thumbnails.drawn_models.push(ready);
             }
         }
         return;
@@ -2697,6 +2749,10 @@ struct Ready {
     composed: Vec<(Composed, Mat4)>,
     look: Option<Preview>,
     revision: Option<u64>,
+    /// How far the renderer's reading and making had come
+    /// ([`mg_render::Renderer::progress`]) when it was last drawn and had
+    /// to wait: drawn again only once that has moved on.
+    waited: Option<u64>,
 }
 
 /// What a [`PictureReader`] is asked to read: a picture's previews' models,
@@ -2848,7 +2904,8 @@ impl Thumbnails {
             let Some(loading) = self.loading.remove(&done.kept) else { continue };
             let composed = done.composed.into_iter().filter_map(|(c, at)| Some((c?, at))).collect();
             let Loading { subject, look, revision } = loading;
-            self.ready.insert(done.kept, Ready { subject, composed, look, revision });
+            let ready = Ready { subject, composed, look, revision, waited: None };
+            self.ready.insert(done.kept, ready);
         }
     }
 
@@ -3328,9 +3385,30 @@ pub(crate) fn render_tile_from_above(
     Some(out.top_down())
 }
 
+/// The model view's clock `time` moved on by `dt` ([`ModelView::time`]).
+fn advanced(time: f32, dt: f32) -> f32 {
+    (time + dt) % mg_preview::play::REBASE
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The model view's clock is its seconds within the first hour (its
+    /// pictures as before), then taken back by an hour: kept open for
+    /// days, a frame's step still moves it a frame on.
+    #[test]
+    fn the_model_view_s_clock_stays_within_the_hour() {
+        let frame = 1.0 / 144.0;
+        assert_eq!(advanced(1234.5, 0.25), 1234.75);
+        let mut t = 0.0;
+        for _ in 0..(3 * 24 * 144) {
+            t = advanced(t, 3600.0 / 144.0 + 0.001);
+        }
+        assert!(t < mg_preview::play::REBASE);
+        let step = advanced(t, frame) - t;
+        assert!((step - frame).abs() < 1e-3 || t + frame >= mg_preview::play::REBASE, "{step}");
+    }
 
     /// The blueprints' pictures are kept through a change to the module
     /// that no picture is made from (an area's), and looked at again after
