@@ -1,9 +1,9 @@
 ---
 type: Manual Page
 title: The main window
-description: The main window - the Top Bar, the menus, Quick Open (go to a resource or a command by its name; the Command Palette is Quick Open among the commands), keyboard shortcuts, the three docks (what they hold, folding, the Right Dock's sections, the Properties panel and its states, tool sections) and how they yield in narrow and wide windows, the module tree (names, ResRefs, tags and file extensions), the Outliner (an area's placed objects by kind, with the show or hide eyes), tabs, editor groups, floating windows, dialogs, Escape, undo and redo, the palette and the galleries, the resource browser, the model viewer, the Bottom Dock (Problems, Search Results, the report tabs, the log), the Status Bar (switches, hints, counts and the running job), updates (the check and installing an update from the app), and screen readers and desktop agents.
+description: The main window - the Top Bar, the menus, Quick Open (go to a resource or a command by its name; the Command Palette is Quick Open among the commands), keyboard shortcuts, the three docks (what they hold, folding, the Right Dock's sections, the Properties panel and its states, tool sections) and how they yield in narrow and wide windows, the module tree (names, ResRefs, tags and file extensions), the Outliner (an area's placed objects by kind, with the show or hide eyes; folding it to its header), tabs, editor groups, floating windows, dialogs, Escape, undo and redo, the palette and the galleries, the resource browser, the model viewer, the Bottom Dock (Problems, Search Results, the report tabs, the log), the Status Bar (switches, hints, counts and the running job), updates (the check and installing an update from the app), and screen readers and desktop agents.
 tags: [manual, window, shortcuts]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-11-27T19:52:43Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-11-29T08:46:10Z }
 ---
 
 # The main window
@@ -63,8 +63,8 @@ Dock's panels (Tools › Palettes, Tools › Preview). Each kind of object has o
 | Menu | Commands |
 | --- | --- |
 | File | New Module…, Open Module…, Open Folder…, Recent Modules, Save, Save As…, Save As nasher Project…, Project ([the project's commands](03-modules.md#the-projects-commands): its update and submit), Import…, Import Files…, Import Folder… ([files dropped onto the window](03-modules.md#import-and-export) are imported too), Export…, [Export Changed Resources…](03-modules.md#import-and-export), Import Conversation…, Close, Exit |
-| Edit | Undo, Redo (each names the module's step it takes, or, from a hak's or a 2DA's editor, that editor's: see Undo and redo under [Tabs and windows](#tabs-and-windows); with the keyboard in a script's editor they are the script's own and say plain Undo and Redo: see [Scripts](07-scripts.md)), Module Properties, Builder Code… ([your code](03-modules.md#your-builder-code), for a module folder or a nasher project), Claims Table… ([whose each area is](03-modules.md#claimed-areas), in a project that keeps claims), Resize Area…, Rotate Area…, Change Tileset… ([Areas](04-areas.md)), Find Instance…, Prefabs, Edit Areas Together…, Update All Instances… ([every blueprint's](05-blueprints.md#update-instances)), Find and Replace Text…, Find References…, Advanced Search…, Convert Indentation to Tabs, Convert Indentation to Spaces (the script in front: see [Scripts](07-scripts.md)) |
-| View | Left Dock (the Module and Resources panels), Right Dock (the Palette, Preview, and Properties panels, plus Tile Properties), Properties Panel (beside an area, its Properties pane alone), Log (each checked while shown), Copy Log, Save Log…, Clear Log, Go to Start Location, Split Editor (see [Tabs and windows](#tabs-and-windows)), Interface Size (Zoom In, Zoom Out, Reset Zoom, and the sizes from 90% to 300%, the one in use checked: Options › General › Interface size), Hide All Panels (Show All Panels while they are hidden), Reset Layout |
+| Edit | Undo, Redo (each names the module's step it takes, or, from a hak's or a 2DA's editor, that editor's: see Undo and redo under [Tabs and windows](#tabs-and-windows); with the keyboard in a script's editor they are the script's own and say plain Undo and Redo: see [Scripts](07-scripts.md)), Module Properties, Builder Code… ([your code](03-modules.md#your-builder-code), for a module folder or a nasher project), Claims Table… ([whose each area is](03-modules.md#claimed-areas), in a project that keeps claims), Resize Area…, Rotate Area…, Shift Height…, Change Tileset… ([Areas](04-areas.md)), Find Instance…, Prefabs, Edit Areas Together…, Update All Instances… ([every blueprint's](05-blueprints.md#update-instances)), Find and Replace Text…, Find References…, Advanced Search…, Convert Indentation to Tabs, Convert Indentation to Spaces (the script in front: see [Scripts](07-scripts.md)) |
+| View | Left Dock (the Module and Resources panels), Right Dock (the Palette, Preview, and Properties panels, plus Tile Properties), Properties Panel (beside an area, its Properties pane alone), Reference Pane (beside a script, its Reference: [Scripts](07-scripts.md)), Log (each checked while shown), Copy Log, Save Log…, Clear Log, Go to Start Location, Split Editor (see [Tabs and windows](#tabs-and-windows)), Interface Size (Zoom In, Zoom Out, Reset Zoom, and the sizes from 90% to 300%, the one in use checked: Options › General › Interface size), Hide All Panels (Show All Panels while they are hidden), Reset Layout |
 | Wizards | Area Wizard…, Creature Wizard…, a wizard for each other blueprint type (Door, Encounter, Item, Placeable, Sound, Store, Trigger, Waypoint), and the enabled plugins' wizards |
 | Tools | New Conversation…, Faction Editor, Journal Editor, Talk Table, 2DA File…, New Script…, New NUI Window… ([NUI Creator](18-nui-creator.md)), Palettes, Preview, Appearance Gallery, Resource Browser, Tilesets (New Tileset…, Open Tileset…), Haks (New Hak, Open Hak…, Build Hak from Folder…), Reload Resources, Options… |
 | Build | Compile All Scripts, Compile Models, Build Module…, Publish to NWSync…, NWSync Content…, Verify Module, Round-Trip Check, Test Module, Test Module, Choose Character, Stop Test Server (while Test Module's local server runs), Pack *file* and Add Left-Out Files to nasher.cfg (both in a nasher project alone), Area Statistics |
@@ -325,7 +325,9 @@ panes freely: drag any tab or panel header onto another pane or dock edge
 tab or panel header to choose **Two Columns**, **Stacked
 (Half-Height)**, **One Tab Bar**, per-pane moves, or **Reset Right Dock
 Layout** (keeping half-height Properties available even on ultrawide
-displays). Each panel or column remembers its selected tab and share. An
+displays). Each panel or column remembers its selected tab and share, and
+a section keeps its height as a pane in it is shown or hidden (Properties
+while nothing is selected, in a wide window). An
 area dragged out into a window of its own has Properties (or Tile
 Properties) in its window's right pane, the palettes staying in the
 Right Dock; in a window too narrow for the pane and a view of 400 points
@@ -504,14 +506,26 @@ in the well, and the well into the tree's view.
 
 **The Areas group's height is yours to choose.** A line with a grip in
 its middle runs along the well's foot, over the next group's row: drag
-it down to make the well taller, in whole rows (the groups under it are
-pushed down, and the tree scrolls to them as any tree does), or up to
-make it shorter, down to five rows. Dragged down to all its areas or
-past them and let go, the well opens out: the areas are rows of the
-tree, as they were before Moonglow 5.1, and the tree alone scrolls (one
-scroll bar; the mouse wheel, Home and End, the keys, typing a name and
-the tree going to an area are the tree's). A double click on the line
-fits the well again. The Areas group's right-click menu has the same
+it up to make the well shorter, in whole rows, down to five rows, or
+down again to make it taller, as far as leaves every group under it in
+sight and no farther (the grip stops there however far you drag, and
+the well's is the one scroll bar). A height dragged to in a taller
+window is held so in a shorter one. **A double click on the line hides
+the groups under the areas**, for when you want only the areas and the
+Outliner: the areas take the room down to the panel's foot, and the
+line stays there as a bar (not dragged then), with one scroll bar, the
+areas'. A double click on the bar shows the groups again, the areas
+as high as before. While the Filter has something typed the groups are
+shown, for what it finds in them. The choice is kept from run to run;
+the Areas group's right-click menu has it too (**Hide Other Groups**),
+and **View › Reset Layout** shows the groups again. To list every area in the tree instead, choose **Open
+Out** (below): the areas are rows of the tree, as they were before
+Moonglow 5.1, and the tree alone scrolls (one scroll bar; the mouse
+wheel, Home and End, the keys, typing a name and the tree going to an
+area are the tree's). Where the Module panel is too short for the
+well's least five rows and every group's row under it (a short window,
+or the Outliner tall under it), the well keeps five rows and the tree
+scrolls to the groups under it. The Areas group's right-click menu has the
 choices under **Areas Group Height**: **Fit** (the well as high as
 leaves every group in sight, the default), **As Dragged (N Rows)**
 (shown while the well has a height you dragged it to) and **Open Out**.
@@ -520,8 +534,7 @@ back up. The choice is kept from run to run, for every module, and
 **View › Reset Layout** fits the well again. It is not drawn while the
 areas fit as they are or the group is closed (its row's arrow folds the
 whole group, and **Collapse All** every group). While the Filter has
-something typed, the well keeps its height, and dragging it past what
-the Filter finds does not open it out.
+something typed, the well keeps its height.
 
 A row too long for the
 pane is cut short with an ellipsis at its edge (its name, and what is
@@ -820,6 +833,22 @@ Collapse All still on it), the panel over it keeping its Filter and five
 rows, and its rows come back once there is room. **View › Reset
 Layout** puts it back.
 
+**Folding it**: the chevron at the right end of the Outliner's header
+folds it to that one header bar at the foot of the Left Dock, and the
+panel over it (the module tree) takes the dock's whole height, which
+helps when you browse a long list of areas. Click the chevron again and
+the Outliner comes back at the height it had. The fold is one for every
+editor that brings the Outliner (an area, a conversation, a 2DA, a NUI
+window, a tileset, a hak, the Faction Editor), and is kept the next time
+Moonglow starts; **View › Reset Layout** unfolds it, and so does the
+Outliner's button on the folded dock's strip. While it is folded, the
+module tree follows the selection in the area again (see [The module
+tree](#the-module-tree)), and F6 passes the Outliner by; folded with the
+arrow keys, it hands them to the panel over it. In a dock too short for
+its rows the chevron is dimmed: only a taller window brings them back.
+Where the Outliner is alone in the Left Dock (a 2DA with no module
+open), the end of its header holds the dock's own fold button instead.
+
 **When it shows**: only while an area's tab is the one in front of the
 middle (the docks follow the tab you work in, as the Right Dock does),
 and the Left Dock is unfolded: a window under 1500 points folds the
@@ -939,16 +968,16 @@ window never opens larger than Moonglow's window.
 A window has a border, rounded corners and a shadow under it, and a
 **bar** across its top: the **Collapse** arrow at its left (folds the
 window to its bar; **Expand**, the same arrow, opens it again), its
-tabs, and at its right **Maximize** and **Close Window** (Tab reaches
-them left to right: the arrow, the tabs, then Close Window), which closes
+tabs, and at its right **Minimize**, **Maximize** and **Close Window** (Tab
+reaches them left to right: the arrow, the tabs, then Close Window), which closes
 the window and its tabs as closing each tab would (what asks before it
 closes asks, and **Closing a window cancels its changes (as Aurora)** in
 Options › General decides whether its changes are kept). A window split
 in panes has a bar on each, whose Close is **Close Pane**, closing that
 pane's tabs (Shift changes nothing on these buttons; the right-click
 menu of the Close offers to close the whole window). The tabs never run
-under Maximize and Close: in a narrow window they are cut short, then
-scroll with the wheel, and a window is never narrower than 211 points,
+under Minimize, Maximize and Close: in a narrow window they are cut short, then
+scroll with the wheel, and a window is never narrower than 235 points,
 the room for its buttons and one tab. The window is dragged by its bar (its tabs and
 the bar beside them), and only by it: a drag on a part of the window
 that isn't a control doesn't move it (Options › General › **Move windows
@@ -969,6 +998,21 @@ tab dragged out of a pane (the main pane's Module Properties too) as
 well. A maximized window stays over the whole of Moonglow's window as
 that is resized. A tab docked in the main window has no Maximize on its
 menu, and a double click on it maximizes nothing.
+
+**Minimize** (the dash before Maximize, also on the bar's and the tab's
+right-click menus) takes a window out of the way: it is hidden, its
+tabs and what they hold kept as they were, and the Status Bar shows a
+**chip** for it (see [The Status Bar](#the-status-bar)). A click on the
+chip puts the window back where it was, at its size, in front and with
+the keys; so does opening anything whose tab is in it (from the module
+tree, Quick Open, Go to Definition…), and opening a script while the
+scripts' window is minimized (the script joins it, and it comes back).
+The chip's right-click menu has **Restore** and **Close Window**, which
+closes the window's tabs as its Close does (where one asks first, the
+window comes back while it asks). A window left minimized stays so when
+the module is opened again; **View › Reset Layout** brings every one
+back. **Collapse** is the other way to make room: it folds the window to
+its bar where it stands.
 
 A window's panes keep their sizes by kind: the width you drag its right
 pane to (an area's Properties, a script's Reference) and the height you
@@ -1148,7 +1192,9 @@ unfolded there by hand (see [Narrow and wide
 windows](#narrow-and-wide-windows)), the Outliner shows and the tree
 stays still, even where you had folded the dock yourself. Without the
 Outliner (another tab in front, such as a script or Module Properties),
-the tree follows: where the area is opened out in the tree (the arrow
+or with the Outliner folded to its header by its chevron (see [The
+Outliner](#the-outliner)), the tree follows, from the next object you
+select (folding it does not move the tree): where the area is opened out in the tree (the arrow
 beside its row), the object's kind opens and its row is brought into
 view (a row in view stays where it is; one out of sight comes to the
 middle); an area left closed in the tree is opened out to it, as in
@@ -1686,6 +1732,14 @@ Properties"). A
 screen reader reads each hint as one label ("Shift, Right Drag:
 Turn"); the hints take no Tab stop.
 
+**Minimized windows.** After the hints, before the counts, a chip for each
+[floating window minimized](#floating-windows): the icon and name of the
+window's tab in front, the unsaved dot where any of its tabs has
+changes, and a count where it holds several (the scripts gather in one
+window). Rest the pointer on it for every tab in it; click it to put the
+window back; right-click it for **Restore** and **Close Window**. A
+screen reader reads it as "Restore" and the name.
+
 **Counts.** A script's tab shows where its cursor is ("Line 17, column
 12"). An area's tab shows its size and how many objects it holds
 ("11 by 11 tiles", "192 objects"; the objects of the kinds shown), and
@@ -1713,10 +1767,14 @@ the reports' and the editor's own) show their icons alone, their names in their 
 the game folder goes, whatever the room. From 1400 the game folder goes
 first; then the hints, the last one first, each whole (a note at their
 head is cut short with an ellipsis, its whole words in its tip); then
-the switches show their icons alone, once no hint is left. Then the
+the chips of minimized windows show their icons alone, their names in
+their tips; then those beyond the room fold into one last chip, **+2**,
+whose menu lists them; then the switches show their icons alone. Then the
 log's last line, cut short from its usual width (a
 short one beside an area's hints, a little more beside another tab's)
-down to a few words, then gone; then the counts, the last first; then a
+down to a few words, then gone (a script's error, which takes the room it
+needs, leaves the chips their **+N**); then the counts, the last first,
+the chips' **+N** staying while there is room for it; then a
 running job's name is cut short (its bar kept); and last the module's
 name and the note of files being read are cut short ("(modified)" kept;
 rest the pointer on any of them for the whole).

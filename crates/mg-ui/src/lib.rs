@@ -35,6 +35,7 @@ pub mod dock_reports;
 pub mod faction_view;
 mod form_pages;
 mod gff_view;
+mod gpu_timer;
 pub mod hak_view;
 mod icons;
 mod images;
@@ -46,6 +47,7 @@ pub mod keys;
 pub mod levelup_view;
 pub mod light_maker;
 pub mod lighting;
+mod list_keys;
 mod manual;
 mod minimap;
 mod minimap_export;
@@ -159,12 +161,14 @@ pub(crate) fn note_panel(ui: &egui::Ui, salt: &str) -> egui::Id {
 fn panel_key(salt: &str) -> egui::Id {
     egui::Id::unique("mg-ui-panel").with(salt)
 }
-pub use outliner::OUTLINER;
+pub use outliner::{FOLD_OUTLINER, OUTLINER, UNFOLD_OUTLINER};
 pub use script_panels::{BOOKMARKED_LINES, COMPILER_MESSAGES, FOUND_AS_YOU_TYPE};
 pub use script_reference::{SCRIPT_HELP, SCRIPT_REFERENCE};
 pub use script_view::SCRIPT_HEADER;
 pub use search_results::SEARCH_HITS;
-pub use shell::{LEAST_WINDOW_SIZE, Panel, RIGHT_COLUMN_TWO, RIGHT_DOCK, RIGHT_DOCK_LEAST};
+pub use shell::{
+    LEAST_WINDOW_SIZE, Panel, RIGHT_COLUMN_TWO, RIGHT_DOCK, RIGHT_DOCK_LEAST, SCRIPT_PANE_LEAST,
+};
 pub use tree::TreeAt;
 pub mod var_sets;
 mod welcome;
@@ -518,6 +522,9 @@ pub enum Action {
     /// A tab's own window made to fill the main pane, or put back as it
     /// was.
     ToggleMaximize(Tab),
+    /// A tab's own window minimized to the Status Bar (hidden, a chip
+    /// there for it), or (`false`) shown again where it was, in front.
+    MinimizeWindow(Tab, bool),
     /// Split Editor: the tab in front of the focused editor group to a
     /// group of its own at its right (or, with two groups or more, to the
     /// group beside it), the focus with it.
@@ -1282,6 +1289,8 @@ pub struct Moonglow {
     pub resize_area: Option<area_reshape::ResizeDraft>,
     /// The Rotate Area window, while it is open.
     pub rotate_area: Option<area_reshape::RotateDraft>,
+    /// The Shift Height window, while it is open.
+    pub shift_height: Option<area_reshape::ShiftDraft>,
     /// The Change Tileset window, while it is open.
     pub change_tileset: Option<area_reshape::TilesetDraft>,
     /// What to open after the Area Wizard's area is made: the viewer, its
@@ -1513,6 +1522,11 @@ pub struct Moonglow {
     /// fix: a floating read-only tab's counts, a floating Faction Editor's
     /// hints.
     pub(crate) window_tabs_next: Vec<(Tab, egui::LayerId, bool)>,
+    /// The tab in front of the pane with the dock's focus
+    /// ([`Moonglow::front_tab`], or the active editor), read before the
+    /// dock is taken out to draw the tabs: what a tab's keys are for while
+    /// it draws (a script's Ctrl+F with its text without the keys).
+    pub(crate) keys_tab: Option<Tab>,
     /// What the Status Bar shows ([`shell::shown`]), made once a frame
     /// after the editor area is drawn and shown by the next frame's bar
     /// (drawn before the editor area, whose state it reads); a frame is
@@ -2061,6 +2075,7 @@ impl Moonglow {
             creature_wizard: None,
             resize_area: None,
             rotate_area: None,
+            shift_height: None,
             change_tileset: None,
             palette: Default::default(),
             hak_report: None,
@@ -2090,6 +2105,7 @@ impl Moonglow {
             model_under_pointer_next: false,
             options_hovered_next: false,
             window_tabs_next: Vec::new(),
+            keys_tab: None,
             bar_shown: shell::Shown::default(),
             resources_here: None,
             status_for_tests: None,
@@ -2406,6 +2422,12 @@ impl Moonglow {
         if self.viewport.as_ref().is_some_and(|vp| vp.renderer.game_shaders != shaders) {
             self.thumbnails.forget(self.viewport.as_ref());
         }
+        // (What the renderer read and made apart since the last frame taken,
+        // whoever draws next: what is still being read is the window's work
+        // under way, `under_way`.)
+        if let Some(vp) = self.viewport.as_mut() {
+            vp.renderer.take_finished();
+        }
         // (Options › Area › Largest textures changed: the textures read
         // again at the new size, and the pictures made anew.)
         let limit = self.settings.texture_limit.map(u32::from);
@@ -2690,7 +2712,16 @@ impl Moonglow {
                 .collect();
             self.reveal_fronts();
             self.dragged_tab = None;
+            // (The keys never in a minimized window: where a tab of one was
+            // brought to the front by a way other than opening it (the
+            // tab keys), the window comes back.)
+            if let Some(path) = self.dock.focused_leaf()
+                && self.window_minimized(path.surface)
+            {
+                self.restore_window(path.surface);
+            }
             tabs::prepare(self, ui.ctx());
+            self.keys_tab = self.front_tab().or_else(|| self.active_editor().cloned());
             let mut dock = std::mem::replace(&mut self.dock, DockState::new(Vec::new()));
             // A window's frame without a margin: egui_dock makes a collapsed
             // window as tall as its tab bar, margin included, which left
@@ -3356,6 +3387,8 @@ impl Moonglow {
             // (The Outliner is no tab: the dock unfolded, the keys its.)
             shell::Dock::Left if panel == Panel::OUTLINER => {
                 shell::set_dock_open(self, mg_uikit::shell::Side::Left, true);
+                // (Its rows too, where its chevron had folded it.)
+                self.settings.outliner_folded = false;
                 self.outliner.to_first |= self.outliner.cursor.is_none();
             }
             shell::Dock::Left => {
@@ -3795,12 +3828,20 @@ impl Moonglow {
         self.settings.layers_panel_height = None;
         // (The Areas group's well fitted again.)
         self.settings.areas_height = settings::AreasHeight::Fit;
+        // (The Outliner unfolded again.)
+        self.settings.outliner_folded = false;
+        // (The groups under the areas shown again.)
+        self.settings.areas_alone = false;
         self.settings.parts_panel_height = None;
         self.settings.types_panel_height = None;
         self.settings.factions_panel_height = None;
         // (The sections' shares and the tabs in front, per kind.)
         self.settings.dock_layouts.clear();
         self.settings.window_places.clear();
+        // (Every window minimized shown again.)
+        for surface in self.minimized_surfaces() {
+            self.restore_window(surface);
+        }
     }
 
     /// Whether a tab may close now, letting go of what it held: a side
@@ -3963,8 +4004,9 @@ impl Moonglow {
                 marks.push(None);
             }
             // (The Outliner under its tabs' panel, before the editor
-            // area: left to right, then down.)
-            if Panel::OUTLINER.available(self) {
+            // area: left to right, then down. Folded to its header, by its
+            // chevron or a short dock, passed by: no rows to take them.)
+            if Panel::OUTLINER.available(self) && !self.outliner.folded {
                 panes.push((outliner::keys_of(self), None));
                 marks.push(outliner::contents(self).and_then(outliner::Contents::owner));
             }
@@ -4172,6 +4214,7 @@ impl Moonglow {
     /// it would.
     fn show_tab(&mut self, tab: Tab) {
         if let Some(path) = self.dock.find_tab(&tab) {
+            self.restore_window(path.surface);
             let _ = self.dock.set_active_tab(path);
             self.dock.set_focused_node_and_surface(egui_dock::NodePath {
                 surface: path.surface,
@@ -4366,6 +4409,7 @@ impl Moonglow {
         let buttons = std::mem::take(&mut self.tab_buttons);
         let mut toggle = None;
         let mut pop_in = None;
+        let mut minimize = None;
         let mut grips: Vec<(egui::LayerId, egui::Rect)> = Vec::new();
         for (path, leaf) in self.dock.iter_leaves() {
             let Some(tab) = leaf.tabs.get(leaf.active.0).or(leaf.tabs.first()) else { continue };
@@ -4391,16 +4435,22 @@ impl Moonglow {
             if leaf.collapsed {
                 continue;
             }
+            // Minimize before Maximize, Pop In (a creature's properties)
+            // before Minimize.
+            let min_at = egui::Rect::from_min_size(
+                egui::pos2(at.left() - tabs::WINDOW_BUTTON_GAP - side, at.top()),
+                egui::vec2(side, side),
+            );
             let is_instance = matches!(tab, Tab::Instance { .. } | Tab::Instances { .. });
             let pop_at = is_instance.then(|| {
                 egui::Rect::from_min_size(
-                    egui::pos2(at.left() - 2.0 - side, at.top()),
+                    egui::pos2(min_at.left() - tabs::WINDOW_BUTTON_GAP - side, at.top()),
                     egui::vec2(side, side),
                 )
             });
-            let end_left = pop_at.map_or(at.left(), |r| r.left());
-            // From the last tab to Pop In / Maximize (none where the tabs
-            // fill the bar: Maximize is there all the same).
+            let end_left = pop_at.map_or(min_at.left(), |r| r.left());
+            // From the last tab to Pop In / Minimize (none where the tabs
+            // fill the bar: the buttons are there all the same).
             let left = own.iter().map(|b| b.1.right()).fold(leaf.rect.left(), f32::max) + 2.0;
             let bar = egui::Rect::from_x_y_ranges(left.min(end_left)..=end_left, row);
             let response = bar.is_positive().then(|| {
@@ -4434,6 +4484,16 @@ impl Moonglow {
                     pop_in = Some(tab.clone());
                 }
             }
+            let min_btn = mg_uikit::IconButton::new(icons::MINIMIZE, "Minimize").icon_only(true);
+            let minimized = ui
+                .scope_builder(egui::UiBuilder::new().layer_id(layer).max_rect(min_at), |ui| {
+                    ui.set_clip_rect(min_at.expand(1.0));
+                    ui.put(min_at, min_btn).on_hover_text(tabs::MINIMIZE_TIP).clicked()
+                })
+                .inner;
+            if minimized {
+                minimize = Some(tab.clone());
+            }
             let maximized = self.windows_maximized(&leaf.tabs);
             let label = if maximized { "Restore" } else { "Maximize" };
             let tip = if maximized {
@@ -4460,6 +4520,10 @@ impl Moonglow {
                 mg_uikit::context_menu(response, |ui| {
                     if is_instance && ui.button("Pop In").clicked() {
                         pop_in = Some(tab.clone());
+                        ui.close();
+                    }
+                    if ui.button("Minimize").clicked() {
+                        minimize = Some(tab.clone());
                         ui.close();
                     }
                     if ui.button(label).clicked() {
@@ -4489,6 +4553,71 @@ impl Moonglow {
         }
         if let Some(tab) = toggle {
             self.actions.push(Action::ToggleMaximize(tab));
+        }
+        if let Some(tab) = minimize {
+            self.actions.push(Action::MinimizeWindow(tab, true));
+        }
+    }
+
+    /// The windows minimized to the Status Bar, in the dock's order.
+    pub(crate) fn minimized_surfaces(&self) -> Vec<egui_dock::SurfaceIndex> {
+        (self.dock.iter_surfaces_indexed())
+            .filter_map(|(i, s)| match s {
+                egui_dock::Surface::Window(_, state) if state.hidden() => Some(i),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the window `surface` is minimized to the Status Bar.
+    pub(crate) fn window_minimized(&self, surface: egui_dock::SurfaceIndex) -> bool {
+        !surface.is_main() && self.minimized_surfaces().contains(&surface)
+    }
+
+    /// The tab in front of each window minimized to the Status Bar (its
+    /// first pane's), in the dock's order: what each chip shows.
+    pub fn minimized_windows(&self) -> Vec<Tab> {
+        self.minimized_window_tabs().into_iter().map(|(front, _)| front).collect()
+    }
+
+    /// Each minimized window's tab in front and all its tabs (its panes' in
+    /// order), in the dock's order: the Status Bar's chips.
+    pub(crate) fn minimized_window_tabs(&self) -> Vec<(Tab, Vec<Tab>)> {
+        (self.minimized_surfaces().into_iter())
+            .filter_map(|s| {
+                let mut leaves = self.dock.iter_leaves().filter(|(p, _)| p.surface == s);
+                let (_, first) = leaves.next()?;
+                let front = first.tabs.get(first.active.0).or(first.tabs.first())?.clone();
+                let mut tabs = first.tabs.clone();
+                tabs.extend(leaves.flat_map(|(_, l)| l.tabs.iter().cloned()));
+                Some((front, tabs))
+            })
+            .collect()
+    }
+
+    /// Minimize: the window `surface` hidden, its chip in the Status Bar;
+    /// the keys, where it had them, to the middle.
+    pub(crate) fn minimize_window(&mut self, surface: egui_dock::SurfaceIndex) {
+        let Some(state) = self.dock.get_window_state_mut(surface) else { return };
+        state.set_hidden(true);
+        if self.dock.focused_leaf().is_some_and(|p| p.surface == surface)
+            && let Some(middle) = self.middle_pane()
+        {
+            self.dock.set_focused_node_and_surface(middle);
+        }
+    }
+
+    /// The window `surface` shown again where it was, in front, with the
+    /// keys (its chip's click, a resource of it opened again).
+    pub(crate) fn restore_window(&mut self, surface: egui_dock::SurfaceIndex) {
+        let Some(state) = self.dock.get_window_state_mut(surface) else { return };
+        if !state.hidden() {
+            return;
+        }
+        state.set_hidden(false);
+        let first = self.dock.iter_leaves().find(|(p, _)| p.surface == surface).map(|(p, _)| p);
+        if let Some(path) = first {
+            self.dock.set_focused_node_and_surface(path);
         }
     }
 
@@ -5490,6 +5619,7 @@ impl Moonglow {
         self.claims = Default::default();
         self.resize_area = None;
         self.rotate_area = None;
+        self.shift_height = None;
         self.change_tileset = None;
         self.adjust = None;
         self.light_draft = None;
@@ -6233,6 +6363,11 @@ impl Moonglow {
                 }
             }
             Action::ToggleMaximize(tab) => self.toggle_maximize(&tab),
+            Action::MinimizeWindow(tab, minimize) => match self.dock.find_tab(&tab) {
+                Some(path) if minimize => self.minimize_window(path.surface),
+                Some(path) => self.restore_window(path.surface),
+                None => {}
+            },
             Action::SplitEditor => self.split_editor(),
             // (A NUI designer's source group opens beside its design, the
             // design first where it is not open: Reopen Closed Tab, a plugin's
@@ -6338,6 +6473,10 @@ impl Moonglow {
                 // tree into its own pane, beside a tool's with the focus,
                 // left the docks the tool's.)
                 if let Some(path) = self.dock.find_tab(&tab) {
+                    // (A minimized window of it shown again.)
+                    if !path.surface.is_main() {
+                        self.restore_window(path.surface);
+                    }
                     let _ = self.dock.set_active_tab(path);
                     if path.surface.is_main() {
                         let (surface, node) = (path.surface, path.node);

@@ -8,7 +8,9 @@
 //! animation. The renderer's half (`compose`, with mg-render and wgpu) is
 //! the feature `render`, on by default: what a preview is made of and the
 //! files it loads (`files`, `replaceable`) need no GPU, and `mg` builds
-//! with them alone.
+//! with them alone. What an object plays and when ([`play`], its
+//! [`play::Player`]) needs no GPU either; `compose` poses it
+//! (`Composed::sample`, `Composed::blend`, `Composed::instances_posed`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,17 +29,22 @@ pub mod files;
 mod item;
 mod look;
 mod object;
+pub mod play;
 pub mod replaceable;
 #[cfg(feature = "usage")]
 pub mod usage;
+pub mod vfx;
 
 pub use creature::{
-    CREATURE_LIGHT_NODE, CREATURE_LIGHT_OFFSET, CreatureLook, TORCH_OVERLAY, creature,
-    creature_look, dressed_look, item_light,
+    CREATURE_LIGHT_NODE, CREATURE_LIGHT_OFFSET, CROSSBOW_OVERLAY, CreatureLook, TORCH_OVERLAY,
+    creature, creature_look, dressed_look, item_light,
 };
 pub use item::{armor_part, ground_turn, item, item_on, item_placed};
 pub use look::{DressedLook, ITEM_SCOPES, ItemLook, LightProperty, VisualTransform, slot};
-pub use object::{PLACEABLE_DEFAULT_ENV_MAP, door, placeable, sound, store, waypoint};
+pub use object::{
+    PLACEABLE_DEFAULT_ENV_MAP, PLACEABLE_LIGHT_MODEL, door, placeable, placeable_light,
+    placeable_state_of, saved_state, sound, state_idle, store, waypoint,
+};
 
 /// Why a preview could not be made.
 #[derive(Debug, thiserror::Error)]
@@ -165,6 +172,29 @@ pub struct PreviewLight {
     /// Whether it shines: a placeable's **Illuminated** (`LightState`);
     /// one off is still its light, shown as such in the area view.
     pub on: bool,
+    /// Whether it casts creatures' shadows, how far above its place they
+    /// are cast from (`verticaldisplacement`) and how far they reach
+    /// (`shadowradius`): `fx_placeable01`'s light node's, as the game
+    /// loads it ([`PreviewLight::SHIPPED`] where it has none).
+    pub shadow: bool,
+    pub lift: f32,
+    pub shadow_radius: f32,
+}
+
+impl PreviewLight {
+    /// The light of `fx_placeable01` as the game ships it (radius 10,
+    /// `shadow 1`, `verticaldisplacement 3`, `shadowradius 15`), at the
+    /// base's origin, white: what a placeable's light is where the model
+    /// can't be read.
+    pub const SHIPPED: PreviewLight = PreviewLight {
+        offset: Vec3::ZERO,
+        color: Vec3::ONE,
+        radius: 10.0,
+        on: true,
+        shadow: true,
+        lift: 3.0,
+        shadow_radius: 15.0,
+    };
 }
 
 /// The light an effect model gives an object, as the game's lighting
@@ -200,11 +230,22 @@ pub struct Preview {
     pub idle: Option<String>,
     /// An animation the base plays over whichever it plays, moving only
     /// the nodes it keys: `torchl`, the left arm raised, for a creature
-    /// holding a torch ([`creature::TORCH_OVERLAY`]).
+    /// holding a torch ([`creature::TORCH_OVERLAY`]); `xbowr`, the right
+    /// raised, for one holding a crossbow ([`creature::CROSSBOW_OVERLAY`]).
     pub overlay: Option<String>,
     pub lights: Vec<PreviewLight>,
     /// The lights of its effects: its items' Light property.
     pub effect_lights: Vec<EffectLight>,
+    /// Its animations replaced (EE's `ReplaceObjectAnimation`, saved as
+    /// `AnimationReplace`): old and new names, lower case, in the saved
+    /// order ([`replaced`]). [`Preview::idle`] is already the replaced
+    /// name; [`Preview::replaced_name`] gives any other's.
+    pub animation_replace: Vec<(String, String)>,
+    /// A creature's size, as a visual effect takes it for the ground model
+    /// it hangs on it ([`vfx::VisualEffect::root_for`]): its
+    /// `appearance.2da` row's `SIZECATEGORY`. `None` for other objects and
+    /// a row of none, which take [`vfx::OBJECT_SIZE`].
+    pub size: Option<u32>,
 }
 
 impl Preview {
@@ -217,7 +258,30 @@ impl Preview {
             overlay: None,
             lights: Vec::new(),
             effect_lights: Vec::new(),
+            animation_replace: Vec::new(),
+            size: None,
         }
+    }
+
+    /// The animation its model plays when `asked` is asked of it: the new
+    /// name of the object's first replacement of `asked`
+    /// ([`Preview::animation_replace`]), else `asked`. A replacement to an
+    /// empty name leaves `asked`. The game client looks the replacement up
+    /// at every state change, for doors and placeables alike: a door whose
+    /// `opened2` was replaced by `closed` opened and stood shut
+    /// (`client_render/animated_objects.rs`'s
+    /// `reading_door_states_and_a_replaced_idle`). That what it plays
+    /// between states goes through it too is inferred, not read.
+    pub fn replaced_name<'a>(&'a self, asked: &'a str) -> &'a str {
+        replaced_name(&self.animation_replace, asked)
+    }
+}
+
+/// [`Preview::replaced_name`] of `replace`.
+pub(crate) fn replaced_name<'a>(replace: &'a [(String, String)], asked: &'a str) -> &'a str {
+    match replace.iter().find(|(old, _)| old.eq_ignore_ascii_case(asked)) {
+        Some((_, new)) if !new.is_empty() => new,
+        _ => asked,
     }
 }
 
@@ -226,8 +290,9 @@ impl Preview {
 /// `TextureReplace` and `AnimationReplace`) applied to its preview: each
 /// model's texture of an old name drawn with the new one, a PLT's too
 /// (drawn plainly, as the client draws a creature's head replaced), and
-/// the idle animation replaced. A creature's reach its body, not what it
-/// wears or holds ([`Part::item`]: in the client neither the field nor
+/// the idle animation replaced (the whole list kept in
+/// [`Preview::animation_replace`] for whatever else it plays). A
+/// creature's reach its body, not what it wears or holds ([`Part::item`]: in the client neither the field nor
 /// the script call replaces its helmet's or cloak's,
 /// `batch6_replaced_textures` in `client_render.rs`, 2026-11-01).
 /// A new name with nothing to draw leaves the old texture, as the client
@@ -263,12 +328,10 @@ pub fn replaced(game: &GameData, mut p: Preview, object: &Struct) -> Preview {
             }
         }
     }
-    let animations = pairs("AnimationReplace", "AnimationReplace", "OldAnimation", "NewAnimation");
-    if let Some(idle) = &p.idle
-        && let Some((_, new)) = animations.iter().find(|(old, _)| old.eq_ignore_ascii_case(idle))
-        && !new.is_empty()
-    {
-        p.idle = Some(new.clone());
+    p.animation_replace =
+        pairs("AnimationReplace", "AnimationReplace", "OldAnimation", "NewAnimation");
+    if let Some(idle) = &p.idle {
+        p.idle = Some(replaced_name(&p.animation_replace, idle).to_string());
     }
     p
 }
@@ -720,8 +783,10 @@ mod tests {
         );
         o.set("TextureReplace", Value::Struct(t));
         let mut a = Struct::new(11);
-        let e = pair("pause1", "mg_idle", ("OldAnimation", "NewAnimation"));
-        a.set("AnimationReplace", Value::List(vec![e]));
+        let list = [("pause1", "mg_idle"), ("Open", "close"), ("close", ""), ("open", "dead")]
+            .map(|(old, new)| pair(old, new, ("OldAnimation", "NewAnimation")))
+            .to_vec();
+        a.set("AnimationReplace", Value::List(list));
         o.set("AnimationReplace", Value::Struct(a));
         let mut p = Preview::model("plc_chest1");
         p.idle = Some("pause1".into());
@@ -731,6 +796,36 @@ mod tests {
         assert_eq!(p.base.textures.get("plc_chest1").map(String::as_str), Some("mg_new"));
         assert_eq!(p.base.textures.get("restored").map(String::as_str), Some("fallback"));
         assert_eq!(p.idle.as_deref(), Some("mg_idle"));
+        // The whole list kept, for what else it plays: the first of a name
+        // counts; an empty new name leaves the old.
+        assert_eq!(p.animation_replace.len(), 4);
+        assert_eq!(p.replaced_name("OPEN"), "close");
+        assert_eq!(p.replaced_name("close"), "close");
+        assert_eq!(p.replaced_name("walk"), "walk");
+    }
+
+    /// A door's and a placeable's states, saved as `AnimationState`, or
+    /// as `Animation` by the engine for a placeable at run time (75 open,
+    /// 76 closed: read in the client, `reading_door_states_and_a_replaced_idle`).
+    #[test]
+    fn states_are_the_idles_they_stand_in() {
+        use mg_rules::ObjectKind::{Creature, Door, Placeable};
+        let idles = |kind| (0..7).map(|s| state_idle(kind, s)).collect::<Vec<_>>();
+        let door = ["closed", "opened1", "opened2", "closed", "closed", "closed", "closed"];
+        assert_eq!(idles(Door), door.map(Some));
+        let placeable = ["default", "open", "close", "dead", "on", "off", "default"];
+        assert_eq!(idles(Placeable), placeable.map(Some));
+        assert_eq!(state_idle(Creature, 1), None);
+        let saved = |field: &str, v: i64| {
+            let mut s = Struct::new(0);
+            s.set(field, Value::Dword(v as u32));
+            (saved_state(Placeable, &s), saved_state(Door, &s))
+        };
+        assert_eq!(saved("AnimationState", 2), (2, 2));
+        assert_eq!(saved("Animation", 75), (1, 0), "a door saves AnimationState");
+        assert_eq!(saved("Animation", 76), (2, 0));
+        assert_eq!(saved("Animation", 3), (0, 0), "a value not read");
+        assert_eq!(saved_state(Placeable, &Struct::new(0)), 0);
     }
 
     /// A creature's replacements reach its body (its PLT head too), not

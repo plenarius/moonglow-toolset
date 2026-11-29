@@ -11,14 +11,22 @@ mod area_common;
 mod area_values;
 #[path = "../areas.rs"]
 mod areas;
+#[path = "../effects_sweep.rs"]
+mod effects_sweep;
 #[path = "../hlsl.rs"]
 mod hlsl;
+#[path = "../live_scenes.rs"]
+mod live_scenes;
+#[path = "../live_timing.rs"]
+mod live_timing;
 #[path = "../minimaps.rs"]
 mod minimaps;
 #[path = "../object_walkmeshes.rs"]
 mod object_walkmeshes;
 #[path = "../tile_textures.rs"]
 mod tile_textures;
+#[path = "../tile_updates.rs"]
+mod tile_updates;
 #[path = "../tiles.rs"]
 mod tiles;
 #[path = "../tileset_authoring.rs"]

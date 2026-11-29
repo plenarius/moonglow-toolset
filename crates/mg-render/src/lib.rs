@@ -35,8 +35,8 @@ pub use game::part as uniform_part;
 #[doc(hidden)]
 pub use game::{Captured, CapturedPipeline};
 pub use gpu::{Gpu, OPTIONAL_FEATURES, SAMPLE_COUNTS, headless_adapter};
-pub use model::{GpuModel, rest_pose};
-pub use pool::MeshMemory;
+pub use model::{GpuModel, rest_pose, rigid_extent};
+pub use pool::{MeshMemory, MeshesTogether};
 pub use reach::{Frustum, box_corners, box_of};
 #[doc(hidden)]
 pub use renderer::ViewKept;
@@ -46,8 +46,8 @@ pub use renderer::{
     attenuation_params, tint_light,
 };
 /// Moonglow's own shaders, each as wgpu is given it (a name, and its
-/// WGSL), at the samples a pixel the renderer draws with (1, and the
-/// area view's 4): what a backend makes of them (Direct3D 12's HLSL) can
+/// WGSL), at each count of samples a pixel the renderer may draw with
+/// ([`SAMPLE_COUNTS`]): what a backend makes of them (Direct3D 12's HLSL) can
 /// be tried on a machine without that backend.
 #[doc(hidden)]
 pub fn wgsl_sources() -> Vec<(String, String)> {
@@ -60,7 +60,7 @@ pub fn wgsl_sources() -> Vec<(String, String)> {
         ("present".into(), present::draw_source(wgpu::TextureFormat::Bgra8Unorm)),
         ("present_srgb".into(), present::draw_source(wgpu::TextureFormat::Bgra8UnormSrgb)),
     ];
-    for samples in [1, 4] {
+    for samples in SAMPLE_COUNTS {
         out.push((format!("framebuffer_{samples}"), framebuffer::source(samples)));
         out.push((format!("watch_{samples}"), watch::source(samples)));
         out.push((format!("shadow_volume_depth_{samples}"), volume::copy_source(samples)));
@@ -82,5 +82,7 @@ pub fn wgsl_sources() -> Vec<(String, String)> {
 pub use mg_image::mtr::MaterialValue;
 pub use scene::{
     AreaLight, BoxCopy, BoxStroke, Camera, Environment, Fog, Instance, Line, LineCopy, LineShape,
-    MeshOverride, MeshState, ModuleClock, PointLight, Scene, SunShadows,
+    MAX_CAPPED_LIGHT_SHADOWS, MeshOverride, MeshState, ModuleClock, Outline, PointLight,
+    SCRIPT_UNIFORMS, SHADOW_FAN, Scene, ScriptUniforms, SunShadows, fan_distance,
+    light_shadow_fall,
 };

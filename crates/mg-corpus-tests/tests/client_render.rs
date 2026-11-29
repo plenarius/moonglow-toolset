@@ -50,8 +50,12 @@ use mg_testkit::{corpus, oracle_tool, scratch_dir};
 mod common;
 use common::{SETTINGS, client_capture, client_screenshot, compile, save_png};
 
+#[path = "client_render/animated_objects.rs"]
+mod animated_objects;
 #[path = "client_render/armourer.rs"]
 mod armourer;
+#[path = "client_render/batch10.rs"]
+mod batch10;
 #[path = "client_render/batch2.rs"]
 mod batch2;
 #[path = "client_render/batch3.rs"]
@@ -74,6 +78,8 @@ mod chrome_reflection;
 mod copies;
 #[path = "client_render/custom_body.rs"]
 mod custom_body;
+#[path = "client_render/dangly.rs"]
+mod dangly;
 #[path = "client_render/ee_visuals.rs"]
 mod ee_visuals;
 #[path = "client_render/heads.rs"]
@@ -98,8 +104,14 @@ mod part_textures;
 mod programs;
 #[path = "client_render/readings.rs"]
 mod readings;
+#[path = "client_render/script_uniforms.rs"]
+mod script_uniforms;
 #[path = "client_render/shadows.rs"]
 mod shadows;
+#[path = "client_render/shift_height.rs"]
+mod shift_height;
+#[path = "client_render/sky_fog.rs"]
+mod sky_fog;
 #[path = "client_render/soft.rs"]
 mod soft;
 #[path = "client_render/soft_particles.rs"]
@@ -2044,6 +2056,66 @@ fn placeables_look() {
     eprintln!("{}: client {}", dir.display(), client.is_some());
 }
 
+/// Exploration: the Shrine of Umberlee (placeables.2da 392, `plc_shrine`:
+/// a pool of `ttr01_water01`'s shiny water, its mesh's `alpha` 0.8) north
+/// of the player in the client, beside Moonglow's drawing: whether the
+/// pool shows its floor through the water (Moonglow's game water, drawn
+/// after the framebuffer's copy) or is dark; its spray, its emitters run
+/// for three seconds. Both views go to `target/test-output/client_shrine/`.
+#[test]
+#[ignore]
+fn shrine_pool_look() {
+    use mg_module::instances::{Placement, Placing, instance};
+    let root = corpus!();
+    let _ = oracle_tool!("nwn_script_comp");
+    crate::common::gpu_after_display();
+    let Some(gpu) = Gpu::headless() else {
+        eprintln!("skipped: no GPU");
+        return;
+    };
+    let dir = scratch_dir("client_shrine");
+    std::fs::create_dir_all(dir.join("user/override")).unwrap();
+    let game = GameData::open(&GameInstall::new(&root, Some(dir.join("user")), "en")).unwrap();
+    let light = Lighting { ambient: 0x606060, diffuse: 0xC0C0C0, main_light: 0, only_tile: None };
+    let (mut m, are) = build_module(&game, &dir, light);
+    let enter: String =
+        ENTER.lines().filter(|l| !l.contains("CreateObject")).collect::<Vec<_>>().join("\n");
+    m.set(ResKey::parse("mg_enter", ResType::NCS).unwrap(), compile(&dir, "mg_enter", &enter));
+    let git_key = *m.keys_of(ResType::GIT).next().unwrap();
+    let mut git = m.gff(&git_key).unwrap().unwrap();
+    let bp = game.resman.get_named("plc_armoire", ResType::UTP).unwrap();
+    let mut bp = Gff::read(&bp).unwrap();
+    bp.root.set("Appearance", Value::Dword(392));
+    let none = |_: ResRef| None;
+    let placing = Placing { game: &game, item: &none };
+    let at = Placement { position: [20.0, 21.5, 0.0], rotation: 0.0 };
+    let shrine = instance(&placing, ResType::UTP, &bp.root, at, &[]).unwrap();
+    git.root.set("Placeable List", Value::List(vec![shrine]));
+    m.set_gff(git_key, &git).unwrap();
+    m.save_as(&ModuleLocation::Archive(dir.join("user/modules/MgScene.mod"))).unwrap();
+    let client = client_screenshot(&dir, "MgScene");
+    let model = mg_area::AreaModel::read(
+        &game,
+        &are.root,
+        &git.root,
+        mg_area::tileset(&game, ResRef::from_str("tic01").unwrap()).ok().as_ref(),
+    );
+    let area_scene = mg_area::AreaScene::new(&gpu, &game, &model);
+    let view = mg_area::View { fog: false, ..mg_area::View::of(&model) };
+    let mut scene = area_scene.scene(&model, &view);
+    let camera =
+        fitted_camera(Vec3::new(20.0, 20.0, 0.0), FIT_FOV, FIT_FOCUS, FIT_DISTANCE, FIT_PITCH);
+    // Its spray: its emitters run for three seconds, as the client's had
+    // run by its picture.
+    let mut sims = std::collections::HashMap::new();
+    for _ in 0..30 {
+        scene.particles = area_scene.particles(&model, &view, &mut sims, 0.1, camera.view());
+    }
+    let (w, h) = client.as_ref().map_or((1280, 800), |c| (c.width, c.height));
+    off_and_on(&gpu, &game, &scene, &camera, (w, h), client.as_ref(), &dir, "moonglow");
+    eprintln!("{}: client {}", dir.display(), client.is_some());
+}
+
 /// Exploration: a builder's mirror given a visual transform by Adjust
 /// Location (Scale 0.46, X Rotation -50.8: `mg_area::edit`'s edits), in
 /// the client beside Moonglow's drawing. Five mirrors (placeables.2da
@@ -3209,6 +3281,23 @@ fn save_area_module_facing(
     haks: &[String],
     facing: f32,
 ) {
+    save_area_module_camera(game, dir, are, git, pc, haks, facing, None);
+}
+
+/// [`save_area_module_facing`] with the camera `SetCameraFacing(facing,
+/// distance, pitch)` given a second after the player enters, when
+/// `camera` gives the distance and pitch.
+#[allow(clippy::too_many_arguments)]
+fn save_area_module_camera(
+    game: &GameData,
+    dir: &Path,
+    are: &mut Gff,
+    git: &Gff,
+    pc: glam::Vec2,
+    haks: &[String],
+    facing: f32,
+    camera: Option<(f32, f32)>,
+) {
     let mut rng = fastrand::Rng::with_seed(11);
     let mut m = new_module(game, "MgScene", &mut rng).unwrap();
     let spec = AreaSpec {
@@ -3233,14 +3322,15 @@ fn save_area_module_facing(
     let turn = |l: &str| {
         let at_once =
             "AssignCommand(pc, SetCameraFacing(90.0, 12.0, 45.0, CAMERA_TRANSITION_TYPE_SNAP));";
-        if facing == FACING || !l.contains(at_once) {
+        if (facing == FACING && camera.is_none()) || !l.contains(at_once) {
             return l.to_string();
         }
+        let (distance, pitch) = camera.unwrap_or((12.0, 45.0));
         l.replace(
             at_once,
             &format!(
-                "DelayCommand(1.0, AssignCommand(pc, SetCameraFacing({facing:.1}, 12.0, 45.0, \
-                 CAMERA_TRANSITION_TYPE_SNAP)));"
+                "DelayCommand(1.0, AssignCommand(pc, SetCameraFacing({facing:.1}, {distance:.1}, \
+                 {pitch:.1}, CAMERA_TRANSITION_TYPE_SNAP)));"
             ),
         )
     };
