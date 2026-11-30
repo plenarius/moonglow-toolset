@@ -3,7 +3,7 @@ type: Manual Page
 title: Areas
 description: Areas - the viewer's header and its popovers, minimaps and camera, selecting, arranging and placing objects, Setup Store, duplicate tags, claimed and protected areas, painting placeables, painting terrain, tiles, Area Properties, area sounds and making tilesets.
 tags: [manual, areas, terrain, tiles]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-11-29T02:40:13Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-11-30T01:25:22Z }
 ---
 
 # Areas
@@ -374,7 +374,9 @@ Transform** turns it on, to show the walkmeshes before and after.
   over the area (Aurora's Render AABB Nodes), walkable faces green, the
   others red; and where placeables (their `.pwk`, orange) and doors (their
   `.dwk`, blue, for the state they're placed in: closed or open) keep
-  creatures out. The selection's are brighter. In the wide row they are
+  creatures out, whatever their faces' material (the game goes round a
+  placeable's walkmesh of Dirt as round one of Nonwalk). The selection's
+  are brighter. In the wide row they are
   one **Walkmesh** toggle: a click shows the ground's (or hides what is
   shown), held or right-clicked it shows the two to choose from. They stand where the
   object stands, turned by its Bearing, and not by its visual
@@ -847,6 +849,19 @@ not selected selects it first; where the outlines of triggers or
 encounters alone are under the pointer, one already selected stays so;
 Properties last, as in Aurora):
 
+- **Find in Palette** (one object at a time, left out with several selected; in a read-only area too):
+  the Palette shown (unfolded, in front of the Preview), on the object's
+  type, with the blueprint it was made from (its `TemplateResRef`)
+  selected: in the Custom palette where the module's custom palette has
+  it, else in the Standard one. Its categories open down to it and its
+  row is brought to the middle of the list; a search that would hide it
+  is cleared, one that finds it kept. The blueprint is then in hand, as
+  a click on its row puts it: a click in the view places another, and
+  Escape or a right click lets go of it. Where neither palette has that
+  blueprint (one taken out of the module, or from a hak the module no
+  longer lists), or the object names none, the Log says so and the
+  palette stays as it was. The Outliner's and the module tree's menu of
+  a placed object have it too. Aurora has no such command.
 - **Adjust Location…**: an exact position and bearing, and the visual
   transform that EE added (scale, rotation and offset of the model) for
   creatures, doors, items and placeables that aren't Static. While open,
@@ -1861,6 +1876,12 @@ group)" (unless **Allow editing tiles of groups and
 features** is on). The minimap shows a tile's picture whatever its
 height, as the game's does.
 
+How high a step is comes from the tileset: the `Transition` in its
+`.set`, which the game reads too, and a custom tileset's can be
+another than the game's own use. Changing it moves every raised tile of
+every area that uses the tileset, players need the same `.set`, and
+tiles modeled for one step don't meet at another.
+
 **Shift Height…** (Moonglow's own, after a builder's request) raises or
 lowers tiles by so many height steps, each from its own height: in the
 tile menu (a right click on a tile in Select Tiles, or with a tile
@@ -2050,6 +2071,14 @@ header, which shows the area's name and ResRef:
     distance: choosing it sets those back to none and 45 meters.
   With several areas edited together, both give each of them the
   lighting.
+  - **Sky Box** shows each sky as a picture beside the list's row the
+    pointer rests on, and its **Gallery…** opens **Select Sky Box**: every
+    row of `skyboxes.2da` as its day sky, seen from the ground toward the
+    horizon as the area view draws it (**(None)** an empty tile), the
+    one chosen at dawn, day, dusk and night beside them. Click one and
+    **OK** (or double-click it, or Enter) to give it to the area, and to
+    each area edited with it, as one undoable step; **Cancel** or Escape
+    leaves the sky as it was. Aurora's Sky Box is a plain list.
 - **Grass**: the grass the area grows, by surface material (see
   [Grass](#grass)).
 - **Audio**: day and night ambient sounds and their volumes, music, battle
