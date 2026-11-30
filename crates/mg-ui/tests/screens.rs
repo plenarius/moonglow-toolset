@@ -1883,6 +1883,39 @@ fn welcome_recent_modules() {
     eprintln!("{}", dir.join("welcome-recent.png").display());
 }
 
+/// Remove from List: a Welcome row's menu, and File › Recent Modules'
+/// last row, its submenu open (GitHub issue 56).
+#[test]
+#[ignore]
+fn recent_modules_remove() {
+    mg_testkit::gpu::hold();
+    let dir = mg_testkit::scratch_dir("screens-recent-remove");
+    let mut app = Moonglow::new(None, Box::new(NoDialogs::default()));
+    for name in ["tdm/", "Keep.mod", "castle.mod"] {
+        app.settings.remember(&std::path::Path::new("/srv/nwn/modules").join(name));
+    }
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .wgpu()
+        .build_ui_state(|ui, app: &mut Moonglow| app.ui(ui), app);
+    h.run_steps(5);
+    h.get_by_label_contains("Keep.mod in ").click_secondary();
+    h.run_steps(5);
+    shoot(&mut h, &dir, "recent-remove-welcome");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    for name in ["File", "Recent Modules", "Remove from List"] {
+        // (The menu's entry before the page's heading of its name. Where the
+        // entry is not there, the menu as it is.)
+        if let Some(n) = h.query_all_by_label(name).next() {
+            n.click();
+        }
+        h.run_steps(5);
+    }
+    shoot(&mut h, &dir, "recent-remove-menu");
+    eprintln!("{}", dir.display());
+}
+
 /// Export's question about an archive that is there: Append and
 /// Overwrite, each said, and Always do this (Carcerian's ask, 2026-11-06).
 #[test]
@@ -10897,14 +10930,15 @@ fn setup_store_project_blueprint_far_down() {
 /// Hak Pak Conflict Analysis on The Domains of Dread's module and haks
 /// (`~/Projects/tdod-module/build`, where it is on this machine), the
 /// Bottom Dock's tab (a window before M4's U28), then What the Module
-/// Uses: each hak's resources by what the module reaches.
+/// Uses: each hak's resources by what the module reaches. Skipped where
+/// `MG_TDOD` does not name that project.
 #[test]
 #[ignore]
 fn hak_conflicts_and_what_the_module_uses() {
-    let Some(home) = std::env::var_os("HOME") else { return };
-    let build = std::path::Path::new(&home).join("Projects/tdod-module/build");
+    let Some(project) = mg_testkit::builder_project() else { return };
+    let build = project.join("build");
     if !build.join("tdod.mod").is_file() {
-        eprintln!("skipped: no TDoD build on this machine");
+        eprintln!("skipped: MG_TDOD has no build/tdod.mod");
         return;
     }
     mg_testkit::gpu::hold();
@@ -14951,6 +14985,34 @@ fn board_talk() {
     shoot(&mut h, &board_dir(), "board_talk");
 }
 
+/// The talk table's File at the Right Dock's least width, its file at a
+/// builder's long paths: folders of everyday names, one folder's name wider
+/// than the panel, and a file's. `talk-path-<n>`.
+#[test]
+#[ignore]
+fn talk_long_path() {
+    mg_testkit::gpu::hold();
+    let root = mg_testkit::corpus!();
+    let mut h = board_window(&root, egui::vec2(1600.0, 900.0));
+    board_own_talk(&mut h);
+    board_front(&mut h, &mg_ui::Tab::TalkTable);
+    right_dock_width(&mut h, 280.0);
+    h.state_mut().talk_view.go_to_line(7);
+    let paths = [
+        "/home/builder/Documents/Neverwinter Nights/tlk/mg_mine.tlk",
+        "/home/builder/Projects/persistent-world-development-2026-winter-branch/tlk/mg_mine.tlk",
+        "/home/builder/tlk/the_grand_persistent_world_custom_talk_table.tlk",
+    ];
+    for (n, path) in paths.iter().enumerate() {
+        let source = mg_module::talk::Source::File(path.into());
+        h.state_mut().talk.as_mut().unwrap().source = source;
+        h.run_steps(8);
+        h.get_all_by_label("File").last().unwrap().scroll_to_me();
+        h.run_steps(8);
+        shoot(&mut h, &board_dir(), &format!("talk-path-{n}"));
+    }
+}
+
 /// The game's `dialog.tlk` shown in the Talk Table tab, as the Resources
 /// panel's row shows it, the tab in front.
 fn board_game_talk(h: &mut Harness<'_, Moonglow>) {
@@ -17865,7 +17927,7 @@ fn w7_names() {
     for (w, hgt, at) in [(1600.0, 900.0, "1600"), (420.0, 320.0, "least")] {
         let mut app = Moonglow::new(None, Box::new(NoDialogs::default()));
         app.settings.verify_skip =
-            vec!["tilesets".into(), "references:override".into(), "tdod_tiles01.hak".into()];
+            vec!["tilesets".into(), "references:override".into(), "my_tiles01.hak".into()];
         app.open_module(&path);
         let mut h = Harness::builder()
             .with_size(egui::vec2(w, hgt))
@@ -18007,26 +18069,31 @@ fn w8_wide_previews() {
     shoot(&mut h, &dir, "w8-own-changed-least");
 }
 
-/// [`w8_wide_previews`] on The Domains of Dread's wide placeables (its
-/// haks in `MOONGLOW_HAKS`, in its module's order, linked into a scratch
-/// user folder; skipped without): carts, a wagon, a bench, a ship's
-/// wreck. Into `screens/w8-tdod/` (the owner's content: never committed).
+/// [`w8_wide_previews`] on a builder's own wide placeables: the blueprints
+/// `MG_W8_PLACEABLES` names (ResRefs, separated as `PATH` is; skipped
+/// without, before anything is opened), of the project `MG_TDOD` names,
+/// its haks in `MOONGLOW_HAKS`, in its module's order, linked into a
+/// scratch user folder (skipped without). Into `screens/w8-builder/` (a
+/// builder's content: never committed).
 #[test]
 #[ignore]
-fn w8_tdod_previews() {
+fn w8_builder_previews() {
     use mg_module::ModuleLocation;
     use mg_module::new::{AreaSpec, add_area, new_module};
+    let named = std::env::var_os("MG_W8_PLACEABLES").unwrap_or_default();
+    let names: Vec<String> = std::env::split_paths(&named)
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .collect();
+    if names.is_empty() {
+        eprintln!("skipped: no placeables named (MG_W8_PLACEABLES)");
+        return;
+    }
+    let Some(project) = mg_testkit::builder_project() else { return };
     mg_testkit::gpu::hold();
     let root = mg_testkit::corpus!();
-    let Some(haks_dir) = (mg_testkit::builder_hak_dirs().into_iter())
-        .find(|d| d.join("tdod_blueprints.hak").is_file())
-    else {
-        eprintln!("skipped: no tdod_blueprints.hak in MOONGLOW_HAKS");
-        return;
-    };
-    let ifo = haks_dir.join("../../src/module.ifo.json");
-    let Ok(ifo) = std::fs::read(&ifo) else {
-        eprintln!("skipped: no TDoD module.ifo.json beside its haks");
+    let Ok(ifo) = std::fs::read(project.join("src/module.ifo.json")) else {
+        eprintln!("skipped: MG_TDOD has no src/module.ifo.json");
         return;
     };
     let ifo: serde_json::Value = serde_json::from_slice(&ifo).unwrap();
@@ -18036,9 +18103,15 @@ fn w8_tdod_previews() {
         .iter()
         .map(|h| h["Mod_Hak"]["value"].as_str().unwrap().to_owned())
         .collect();
-    let dir = mg_testkit::output_dir("screens").join("w8-tdod");
+    let Some(haks_dir) = (mg_testkit::builder_hak_dirs().into_iter())
+        .find(|d| haks.first().is_some_and(|h| d.join(format!("{h}.hak")).is_file()))
+    else {
+        eprintln!("skipped: the project's haks are not in MOONGLOW_HAKS");
+        return;
+    };
+    let dir = mg_testkit::output_dir("screens").join("w8-builder");
     std::fs::create_dir_all(&dir).unwrap();
-    let scratch = mg_testkit::scratch_dir("screens-w8-tdod");
+    let scratch = mg_testkit::scratch_dir("screens-w8-builder");
     let user = scratch.join("user");
     std::fs::create_dir_all(user.join("hak")).unwrap();
     for name in &haks {
@@ -18082,17 +18155,12 @@ fn w8_tdod_previews() {
     h.run_steps(5);
     show_palette(h.state_mut());
     pictures_shown(&mut h);
-    let keys: Vec<(String, ResKey)> = [
-        "dd_bca_cart1",
-        "dd_bca_cart2",
-        "dd_bca_cartsacks",
-        "dd_bg3_wagon506",
-        "dd_bg3_bench626",
-        "dd_bg3_shipwr570",
-    ]
-    .iter()
-    .map(|n| (n.to_string(), ResKey::parse(n, ResType::UTP).unwrap()))
-    .collect();
+    let keys: Vec<(String, ResKey)> = (names.into_iter())
+        .map(|n| {
+            let key = ResKey::parse(&n, ResType::UTP).unwrap();
+            (n, key)
+        })
+        .collect();
     w8_shots(&mut h, &dir, &keys, false);
 }
 

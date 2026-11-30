@@ -3,7 +3,7 @@ type: Manual Page
 title: The main window
 description: The main window - the Top Bar, the menus, Quick Open (go to a resource or a command by its name; the Command Palette is Quick Open among the commands), keyboard shortcuts, the three docks (what they hold, folding, the Right Dock's sections, the Properties panel and its states, tool sections) and how they yield in narrow and wide windows, the module tree (names, ResRefs, tags and file extensions), the Outliner (an area's placed objects by kind, with the show or hide eyes; folding it to its header), tabs, editor groups, floating windows, dialogs, Escape, undo and redo, the palette and the galleries, the resource browser, the model viewer, the Bottom Dock (Problems, Search Results, the report tabs, the log), the Status Bar (switches, hints, counts and the running job), updates (the check and installing an update from the app), and screen readers and desktop agents.
 tags: [manual, window, shortcuts]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-11-29T08:46:10Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-11-30T01:28:43Z }
 ---
 
 # The main window
@@ -62,7 +62,7 @@ Dock's panels (Tools › Palettes, Tools › Preview). Each kind of object has o
 
 | Menu | Commands |
 | --- | --- |
-| File | New Module…, Open Module…, Open Folder…, Recent Modules, Save, Save As…, Save As nasher Project…, Project ([the project's commands](03-modules.md#the-projects-commands): its update and submit), Import…, Import Files…, Import Folder… ([files dropped onto the window](03-modules.md#import-and-export) are imported too), Export…, [Export Changed Resources…](03-modules.md#import-and-export), Import Conversation…, Close, Exit |
+| File | New Module…, Open Module…, Open Folder…, Recent Modules (with [Remove from List](01-getting-started.md#the-welcome-page)), Save, Save As…, Save As nasher Project…, Project ([the project's commands](03-modules.md#the-projects-commands): its update and submit), Import…, Import Files…, Import Folder… ([files dropped onto the window](03-modules.md#import-and-export) are imported too), Export…, [Export Changed Resources…](03-modules.md#import-and-export), Import Conversation…, Close, Exit |
 | Edit | Undo, Redo (each names the module's step it takes, or, from a hak's or a 2DA's editor, that editor's: see Undo and redo under [Tabs and windows](#tabs-and-windows); with the keyboard in a script's editor they are the script's own and say plain Undo and Redo: see [Scripts](07-scripts.md)), Module Properties, Builder Code… ([your code](03-modules.md#your-builder-code), for a module folder or a nasher project), Claims Table… ([whose each area is](03-modules.md#claimed-areas), in a project that keeps claims), Resize Area…, Rotate Area…, Shift Height…, Change Tileset… ([Areas](04-areas.md)), Find Instance…, Prefabs, Edit Areas Together…, Update All Instances… ([every blueprint's](05-blueprints.md#update-instances)), Find and Replace Text…, Find References…, Advanced Search…, Convert Indentation to Tabs, Convert Indentation to Spaces (the script in front: see [Scripts](07-scripts.md)) |
 | View | Left Dock (the Module and Resources panels), Right Dock (the Palette, Preview, and Properties panels, plus Tile Properties), Properties Panel (beside an area, its Properties pane alone), Reference Pane (beside a script, its Reference: [Scripts](07-scripts.md)), Log (each checked while shown), Copy Log, Save Log…, Clear Log, Go to Start Location, Split Editor (see [Tabs and windows](#tabs-and-windows)), Interface Size (Zoom In, Zoom Out, Reset Zoom, and the sizes from 90% to 300%, the one in use checked: Options › General › Interface size), Hide All Panels (Show All Panels while they are hidden), Reset Layout |
 | Wizards | Area Wizard…, Creature Wizard…, a wizard for each other blueprint type (Door, Encounter, Item, Placeable, Sound, Store, Trigger, Waypoint), and the enabled plugins' wizards |
@@ -605,6 +605,8 @@ from the area's view); right-click for **Go To**, for
 **Adjust Location…** (the object, or those chosen, selected in the
 area's view and [Adjust Location](04-areas.md) opened for them, as the
 view's own menu has it), for **Preview** (creatures, doors, items and placeables, as placed),
+**Find in Palette** (the blueprint it was made from, shown in the
+Palette, as [the view's menu](04-areas.md) has it; one object at a time),
 **Copy** (pasted in any area with Ctrl+V, as high above the ground as it
 stood, its area's view open or not), **Delete** and **Export as
 Blueprint…** (written into an archive as a blueprint of its own, as Add
@@ -812,7 +814,7 @@ would: you asked to see that object. Double-click a row
 to go to (focus the camera on) the object in the area, and click a third
 time to open its Properties, as its menu's Properties does; right-click it
 for the module tree's menu of a placed object (Go To, Adjust Location…,
-Preview, Copy, Delete, Export as Blueprint…, the plugins' commands,
+Preview, Find in Palette, Copy, Delete, Export as Blueprint…, the plugins' commands,
 Variables…, Properties), on all of those selected where you right-click
 one of them. A click on a row gives it the arrow keys, as in the module
 tree: Up and Down go from row to row (Page Up and Page Down by ten, Home

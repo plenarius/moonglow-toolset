@@ -3,7 +3,7 @@ type: Finding
 title: Findings
 description: What Moonglow's authors learned about NWN:EE that is undocumented or documented wrongly - item costs, creatures, areas and tiles, talk tables and 2DAs, haks, GFF fields, what Aurora writes - each saying how it was checked, where Moonglow implements it and what nwn.wiki says.
 tags: [findings, engine, aurora, gff, 2da, nwn-wiki]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-11-29T02:40:13Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-11-30T04:39:14Z }
 sources:
   - id: engine
     resource: The game itself (NWN:EE 89.8193.37) - a private nwserver, and the game client read back by screenshot; tests engine_* and client_* in crates/mg-corpus-tests/tests
@@ -753,14 +753,14 @@ around the eye: a rural field raised whole by a level (every tile's
 `Tile_Height` 1, the player 5 m up) gives the client the same picture as
 the field at 0 to the pixel (0.006 to 0.3 of 255), its sky and fade
 included. Moonglow's sky stood at height 0 whatever the ground, so over
-the raised field (and in The Domains of Dread's `kz_bridge`, where the
+the raised field (and in a builder's area, where the
 player stands at 5 m) the fade's band showed 5 m too low: Moonglow
 Client's "sky under fog" tint of 6 to 16 at pitch 65. With the sky on
 the ground where the camera looks, every region of the picture is
 within 1 of 255 of the client's under a red fog at amounts 0 and 80,
 cameras at 10 and 20 m, raised or not. The fog itself needed nothing:
 the fog's start and the sky's fade color were right. Against Moonglow
-Client's retail pictures of `kz_bridge` (session e10fog2, read locally),
+Client's retail pictures of that area (session e10fog2, read locally),
 the sky's rows came within 3 of retail's once it stood on the player's
 ground (green and blue of the `sky` region 6.4 off before, 2.0 after);
 what is left (red 7 to 9 low) is the ground's far edge, which lies
@@ -996,6 +996,73 @@ area's placeables before its waypoints, each kind in the order placed
 - **Wiki:** agrees (Placeable, "Static Placeables": found by
   `GetObjectByTag`, Plot by default); a builders' guide that says no
   script finds one is wrong. Which of two tags is found is missing.
+
+### Where creatures may walk
+
+The server's walkable ground is the tiles' walkmesh faces whose surface
+material's surfacemat.2da `Walk` is 1, less every placeable's and door's
+walkmesh (the door's of its state) seen from above, placed by the object's
+position and Bearing. An object's walkmesh keeps creatures out whatever
+its faces' material: a placeable's of `Dirt` (`Walk` 1) is gone round as
+one of `Nonwalk` is. `GetGroundHeight` and `GetSurfaceMaterial` read the
+tiles alone (under a placeable and a locked door, the tile's ground), and
+`GetSurfaceMaterial` says 0 on a `Nonwalk` face, as off the area (where
+`GetGroundHeight` is -6), though its height there is the face's.
+`JumpToLocation` onto ground a creature may not stand on puts it 0.6 m and
+more off, and onto walkable ground leaves it there; `CreateObject` doesn't
+move it (the earlier note on placeable walkmeshes). A walker sent through
+a locked door stops 0.11 m before its walkmesh's face. An open door's
+leaf keeps creatures off where it swung (its `.dwk`'s `open1` or `open2`
+mesh), the other state's place left free; `ActionOpenDoor` with no one
+opening it opens it the second way (`open2`).
+
+A walker goes on from a tile's walkmesh face only into a face of the same
+tile that has both ends of the edge it crosses, whatever the slope: a
+welded ramp 1 m up over 10 cm is walked up and down. Height has nothing to
+do with it: a level T-junction is a wall, and a step of 1 cm, up or down,
+as much as one of 30 cm. Two ends are one not by how near they are: a
+coordinate within about 1 mm of a whole metre (0.97 mm is, 0.99 mm isn't)
+is taken as that metre, and elsewhere only equal ones are one (0.01 mm
+apart at 0.5 m aren't). Vertices of their own at one place are one. That
+rule was the third tried: nearness (within 1 mm) and cells of 1/512 m
+each fitted the probes they were made from and failed on new ones (the
+cells 8 of 12); this one was written down before 12 new probes, and all
+12 came out as it said. Seen in y and z; x, and other whole metres than
+-1 to 3, are taken to be alike. At the sides of a tile's square the walker
+goes on into the next tile whatever the height (a seam 1 m high walked up
+and down); which face it takes where the next tile has two there (a deck
+over ground) was not tried: the query takes the nearest in height.
+
+A tile's `.wok` is text in the game's own files opened (two of them, and a
+probe for binary faces found none in 12,468), so the engine is taken to
+join the faces itself. The game's own tiles have such walls. Of 12,469 tile walkmeshes, 91 inner edges of
+walkable faces (60 tiles) lie level along another's at a T-junction, and
+103 (34 tiles) have ends within 1 cm of another's that aren't one, 43 of
+them within 0.1 mm. Walkers sent straight across went round, or stopped:
+at City Exterior's `tcn01_r02_01` (a T-junction), `tds01_s15_01` (1 µm: a
+walk of some 20 m round), `tts01_s15_01` (20 µm) and `tdm01_j01_03`
+(1 µm); `tdc01_c01_01` told nothing (the walker was put past its edge).
+
+Not settled: a creature made (`CreateObject`) in a corridor 1.1 m wide
+between `Nonwalk` was sometimes put elsewhere (on a ramp's top, 1 m up),
+and one jumped there sometimes stayed where it was.
+
+- **Checked:** engine (`engine_walk_query.rs`: a grid of 6,626 points
+  over Rural's random tiles, every height and every material but
+  `Nonwalk`'s the query's; 76 jumps; walkers across a square of `Nonwalk`,
+  one of `Dirt`, one beside the lane, a door locked shut and one opened,
+  jumps onto its two leaves' places; `steps_by_the_engine`, walkers along
+  corridors of a tile walkmesh of our own, `welds_by_the_engine`, how near;
+  `a_stock_t_junction_by_the_engine`, `a_stock_hair_by_the_engine`; the other
+  probes and the sweep of the install's tiles were run once, not kept).
+- **Moonglow:** `crates/mg-area/src/walk/query.rs` (`Walkable`: the point
+  and segment queries a game client stops its character at walls by).
+- **Wiki:** "Placeable Walkmesh (PWK)" says every pwk's material is 7;
+  that another blocks as well, and what the two script calls see, is
+  missing. "Walkmesh Notes" says unwelded vertices make a gap that
+  prevents pathing, and that a tile's edge must be on a whole metre; that
+  whole metres alone are snapped, that a level T-junction is a gap too and
+  that tiles join at any height is missing.
 
 ## Drawing, seen in the game client
 
@@ -1280,11 +1347,39 @@ copy could not be taken for the game's).
 | --- | --- | --- |
 | Body part, compiled | the skeleton's (`torso_g`, no node of the part) | not drawn |
 | Body part, compiled against the skeleton (Beamdog's HD bodies) | the skeleton's | drawn, following the skeleton's bones |
-| Body part, text | the same | drawn as a plain mesh, where the part hangs |
+| Body part, text | the same | drawn where the part hangs (read as "a plain mesh" in 2026-10, corrected 2026-11-29, below: bound to the skeleton looks the same) |
 | Body part, compiled | the part's own dummy | drawn as if the skeleton's node of the bone's number held it, through the part's own bind pose: at the feet for its root (node 0, the skeleton's root), near the waist for a node of number 1 (`rootdummy`) |
 | Body part, text | the part's own dummy | not drawn (2026-11-28, three cameras; seen in 2026-10 as out of shape, above its place) |
 | Held item, compiled or text | the skeleton's (`lforearm_g`) | not drawn |
 | Held item, compiled or text | the item's own (a bow's string to `BowDummyT`, `DrawDummy` and `BowDummyB`; a whip's lash to its `whipbone*`) | drawn, posed by the item's own nodes as its animation of the creature's has them, else its `default` |
+
+The third row said "drawn as a plain mesh". That reading could not tell a
+plain mesh from a skin bound to the skeleton: its one bone, `torso_g`, is
+the node the chest hangs from, and a skin weighted to it alone stands and
+moves as a mesh hung there does. The engine's code, as the model
+specification reads it (nwn-mdl-spec MDL-SKIN-010, -012 and -014), binds
+a body part's text skin at its first draw to the creature's skeleton, its
+bones by their names, case aside; a name the skeleton has not is dropped.
+That fits the fifth row too (the part's own nodes are no names of the
+skeleton: nothing drawn). A builder's account (2026-11-29) is of a chest
+of one text skin, 15 bones, all the body's and none a node of the part:
+the game draws it whole on the body, and following it as it walks, on 24
+bodies. Moonglow drew none of it from 2026-10-29: the reader left out
+bones that are no nodes of the model, and a skin left with none lost its
+faces (right for `c_wings2`'s wing, a skin of no bones, read in
+the client), the body parts of this row among them; no test held the
+row but by its `render` flag. Moonglow binds such a skin by its
+bones' names since 2026-11-29 (`mg_mdl::Skin::named`, which the reader
+keeps, and `mg_preview`'s `text_skin`): at rest it stands where a plain
+mesh would, and it bends with its bones. **Not seen in a client run of
+ours:** that it bends by its bones rather than hangs stiff, and the pose
+it is bound in (the rest pose is taken; the game takes the tree as it is
+at the first draw). Left as they were, each unread in the client: a skin
+with bones both of the part and of the body (not drawn; by the
+specification the body's are kept), the part drawn alone, without a body
+(not drawn), a head and a held item (the specification has the engine
+bind a head to its own tree; not drawn). A face with a vertex none of the
+body's bones weighs is not drawn, as `c_wings2`'s.
 
 A builder's report (a body part exported as a skin shows in Moonglow
 and not in the game) is the first row. Another's (an armor showing only
@@ -1298,8 +1393,8 @@ nwn-mdl-spec's MDL-SKIN-011 and -012 have it, from the engine's code:
 [the comparison](research/notes_mdl_spec.md));
 the head and pelvis are plain meshes. A compiled skin that is not so
 (the first row's, compiled by `mgv compile`, keeps a bind pose for the
-part's own nodes) is not drawn. Moonglow draws the first, second, third
-and last rows as the client does: the skeleton's skin posed by the base's
+part's own nodes) is not drawn. Moonglow draws the first, second and
+last rows as the client does, and the third as said above: the skeleton's skin posed by the base's
 nodes (`mg_preview::compose::on_skeleton`); and since 2026-11-28 the
 fourth and fifth too: a compiled skin weighted to nodes of its own part
 is posed by the skeleton's nodes of its bones' numbers through its own
@@ -1324,7 +1419,13 @@ the right, its arm as it is. Moonglow had held a bow in the right hand
 and a crossbow hanging; as the client since 2026-11-28
 (`mg_preview::creature`, `CROSSBOW_OVERLAY`).
 
-- **Checked:** by eye, in the client's pictures (2026-10-11); the rule
+- **Checked:** the third row's fix in Moonglow alone (2026-11-29,
+  `text_skin`'s tests; an authored chest on the human male's skeleton,
+  the same picture as a plain mesh's where its one bone is the node it
+  hangs from, at rest and walking; none of the game's 1,123 text skins
+  names only bones its model has not, so no stock part is drawn
+  otherwise). The rest
+  by eye, in the client's pictures (2026-10-11); the rule
   on a model read as text and compiled, in `mg-preview`'s
   `a_body_part_s_skin_is_drawn_as_the_game_draws_it`. The compiled
   models were made by `mgv compile`, not the game's own compiler; one
@@ -2310,7 +2411,7 @@ height of the place it casts from over the floor (the light's
 and 3) and `d` the floor's distance from the light. It reaches
 nothing where the source is `r` away, where the shadow volumes end: a
 lamp post's shadow is 0.69 dark 3 m out, 0.52 at 5, 0.26 at 9 and
-gone past about 13. The client's alpha, read with `fs_shadowplane`
+gone past 13.3 toward a corner of the client's plane, 12.5 between two. The client's alpha, read with `fs_shadowplane`
 patched to paint its vertex alpha, is the darkness the picture shows
 (1 less Best over Off, within 0.01), so a light's shadow is as dark
 in a bright area as in a dim one. The lamp's share of the light, which
@@ -2435,7 +2536,25 @@ vision light casts none ("The player's own light in a dim area").
   the client is within 0.03 of the rule at the feet's height and
   Moonglow within 0.0045 (Fast) and 0.0039 (High) of the client; the
   replays' place was 5.9 m off on that lower ground, and every other
-  shadow of the ring is within 0.001 of the rule.
+  shadow of the ring is within 0.001 of the rule. The figures above by
+  the straight distance and the earlier per-shadow ones are medians of
+  the pixels Moonglow darkens by over 0.03; over every pixel of the
+  client's plane (the client's kept pictures, drawn again 2026-11-29) a
+  lamp post's shadow 12 m out to the west, between two corners of the
+  fan, ends with the client's: plane 0.008, Moonglow 0.000 (0.065 by the
+  straight distance), and the median of Moonglow's darkness less the
+  plane's, pixel by pixel, is within 0.012 for each of the 157 shadows of
+  the twenty cases that have 40 pixels, at Fast and at High, with none
+  darkened past the fall's end. `batch6_lamp_shadow_levels` holds 0.02,
+  and `a_light_s_shadow_ends_sooner_between_the_fan_s_corners` and
+  `a_lamp_s_shadow_ends_between_the_fan_s_corners` hold the far end
+  without the client, in each of the fall's two copies. Beside a
+  shadow's outline the two still differ (95th percentiles up to 0.7).
+  Read at one commoner alone (`gray30`'s first, 9 m out): the fitted
+  camera draws the ground itself about 3 pixels off there, and taking
+  that shift out leaves 125 of 251 pixels darkened where the client's
+  are not, mostly a rim one pixel wide (inferred: the edges'
+  anti-aliasing, and a little idle pose).
 - **Wiki:** says `shadowradius` defaults to the radius and that the
   "shadow fades to transparent at 50%"; the fall along the ground, and
   that it is the same in every light, is missing.
@@ -2736,41 +2855,51 @@ only, with the owner's leave as CLAUDE.md's last resort):
   opaque TGA with a TXI `alphamean 0.8`, a BioWare DDS of header 0.7
   with a TXI of 0.95 beside it, a standard DXT5 DDS, a BioWare DDS of
   0.3), names scrambled against the means, on static cards in twelve
-  pairs, each with the red nearer and with the blue: all 24 pairs drew
-  first the predicted texture, written in the test before the run (the
+  pairs, each with the red nearer and with the blue: the predicted
+  texture, written in the test before the run, drawn first (the
   header over its TXI included). `batch9_static_alpha_mean_checks`: the
-  same textures on dynamic cards drew the farther first in all six
-  pairs (the reading of the overlaps holds with these textures), and a
-  static card was drawn before a dynamic one in all four pairs,
-  whichever was nearer and whichever color. `batch9_static_alpha_mean_in_a_model`:
-  two cards of one static model go by their means too, against the
-  model's order (four models, all as predicted). (The first run's 245 TGA
-  was written 24-bit, of mean 1, tying the 1.0 one; its pairs went as
-  predicted by the tie's order. Run again as 32-bit, all held.) A PLT's
+  same textures on dynamic cards drew the farther first (the reading of
+  the overlaps holds with these textures), and a static card was drawn
+  before a dynamic one, whichever was nearer and whichever color.
+  `batch9_static_alpha_mean_in_a_model`: two cards of one static model go
+  by their means too, against the model's order. (The first run's 245 TGA
+  was written 24-bit, of mean 1, tying the 1.0 one, and was run again as
+  32-bit.) These three tests' results are read in this record: no table
+  was kept, and no picture or log of their 38 pairs (computed:
+  24 + 10 + 4) is left. A PLT's
   0.5 and a standard DXT1's 1 are read, not run.
   `batch9_static_tile_alpha_mean` (2026-11-28): tiles' meshes are in
   the same order. Four tiles given models of their own (cards of the
   same textures over a floor, the area's walkmesh kept), 21 pairs
   predicted before the run: six in one tile's model (against the
   model's order and the depth), three across two tiles (against the
-  tiles' order and their distance), seven against a static placeable's
+  tiles' order and their distance), eight against a static placeable's
   card by the means, four against a dynamic one's (the tile's first,
   whichever was nearer and whichever mean was higher). All 21 held.
+  They were replayed 2026-11-29 on committed code at 2098e70a and
+  e89c9cd0, 21 of 21 by both shader paths; the client's log was not
+  kept, and the player's place came from a rebuilt log or an empty one
+  (the same pictures). The meshes were all of mesh `alpha` on test cards
+  in tile models of ours: no stock tile was compared.
 - **Moonglow:** as the client since 2026-11-26 for static placeables
   and since 2026-11-28 for tiles (`mg-render`'s `renderer.rs`:
   `client_alpha_mean`, `see_through_order`, `in_client_order`;
   `static_see_through_meshes_go_by_their_textures_alpha_means`,
-  `a_texture_s_alpha_mean_is_the_client_s`): all 38 pairs of the three
-  placeable batches and the 21 of the tiles' as the client's, by both
-  shader paths, where before 14 of the first two's and 10 of the tiles'
-  differed. Since 2026-11-28 every kind of see-through mesh is in this
+  `a_texture_s_alpha_mean_is_the_client_s`): the
+  tiles' 21 pairs as the client's, by both shader paths, where before 10
+  differed; the three placeable batches' read in this record, no table
+  kept, no picture or log left. Since 2026-11-28 every kind of see-through mesh is in this
   order ([See-through meshes of every kind go in one
   list](#see-through-meshes-of-every-kind-go-in-one-list), next). Textures of one mean keep their origins'
   order (the client's `std::sort` order can't be known), and so do
-  means closer than about 6e-5 (Moonglow's key holds 15 bits). In the
-  base game few tiles have such meshes drawn (of `alpha` above 0: 117
-  in 113 of 12,182 tile models, 80 of them `ttu01`'s water, all of one
-  texture), and no tile two of different textures.
+  means closer than about 6e-5 (Moonglow's key holds 15 bits). As for
+  the base game, no stock tile holds two textures of different means among
+  meshes of mesh `alpha` under 1 (117 meshes in 113 models; `alpha` above
+  0, 80 of them `ttu01`'s water). But the rule also orders hint,
+  texture-alpha and MTR meshes; there two different keys occur in 6,341
+  models (5,505 without water), unread in the client. (Counted
+  2026-11-29 from the models alone, by the rule's own means and keys, by a
+  program kept outside the repository. It counted no mesh as an MTR's.)
 - **Wiki:** missing.
 
 ### See-through meshes of every kind go in one list
@@ -2790,7 +2919,12 @@ where an object has more than 16 of those, they go in libstdc++'s
 partition, then the insertion sort: 20 meshes drawn 11th, 20th, 19th
 ... 12th, 1st, 10th ... 2nd), which an MTR's meshes are not put in.
 Where in its code the client does this is not known: the rule is the
-pictures'.
+pictures'. It was made from 72 pairs (computed: 24 + 24 + 24, the sets
+`same`, `mixed` and `static`), three pictures. 13 pairs more were then
+predicted from it, and 11 came out as predicted; for the other two (an
+MTR's 2nd and 3rd of 20 meshes, its 19th and 20th) the rule was changed,
+so that the final rule has had no fresh test. Every card is one of ours,
+on tcn01: no stock model or tile was compared.
 
 - **Checked:** game client 89.8193.37, `client_render`'s batch10
   (2026-11-28), cards 1 m square on placeables in tcn01, each pair read
@@ -2800,16 +2934,28 @@ pictures'.
   after the others), `batch10_static_against_soft` (24 pairs, a static
   card against the other kinds and water; as predicted but the static
   MTR's), `batch10_see_through_confirmed` (13 pairs predicted from the
-  first two: as predicted but the MTR's 20 meshes, in the model's
-  order). `soft::reading_soft_depth`'s two pairs that looked the
+  first two: 11 as predicted; the two others, the MTR's 2nd before its
+  3rd and its 19th before its 20th of 20 meshes, in the model's order).
+  The predictions made before the first two sets and `static` were wrong
+  in 12, 14 and 2 of 24. `soft::reading_soft_depth`'s two pairs that looked the
   reverse of each other were of a model of more than 16 hint meshes, as
   the `std::sort` simulation gives both.
 - **Moonglow:** since 2026-11-28 (`mg-render`'s `renderer.rs`: the
   see-through key, `in_client_hint_order`, `std_sort_order`): of the
-  same pictures drawn again, 24 and 24 of the model's pairs (15 and 18
-  before), 23 of the static ones' (13 before; 24 with the Shaders on,
-  the one left Moonglow's own water, the [deferred list](deferred.md)'s
-  "Soft see-through texels") and 13 of 13. Tests
+  same pictures drawn again, Shaders on 85 of 85 (computed: 24 + 24 + 24
+  + 13); off 83 of 83 read, 2 not readable: the rule was made from 72 of
+  them and altered after the 13 others, so agreement with them is no test
+  of it. The two are `static`'s pairs 16 and 17, a static card before and
+  behind static water, the [deferred list](deferred.md)'s "Static water
+  and a static card". Replayed 2026-11-29 at b78c80d6, e9f82cbb and
+  e89c9cd0, whose picture of `static` with the Shaders off is the same
+  byte for byte. The record of what the client drew first is
+  `client_render/see_through_client.txt`, made by
+  `tools/nwclient/see_through_table.py` from the client runs' logs,
+  and the tests hold Moonglow (and a client's picture) to it, pairs 16
+  and 17 as known. A card that was not drawn would give no mixed
+  pixels either, which reads as the nearer one first: the tests look for
+  each card's own color where the other does not stand. Tests
   `see_through_kinds_are_drawn_in_one_list`,
   `static_see_through_meshes_go_by_their_textures_alpha_means`,
   `equal_keys_go_in_std_sort_s_order`. Grass is put after the static

@@ -45,6 +45,22 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="5.9.0" date="2026-11-30">
+      <description>
+        <p>Find in Palette on a placed object's menu; an option that opens a
+        new blueprint's Properties; Remove from List on Recent Modules; fixes
+        to the Appearance Gallery's creatures, to a talk table's long file
+        name and to body parts whose skin is weighted to the body's bones.</p>
+      </description>
+    </release>
+    <release version="5.8.0" date="2026-11-29">
+      <description>
+        <p>Select Sky Box, a gallery of the sky boxes in Area Properties; the
+        Areas list alone above the Outliner; fixes to the Areas list's grip,
+        a Right Dock seam, placeables pictured from behind and the ghosts of
+        shiny water.</p>
+      </description>
+    </release>
     <release version="5.7.0" date="2026-11-29">
       <description>
         <p>Shift Height for an area's tiles, an Outliner that folds out of

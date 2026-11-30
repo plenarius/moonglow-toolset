@@ -2683,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "mg"
-version = "5.7.0"
+version = "5.9.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3302,7 +3302,7 @@ dependencies = [
 
 [[package]]
 name = "moonglow"
-version = "5.7.0"
+version = "5.9.0"
 dependencies = [
  "eframe",
  "egui",

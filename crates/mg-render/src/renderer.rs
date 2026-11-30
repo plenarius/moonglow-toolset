@@ -528,8 +528,10 @@ struct Draw<'a> {
 const UNORDERED: u16 = u16::MAX;
 
 /// The order among themselves of the see-through meshes, as the client
-/// draws them (`batch10_soft_kinds_in_a_model` and
-/// `batch10_static_against_soft` in `client_render.rs`): the meshes of
+/// draws them in the pictures the rule was made from
+/// (`batch10_soft_kinds_in_a_model` and `batch10_static_against_soft` in
+/// `client_render.rs`, test cards only; no fresh test since, the findings'
+/// "See-through meshes of every kind go in one list"): the meshes of
 /// mesh `alpha` under 1 (drawn in one part) and the soft parts of those of
 /// a see-through texture, in one list. A tile's or a static placeable's
 /// first (`Some`, its texture's alpha mean, 1 where its bitmap names an
@@ -731,6 +733,18 @@ pub struct Renderer {
     /// with High made them for 20 ms. Off (pictures drawn once, tests),
     /// a frame makes them. Off by default.
     pub volumes_apart: bool,
+    /// At High ([`Renderer::shadow_volumes`]), the creatures casting the
+    /// lights' shadows (those of [`crate::Instance::casts_light_shadows`]
+    /// not [`crate::Instance::light_shadow_capped`]) are capped as the
+    /// placeables and doors are: only the [`crate::MAX_CAPPED_LIGHT_SHADOWS`]
+    /// nearest each casting light cast its shadow, a budget of their own
+    /// beside the placeables' (a creature never takes a placeable's place,
+    /// nor one walking up switches a crate's shadow off). A cost cut for a
+    /// game client's crowds (the owner's ruling of 2026-11-29, Moonglow
+    /// Client's alone), not the game's rule: the client casts every
+    /// creature in a casting light's reach (`batch10_casting_lights`,
+    /// `creature_ring`). Off by default: the toolset casts every one.
+    pub cap_creature_light_shadows: bool,
     /// Nothing is made apart while it is on ([`Renderer::hold_volumes`]).
     volumes_held: Arc<std::sync::atomic::AtomicBool>,
     /// Shiny water is drawn by the game's programs this frame: they are
@@ -776,6 +790,10 @@ pub struct Renderer {
     line_copy_pipeline: wgpu::RenderPipeline,
     /// The frame's copies of its line shapes, shape after shape.
     line_copy_buffer: wgpu::Buffer,
+    /// The fills' triangles ([`crate::Scene::fills`]) and the frame's
+    /// colors, one for each fill.
+    fill_pipeline: wgpu::RenderPipeline,
+    fill_color_buffer: wgpu::Buffer,
     /// The boxes' edges and lines ([`crate::Scene::boxes`]): the unit
     /// cube's edges as quads (made once), and the frame's copies.
     box_edge_pipeline: wgpu::RenderPipeline,
@@ -936,6 +954,8 @@ struct ViewState {
     shapes: HashMap<usize, ShapeBuffer>,
     /// The outlines' lines as the boxes' draws read them, likewise.
     outlines: HashMap<usize, ShapeBuffer>,
+    /// The fills' triangles, likewise.
+    fills: HashMap<usize, FillBuffer>,
     /// The sun's shadow map and what it holds, from the view's first
     /// frame with the sun's shadows as a map.
     sun: Option<crate::shadow::SunMap>,
@@ -992,6 +1012,8 @@ pub struct ViewKept {
     pub stencil_target: Option<(u32, u32)>,
     /// How many line shapes' lines.
     pub line_shapes: usize,
+    /// How many fills' triangles.
+    pub fills: usize,
 }
 
 /// What a frame drew ([`Renderer::drawn`]).
@@ -1066,6 +1088,11 @@ pub struct Drawn {
     pub box_draws: usize,
     /// The outlines drawn ([`crate::Scene::outlines`]), a draw each.
     pub outlines: usize,
+    /// The fills drawn ([`crate::Scene::fills`]), a draw each, and how
+    /// many had their triangles sent in this frame (not those kept from
+    /// the view's frame before).
+    pub fills: usize,
+    pub fills_sent: usize,
 }
 
 /// A line's end ([`crate::Line`]), in world space.
@@ -1220,6 +1247,31 @@ const SHAPE_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout
     step_mode: wgpu::VertexStepMode::Vertex,
     attributes: &wgpu::vertex_attr_array![0 => Float32x3],
 };
+
+/// A [`crate::Fill`]'s color as its draw reads it (one instance).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct FillColorRaw {
+    color: [f32; 4],
+}
+
+impl FillColorRaw {
+    const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<FillColorRaw>() as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &wgpu::vertex_attr_array![1 => Float32x4],
+    };
+}
+
+/// A [`crate::Fill`]'s triangles on the GPU, kept while it is drawn: the
+/// triangles (held, so that what they are known by stays theirs), their
+/// buffer and how many corners it has.
+#[derive(Debug)]
+struct FillBuffer {
+    _triangles: Arc<[[glam::Vec3; 3]]>,
+    buffer: wgpu::Buffer,
+    corners: u32,
+}
 
 /// A [`crate::LineShape`]'s lines on the GPU, kept while it is drawn:
 /// the shape's lines (held, so that what they are known by stays theirs),
@@ -1500,6 +1552,23 @@ struct TextureReader {
     /// The PLTs' palettes the threads keep, made anew as the textures
     /// are forgotten.
     palettes: Arc<std::sync::Mutex<Arc<crate::Palettes>>>,
+    /// Its threads, stopped and waited for as it is let go of: each holds
+    /// the GPU, and one that dropped the last of it as the process exited
+    /// crashed it in the driver (a test's process, the test passed).
+    threads: Vec<std::thread::JoinHandle<()>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for TextureReader {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        // (Its threads end as the names stop coming, those asked for and
+        // not read yet passed by.)
+        drop(std::mem::replace(&mut self.ask, std::sync::mpsc::channel().0));
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl std::fmt::Debug for TextureReader {
@@ -1525,11 +1594,13 @@ impl TextureReader {
         let asked = Arc::new(std::sync::Mutex::new(asked));
         let eras = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let palettes: Arc<std::sync::Mutex<Arc<crate::Palettes>>> = Arc::default();
-        let mut started = 0;
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut threads = Vec::new();
         for n in 0..reader_threads() {
             let (gpu, assets, asked, give) =
                 (gpu.clone(), assets.clone(), asked.clone(), give.clone());
             let (waker, eras, palettes) = (waker.clone(), eras.clone(), palettes.clone());
+            let stopped = stop.clone();
             let spawned = std::thread::Builder::new().name(format!("moonglow textures {n}")).spawn(
                 move || {
                     loop {
@@ -1540,6 +1611,9 @@ impl TextureReader {
                             Err(_) => return,
                         };
                         let Ok((name, role)) = name else { return };
+                        if stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                            return;
+                        }
                         // (Made never to come back, in a test.)
                         if crate::guard::textures_stalled() {
                             continue;
@@ -1562,14 +1636,14 @@ impl TextureReader {
                     }
                 },
             );
-            if spawned.is_err() {
-                break;
+            match spawned {
+                Ok(thread) => threads.push(thread),
+                Err(_) => break,
             }
-            started += 1;
         }
         // (No thread to read on: textures are read as they are met.)
         let source = assets.source().map_or(0, mg_resman::Identity::id);
-        (started > 0).then(|| TextureReader {
+        (!threads.is_empty()).then(|| TextureReader {
             assets,
             source,
             ask,
@@ -1579,6 +1653,8 @@ impl TextureReader {
             era: 0,
             eras,
             palettes,
+            threads,
+            stop,
         })
     }
 
@@ -1634,6 +1710,33 @@ fn blended_by(alpha: f32, opacity: f32, blending: Blending) -> bool {
 }
 
 impl Renderer {
+    /// A renderer for a view drawn again and again, as the area view is
+    /// drawn in the window ([`Renderer::new`] with
+    /// [`Renderer::set_for_view`]`(true)`): the game's programs made
+    /// while the frames go on, textures read and stencil volumes made apart
+    /// from them. Textures are read apart only once given a source to read
+    /// them from ([`Renderer::read_textures_apart`]; the waker,
+    /// [`Renderer::set_game_waker`], draws the view again as they come). A
+    /// picture drawn once (a thumbnail, a test) takes [`Renderer::new`],
+    /// which waits for them.
+    pub fn for_view(gpu: &Gpu, color_format: wgpu::TextureFormat, sample_count: u32) -> Renderer {
+        let mut r = Renderer::new(gpu, color_format, sample_count);
+        r.set_for_view(true);
+        r
+    }
+
+    /// Sets what a view drawn again and again sets: the game's programs made
+    /// in the background ([`Renderer::game_background`]); with `apart`
+    /// (the frames kept going, as a window's are), textures read
+    /// ([`Renderer::textures_apart`]) and stencil volumes made
+    /// ([`Renderer::volumes_apart`]) apart too, and without it (a test
+    /// drawing each frame to its end) in the frame.
+    pub fn set_for_view(&mut self, apart: bool) {
+        self.game_background = true;
+        self.textures_apart = apart;
+        self.volumes_apart = apart;
+    }
+
     /// A renderer drawing into `color_format` targets with `sample_count`
     /// samples (1 = no MSAA), as the device gives them ([`Gpu::samples`]:
     /// one on OpenGL).
@@ -1967,7 +2070,7 @@ impl Renderer {
         // the fragment's: the grid's fading with the fog, the copies'
         // (Sound Ranges) not.
         let line_pipeline_of =
-            |label, entry, fragment, buffers: &[Option<wgpu::VertexBufferLayout<'_>>]| {
+            |label, entry, fragment, topology, buffers: &[Option<wgpu::VertexBufferLayout<'_>>]| {
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some(label),
                     layout: Some(&line_layout),
@@ -1977,10 +2080,7 @@ impl Renderer {
                         compilation_options: Default::default(),
                         buffers,
                     },
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::LineList,
-                        ..Default::default()
-                    },
+                    primitive: wgpu::PrimitiveState { topology, ..Default::default() },
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: DEPTH_FORMAT,
                         depth_write_enabled: Some(false),
@@ -2006,13 +2106,28 @@ impl Renderer {
                     cache: None,
                 })
             };
-        let line_pipeline =
-            line_pipeline_of("lines", "vs_main", "fs_main", &[Some(LineVertex::LAYOUT)]);
+        let line_pipeline = line_pipeline_of(
+            "lines",
+            "vs_main",
+            "fs_main",
+            wgpu::PrimitiveTopology::LineList,
+            &[Some(LineVertex::LAYOUT)],
+        );
         let line_copy_pipeline = line_pipeline_of(
             "line copies",
             "vs_copy",
             "fs_plain",
+            wgpu::PrimitiveTopology::LineList,
             &[Some(SHAPE_LAYOUT), Some(LineCopyRaw::LAYOUT)],
+        );
+        // The fills: triangles, the lines' vertex entry point (a corner and
+        // a color) and plain fragment, blended and tested as they are.
+        let fill_pipeline = line_pipeline_of(
+            "fills",
+            "vs_main",
+            "fs_plain",
+            wgpu::PrimitiveTopology::TriangleList,
+            &[Some(SHAPE_LAYOUT), Some(FillColorRaw::LAYOUT)],
         );
         // The boxes: the lines' shader and blending, over everything (no
         // depth test), each edge a quad of two triangles; their edges and
@@ -2118,6 +2233,7 @@ impl Renderer {
             shadow_volumes: false,
             volumes: None,
             volumes_apart: false,
+            cap_creature_light_shadows: false,
             volumes_held: Default::default(),
             water_now: false,
             game: crate::game::GameShaders::new(gpu),
@@ -2140,6 +2256,8 @@ impl Renderer {
             line_buffer: buffer("lines", 1 << 16, wgpu::BufferUsages::VERTEX),
             line_copy_pipeline,
             line_copy_buffer: buffer("line copies", 1 << 12, wgpu::BufferUsages::VERTEX),
+            fill_pipeline,
+            fill_color_buffer: buffer("fill colors", 1 << 8, wgpu::BufferUsages::VERTEX),
             box_edge_pipeline,
             box_line_pipeline,
             box_cube,
@@ -3232,7 +3350,8 @@ impl Renderer {
         // out beside the meshes' draws, below.)
         // (Planned for a map, or for the stencil volumes.)
         let for_volumes = self.shadow_volumes;
-        let light_plan = crate::shadow::light_plan(scene, camera, for_volumes);
+        let light_plan =
+            crate::shadow::light_plan(scene, camera, for_volumes, self.cap_creature_light_shadows);
         // (Whether there may be shadows: what they fall on is drawn first
         // where there are, and among the rest where there aren't.)
         let may_shadow = scene.shadows.is_some_and(|s| s.opacity > 0.0) || light_plan.is_some();
@@ -4468,6 +4587,9 @@ impl Renderer {
         // The line shapes: the lines of those not drawn last frame sent,
         // and every copy; each shape's copies drawn by one draw.
         let shapes = self.line_shapes(gpu, &scene.line_shapes, &mut kept_view.shapes);
+        // The fills: the triangles of those not drawn last frame sent, and
+        // a color each.
+        let fills = self.fill_draws(gpu, &scene.fills, &mut kept_view.fills);
         // The boxes' copies (none sent where there are none), and whether
         // any has an edge to draw under the lines.
         let mut box_copies = std::mem::take(&mut self.box_copies);
@@ -4876,6 +4998,19 @@ impl Renderer {
             }
             self.drawn.chunks = game_bound.mesh.chunks;
             self.drawn.index_chunks = game_bound.mesh.index_chunks;
+            // The fills, under the lines: over the ground and the meshes
+            // and particles drawn so far, hidden behind what is nearer.
+            if !fills.is_empty() {
+                pass.set_pipeline(&self.fill_pipeline);
+                pass.set_bind_group(0, &self.particle_frame, &[]);
+                pass.set_vertex_buffer(1, self.fill_color_buffer.slice(..));
+                for (n, key) in fills.iter().enumerate() {
+                    let fill = &kept_view.fills[key];
+                    pass.set_vertex_buffer(0, fill.buffer.slice(..));
+                    pass.draw(0..fill.corners, n as u32..n as u32 + 1);
+                }
+                self.drawn.fills = fills.len();
+            }
             if !line_vertices.is_empty() {
                 pass.set_pipeline(&self.line_pipeline);
                 pass.set_bind_group(0, &self.particle_frame, &[]);
@@ -4980,7 +5115,52 @@ impl Renderer {
             sun_map: state.is_some_and(|s| s.sun.is_some()),
             stencil_target: state.and_then(|s| s.stencil.as_ref()).map(|(_, size, ..)| *size),
             line_shapes: state.map_or(0, |s| s.shapes.len()),
+            fills: state.map_or(0, |s| s.fills.len()),
         })
+    }
+
+    /// The frame's fills put on the GPU: the triangles of each not drawn
+    /// in the frame before sent (and those of fills no longer drawn let
+    /// go), and every color, fill after fill. Each fill's key in `buffers`
+    /// (the view's), in the fills' order.
+    fn fill_draws(
+        &mut self,
+        gpu: &Gpu,
+        fills: &[crate::Fill],
+        buffers: &mut HashMap<usize, FillBuffer>,
+    ) -> Vec<usize> {
+        use wgpu::util::DeviceExt;
+        let mut colors = Vec::new();
+        let mut drawn = Vec::new();
+        for fill in fills.iter().filter(|f| !f.triangles.is_empty()) {
+            let key = Arc::as_ptr(&fill.triangles) as *const () as usize;
+            buffers.entry(key).or_insert_with(|| {
+                self.drawn.fills_sent += 1;
+                let corners: Vec<[f32; 3]> =
+                    fill.triangles.iter().flatten().map(|p| p.to_array()).collect();
+                FillBuffer {
+                    _triangles: fill.triangles.clone(),
+                    buffer: gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("fill"),
+                        contents: bytemuck::cast_slice(&corners),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }),
+                    corners: corners.len() as u32,
+                }
+            });
+            colors.push(FillColorRaw { color: fill.color });
+            drawn.push(key);
+        }
+        buffers.retain(|key, _| drawn.contains(key));
+        upload(
+            gpu,
+            &mut self.fill_color_buffer,
+            "fill colors",
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            &colors,
+            0,
+        );
+        drawn
     }
 
     /// The frame's line shapes put on the GPU: the lines of each not drawn

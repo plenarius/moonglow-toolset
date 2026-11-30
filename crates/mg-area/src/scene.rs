@@ -604,6 +604,8 @@ pub struct Usage {
 /// what is new.
 #[derive(Debug, Default)]
 pub struct AreaScene {
+    /// How many times it was settled ([`AreaScene::settled`]).
+    settled: u64,
     /// By tile index.
     tiles: Vec<Option<Arc<Loaded>>>,
     /// The tile border's models, as [`AreaModel::border`] lists them.
@@ -723,6 +725,7 @@ impl AreaScene {
     /// read that nothing drawn is made of; and says what is missing of
     /// what `area` has now.
     fn settle(&mut self, area: &AreaModel) {
+        self.settled += 1;
         let gone = self.object_cache.sweep();
         self.settle_tiles(area, gone);
     }
@@ -1099,11 +1102,32 @@ impl AreaScene {
     /// they show, one place on, and the models no object shows any more
     /// are let go after a few updates. Nothing is loaded or read.
     pub fn remove_object(&mut self, area: &AreaModel, i: usize) {
-        if i < self.objects.len() && i < self.object_missing.len() {
-            self.objects.remove(i);
-            self.object_missing.remove(i);
+        self.remove_objects(area, &[i]);
+    }
+
+    /// [`AreaScene::remove_object`] for several objects at once, after
+    /// they were taken out of `area`: `places` are where they were
+    /// before any was taken out (in any order; one given twice, or past
+    /// the end, is taken out once or not at all). The scene is settled
+    /// once (the looks and tiles nothing shows let go of in one sweep), not
+    /// once for each: a game client's crowd leaving the view in one update.
+    pub fn remove_objects(&mut self, area: &AreaModel, places: &[usize]) {
+        let mut places = places.to_vec();
+        places.sort_unstable();
+        places.dedup();
+        for &i in places.iter().rev() {
+            if i < self.objects.len() && i < self.object_missing.len() {
+                self.objects.remove(i);
+                self.object_missing.remove(i);
+            }
         }
         self.settle(area);
+    }
+
+    /// How many times the scene has been settled (what nothing shows let
+    /// go of): for the tests, which hold a batch of changes to one.
+    pub fn settled(&self) -> u64 {
+        self.settled
     }
 
     /// Grows `growing` (what grows on each surface material: the area's
@@ -1852,6 +1876,21 @@ impl AreaScene {
         self.scene_with(area, view, &[], Some(live))
     }
 
+    /// The authored length, in seconds, of the animation `name` as the
+    /// keyed-or-not object at index `i` of `area` plays it: `name` after
+    /// the object's `AnimationReplace` and a creature model's `c` name
+    /// ([`Composed::play_name`]), looked up in its current look as a
+    /// [`Player`](mg_preview::play::Player) does ([`Composed::timed_by`]):
+    /// the model's own animations, then its supermodels', then a body
+    /// part's. At speed 1 a one-shot of it takes this long. `None` for an
+    /// index the area has not, an object with no model drawn, or a name
+    /// none of those has.
+    pub fn animation_length(&self, area: &AreaModel, i: usize, name: &str) -> Option<f32> {
+        area.objects.get(i)?;
+        let shown = self.objects.get(i)?.as_ref()?;
+        asked_of(&shown.composed, Some(name)).map(|a| a.length)
+    }
+
     /// Moves the time of what the objects in `live` play on by `dt`
     /// seconds (each at its speed; nothing reads a clock: the same steps
     /// give the same poses) and poses each for [`AreaScene::scene_live`]:
@@ -1900,10 +1939,7 @@ impl AreaScene {
                 continue;
             };
             let c = &shown.composed;
-            let find = |n: Option<&str>| match n {
-                Some(n) => c.timed_by(Some(&c.play_name(n))),
-                None => c.timed_by(None),
-            };
+            let find = |n: Option<&str>| asked_of(c, n);
             e.player.step(dt, &find, &mut heard);
             notices.extend(heard.drain(..).map(|h| Notice::of(key, h)));
             // (What plays changed: the blend runs from the pose drawn last.)
@@ -2224,6 +2260,7 @@ impl AreaScene {
                 .map(|m| (Instance::new(m, sky_ground(view)), self::fog(l, view.night).color)),
             lines: Vec::new(),
             line_shapes: Vec::new(),
+            fills: Vec::new(),
             boxes: Vec::new(),
             outlines: Vec::new(),
             // (Water ripples whether or not the objects' animations play,
@@ -2390,6 +2427,16 @@ pub struct BareLight {
     /// Its light is its appearance's (`LightColor`: the game's lights,
     /// whose color Light Color changes), not its model's.
     pub stock: bool,
+}
+
+/// The animation a playback asking `n` (`None`: the idle) of `c` times
+/// itself by: what [`AreaScene::step`] gives its players and
+/// [`AreaScene::animation_length`] reads the length of.
+fn asked_of<'a>(c: &'a Composed, n: Option<&str>) -> Option<&'a Animation> {
+    match n {
+        Some(n) => c.timed_by(Some(&c.play_name(n))),
+        None => c.timed_by(None),
+    }
 }
 
 /// An object's models, from `cache` if an object that looks the same
