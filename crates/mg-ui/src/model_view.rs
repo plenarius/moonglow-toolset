@@ -8,6 +8,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use std::f32::consts::PI;
+
 use glam::{Mat4, Vec3};
 use mg_core::ResRef;
 use mg_core::ResType;
@@ -393,6 +395,10 @@ pub struct ModelView {
     pub playing: bool,
     /// Light the model with its own light nodes.
     pub model_lights: bool,
+    /// How far the sun is turned round from where it stands for a model
+    /// seen from +Y (radians): a placeable, seen from its front, is lit on
+    /// it.
+    lit_from: f32,
     /// The animation's clock, seconds: taken back by an hour
     /// ([`mg_preview::play::REBASE`]) each time it reaches one, so that a
     /// view kept open for days steps as finely as in its first hour, as
@@ -611,6 +617,21 @@ impl Source {
                 crate::blueprint::instance_type(path) == Some(ResType::UTI)
             }
             Source::Appearance { .. } => false,
+        }
+    }
+
+    /// Whether it is a placeable (a placeable blueprint, one placed, or a
+    /// placeables.2da row in the Appearance Gallery): a model that faces
+    /// −Y, as [`front_yaw`] says.
+    fn is_placeable(&self) -> bool {
+        match self {
+            Source::Resource(k) | Source::Copy { key: k, .. } | Source::Hak { key: k, .. } => {
+                k.restype == ResType::UTP
+            }
+            Source::Instance { path, .. } => {
+                crate::blueprint::instance_type(path) == Some(ResType::UTP)
+            }
+            Source::Appearance { restype, .. } => *restype == ResType::UTP,
         }
     }
 
@@ -1124,9 +1145,12 @@ impl ModelView {
                     && !worn_as_modeled(app, source, p)
             });
         // (A shield from its front, the side away from its bearer, as its
-        // thumbnail shows it.)
+        // thumbnail shows it; a placeable from its front, −Y.)
         let shield = preview.as_ref().is_ok_and(|p| is_shield(app, source, p));
-        let yaw = if shield { 240f32 } else { 60f32 }.to_radians();
+        let yaw = front_yaw(source.is_placeable()) + if shield { PI } else { 0.0 };
+        // (The light turned with the view: a placeable seen from its
+        // front is lit on it.)
+        let lit_from = yaw - front_yaw(false);
         let pitch = 20f32.to_radians();
         let stand = if lying { stood_up(composed.as_ref(), yaw, pitch) } else { Mat4::IDENTITY };
         let mut view = ModelView {
@@ -1137,8 +1161,9 @@ impl ModelView {
             playing: true,
             model_lights: true,
             time: 0.0,
-            // Models face +Y: from the front, a little to the side.
+            // From the front, a little to the side.
             orbit: Orbit { target: Vec3::ZERO, yaw, pitch, distance: 5.0 },
+            lit_from,
             targets: None,
             shown_in: None,
             renders: 0,
@@ -1995,7 +2020,11 @@ fn show(app: &mut Moonglow, ui: &mut egui::Ui, source: Source, shown: Shown) -> 
             instances,
             lights,
             particles: batches,
-            area: AreaLight::default(),
+            area: AreaLight {
+                direction: glam::Quat::from_rotation_z(view.lit_from)
+                    * AreaLight::default().direction,
+                ..AreaLight::default()
+            },
             background: BACKGROUND,
             // (Laid as the area view lays the sun's, with no fog: the game's
             // shadow plane's fade up the screen as far as it goes.)
@@ -2237,6 +2266,14 @@ pub(crate) enum Pictured {
     /// wears), by those fields ([`Thumbnails::creature`]), in another
     /// appearance (an appearance.2da row), for choosing among them.
     Creature(u64, u16),
+    /// A placeable's model (a placeables.2da row's `ModelName`, of the
+    /// Appearance Gallery or a hovered row): pictured from its front, −Y
+    /// ([`front_yaw`]), which a model alone is not.
+    Placeable(ResKey),
+    /// A skybox's model (a skyboxes.2da row's `DAY` or `NIGHT`, of Select
+    /// Sky Box): seen from inside, toward the horizon, as an area's view
+    /// draws it around its camera ([`draw_sky`]).
+    Sky(ResKey),
 }
 
 impl Pictured {
@@ -2783,6 +2820,10 @@ const PICTURE_READERS: usize = 2;
 struct PictureReader {
     queue: Arc<(std::sync::Mutex<PictureQueue>, std::sync::Condvar)>,
     done: std::sync::mpsc::Receiver<PictureDone>,
+    /// Its threads, waited for as it is let go of: each holds the GPU, and
+    /// one that dropped the last of it as the process exited crashed it
+    /// in the driver (a test's process, its test passed).
+    threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 #[derive(Default)]
@@ -2795,6 +2836,7 @@ impl PictureReader {
     fn new(gpu: Gpu) -> PictureReader {
         let queue: Arc<(std::sync::Mutex<PictureQueue>, std::sync::Condvar)> = Default::default();
         let (give, done) = std::sync::mpsc::channel();
+        let mut threads = Vec::new();
         for n in 0..PICTURE_READERS {
             let (queue, give, gpu) = (queue.clone(), give.clone(), gpu.clone());
             let read = move || {
@@ -2826,9 +2868,9 @@ impl PictureReader {
             };
             let name = format!("moonglow pictures {n}");
             // (No thread: the jobs wait; the window reads none apart.)
-            let _ = std::thread::Builder::new().name(name).spawn(read);
+            threads.extend(std::thread::Builder::new().name(name).spawn(read).ok());
         }
-        PictureReader { queue, done }
+        PictureReader { queue, done, threads }
     }
 
     fn ask(&self, job: PictureJob) {
@@ -2876,6 +2918,10 @@ impl Drop for PictureReader {
             q.stop = true;
         }
         ready.notify_all();
+        // (Each ends after the picture it reads, if any.)
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -2924,7 +2970,10 @@ impl Thumbnails {
 /// What a picture is drawn from: `None` for what has no picture.
 fn pictured_look(app: &Moonglow, (key, female): Kept) -> Option<(Source, Preview)> {
     match key {
-        Pictured::Resource(key) | Pictured::Tile(key, _) => {
+        Pictured::Resource(key)
+        | Pictured::Tile(key, _)
+        | Pictured::Placeable(key)
+        | Pictured::Sky(key) => {
             // (A blueprint's, or a model's own: a gallery of appearances.)
             if !matches!(
                 key.restype,
@@ -2971,6 +3020,16 @@ fn pictured_look(app: &Moonglow, (key, female): Kept) -> Option<(Source, Preview
         // (Several models: drawn by `draw_group_thumbnail`.)
         Pictured::Group(..) => None,
     }
+}
+
+/// The side a picture or the Preview first sees a model from (the
+/// camera's yaw, radians from +X): its front, a little to the side. A
+/// creature faces +Y; a placeable at Bearing 0 faces −Y, as the game client
+/// shows it seen from the south and Aurora's Placeable Properties pictures
+/// it (a throne, a chair). (Items, doors and models alone are seen as a
+/// creature is.)
+fn front_yaw(placeable: bool) -> f32 {
+    if placeable { 240f32.to_radians() } else { 60f32.to_radians() }
 }
 
 /// Whether a preview is a shield's: an item of a base item that goes in
@@ -3020,38 +3079,25 @@ fn draw_thumbnail(
     draw_composed(app, key, source, preview, &composed, false).ok().flatten()
 }
 
-/// [`draw_thumbnail`] of a preview's models read already; `apart`: its
-/// textures met for the first time are read apart, and it is not drawn
-/// until they are.
-fn draw_composed(
-    app: &mut Moonglow,
-    key: Pictured,
-    source: &Source,
-    preview: &Preview,
-    composed: &Composed,
-    apart: bool,
-) -> Drawn {
+/// How far above the ground a picture sees a model from (radians).
+const THUMBNAIL_PITCH: f32 = 20.0 * PI / 180.0;
+
+/// The side a picture of `key` sees it from (the camera's yaw, radians
+/// from +X): its front ([`front_yaw`]; a shield's, the side away from its
+/// bearer), a tile from the south-west, as an area opens; or another side
+/// where that shows much more of it.
+fn thumbnail_yaw(key: Pictured, source: &Source, composed: &Composed, shield: bool) -> f32 {
     // (A tile is seen from one side always, turned as it lies.)
     let turned = match key {
         Pictured::Tile(_, quarters) => Some(f32::from(quarters % 4) * std::f32::consts::FRAC_PI_2),
         _ => None,
     };
-    let shield = is_shield(app, source, preview);
-    // (Drawn with the GPU: none, no picture.)
-    if app.viewport.is_none() {
-        return Ok(None);
-    }
-    // As the viewer frames it: from the front, a little to the side.
-    // A model that emits (flames, sparks, a shaft of light: some are
-    // nothing else) is drawn a few seconds in, its particles in the frame.
-    let idle = composed.idle.as_deref();
-    let mut points = composed.points_in(&composed.stance(idle, 0.0));
-    let pitch = 20f32.to_radians();
+    let pitch = THUMBNAIL_PITCH;
     // From the side that shows the most of it: a thing made for a wall has
     // a face and no back, and from behind there is nothing to see.
     let towards =
         |yaw: f32| Vec3::new(yaw.cos() * pitch.cos(), yaw.sin() * pitch.cos(), pitch.sin());
-    let usual = 60f32.to_radians();
+    let usual = front_yaw(source.is_placeable() || matches!(key, Pictured::Placeable(_)));
     // (Of `first` and the others, the side that shows half as much again.)
     let best = |first: f32, others: [f32; 3]| {
         others
@@ -3063,7 +3109,7 @@ fn draw_composed(
             .0
     };
     let quarter = std::f32::consts::FRAC_PI_2;
-    let yaw = match turned {
+    match turned {
         // From the south-west, as an area opens (the camera goes round the
         // other way from the tile's turn), or from another corner where
         // that shows much more: a chasm's wall faces into the chasm, and
@@ -3073,9 +3119,38 @@ fn draw_composed(
             best(sw, [sw + quarter, sw - quarter, sw + 2.0 * quarter])
         }
         // (A shield from its front.)
-        None if shield => usual + std::f32::consts::PI,
-        None => best(usual, [usual + std::f32::consts::PI, usual + 1.57, usual - 1.57]),
-    };
+        None if shield => usual + PI,
+        None => best(usual, [usual + PI, usual + 1.57, usual - 1.57]),
+    }
+}
+
+/// [`draw_thumbnail`] of a preview's models read already; `apart`: its
+/// textures met for the first time are read apart, and it is not drawn
+/// until they are.
+fn draw_composed(
+    app: &mut Moonglow,
+    key: Pictured,
+    source: &Source,
+    preview: &Preview,
+    composed: &Composed,
+    apart: bool,
+) -> Drawn {
+    if matches!(key, Pictured::Sky(_)) {
+        return draw_sky(app, composed, apart);
+    }
+    let turned = matches!(key, Pictured::Tile(..));
+    let shield = is_shield(app, source, preview);
+    // (Drawn with the GPU: none, no picture.)
+    if app.viewport.is_none() {
+        return Ok(None);
+    }
+    // As the viewer frames it: from the front, a little to the side.
+    // A model that emits (flames, sparks, a shaft of light: some are
+    // nothing else) is drawn a few seconds in, its particles in the frame.
+    let idle = composed.idle.as_deref();
+    let mut points = composed.points_in(&composed.stance(idle, 0.0));
+    let pitch = THUMBNAIL_PITCH;
+    let yaw = thumbnail_yaw(key, source, composed, shield);
     // (Its base's and its parts': an effect worn as a tail, a held
     // torch's flame.)
     let mut particles = Vec::new();
@@ -3117,8 +3192,8 @@ fn draw_composed(
     // The sun goes round with the view: a thing seen from another side
     // than the usual (a shield, a banner) is lit on the side seen.
     let mut area = AreaLight::default();
-    if turned.is_none() {
-        area.direction = glam::Quat::from_rotation_z(yaw - usual) * area.direction;
+    if !turned {
+        area.direction = glam::Quat::from_rotation_z(yaw - front_yaw(false)) * area.direction;
     }
     let scene = Scene {
         instances: composed.instances(idle, 0.0, Mat4::IDENTITY),
@@ -3128,6 +3203,29 @@ fn draw_composed(
         particles,
         ..Default::default()
     };
+    render_picture(app, &scene, &camera, apart)
+}
+
+/// How high above the ground a skybox's picture is seen from (metres):
+/// about where the game's camera stands when it is turned most nearly to
+/// the horizon.
+const SKY_EYE: f32 = 5.0;
+/// How far above the horizon a skybox's picture looks (radians), and its
+/// field of view: the horizon a little under the middle, the sky above it.
+const SKY_PITCH: f32 = 10.0 * PI / 180.0;
+const SKY_FOV: f32 = 60.0 * PI / 180.0;
+
+/// A skybox's picture ([`Pictured::Sky`]): drawn as an area's view draws
+/// it ([`Scene::sky`]: around the eye, on the ground, unlit), from
+/// [`SKY_EYE`] up, looking toward its horizon.
+fn draw_sky(app: &mut Moonglow, composed: &Composed, apart: bool) -> Drawn {
+    let Some(sky) = composed.instances(None, 0.0, Mat4::IDENTITY).into_iter().next() else {
+        return Ok(None);
+    };
+    let eye = Vec3::new(0.0, 0.0, SKY_EYE);
+    let look = Vec3::new(SKY_PITCH.cos(), 0.0, SKY_PITCH.sin());
+    let camera = Camera { eye, target: eye + look * 10.0, fov_y: SKY_FOV, near: 0.1, far: 1000.0 };
+    let scene = Scene { sky: Some(sky), background: [0.16, 0.18, 0.21], ..Default::default() };
     render_picture(app, &scene, &camera, apart)
 }
 
@@ -3587,6 +3685,140 @@ mod tests {
             assert!(drawn[0].iter().any(|&b| b > 0), "{key}: a picture");
             assert!(drawn[0] == drawn[1], "{key}: the same with the Shadow switch on");
         }
+    }
+
+    /// A skybox is pictured from inside, toward its horizon, as an area's
+    /// view draws it (Select Sky Box): every model of the game's
+    /// skyboxes.2da is drawn, fills its picture (no background left
+    /// showing), and each differs from the others; the day's sky is
+    /// lighter than the night's. With the game's shaders and Moonglow's
+    /// own; drawn at once, and as the window draws it, its models and
+    /// textures read apart (`background_jobs`), the same picture. The
+    /// pictures are written to `target/test-output/sky-pictures/`.
+    #[test]
+    fn a_skybox_is_pictured_from_inside_toward_its_horizon() {
+        let Some(root) = mg_testkit::nwn_root() else {
+            eprintln!("skipped: no game install");
+            return;
+        };
+        mg_testkit::gpu::hold();
+        if mg_render::Gpu::headless().is_none() {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        }
+        let rs = egui_kittest::wgpu::create_render_state(
+            crate::graphics_setup(egui_kittest::wgpu::default_wgpu_setup()),
+            egui_wgpu::RendererOptions::PREDICTABLE,
+        );
+        let install = mg_resman::GameInstall::new(&root, None, "en");
+        let mut app = Moonglow::new(Some(install), Box::new(crate::NoDialogs::default()));
+        app.set_render_state(rs);
+        let ctx = egui::Context::default();
+        let dir = mg_testkit::scratch_dir("sky-pictures");
+        let models =
+            ["sky_001", "skyn_001", "ssky_001", "dsky_001", "wsky_001", "isky_001", "skybl_001"];
+        let brightness = |p: &mg_image::Rgba| p.data.iter().map(|&b| u64::from(b)).sum::<u64>();
+        for shaders in [true, false] {
+            app.set_game_shaders(shaders);
+            let mut drawn = Vec::new();
+            for model in models {
+                let key = ResKey::parse(model, ResType::MDL).unwrap();
+                let source = Source::Resource(key);
+                let preview = preview_of(&app, &source).unwrap();
+                app.background_jobs = false;
+                let (texture, _) = draw_thumbnail(&mut app, Pictured::Sky(key), &source, &preview)
+                    .unwrap_or_else(|| panic!("{model}: drawn"));
+                let rgba = app.viewport.as_ref().unwrap().gpu.read_rgba(&texture);
+                // As the window makes it: read apart, drawn once all is read.
+                app.background_jobs = true;
+                app.thumbnails.forget(app.viewport.as_ref());
+                let kept = (Pictured::Sky(key), false);
+                let started = std::time::Instant::now();
+                while app.thumbnails.get(Pictured::Sky(key)).is_none() {
+                    assert!(started.elapsed().as_secs() < 60, "{model}: made apart in time");
+                    make_thumbnails(&mut app, &ctx);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                let made = app.thumbnails.pictures.get(&kept).unwrap();
+                let (texture, _) = made.picture.as_ref().expect("made apart");
+                let apart = app.viewport.as_ref().unwrap().gpu.read_rgba(texture);
+                assert!(rgba.data == apart.data, "{model} (shaders {shaders}): the same apart");
+                let name = format!("{model}{}.png", if shaders { "" } else { "-own" });
+                let (w, h) = (rgba.width, rgba.height);
+                image::RgbaImage::from_raw(w, h, rgba.data.clone())
+                    .unwrap()
+                    .save(dir.join(name))
+                    .unwrap();
+                drawn.push((model, rgba));
+            }
+            for (model, p) in &drawn {
+                let background = p.data.chunks(4).filter(|c| c[..3] == [41, 46, 54]).count();
+                assert!(background * 100 < p.data.len() / 4, "{model}: the sky fills its picture");
+            }
+            for (i, (a, p)) in drawn.iter().enumerate() {
+                for (b, q) in &drawn[i + 1..] {
+                    assert!(p.data != q.data, "{a} and {b}: told apart");
+                }
+            }
+            assert!(brightness(&drawn[0].1) > brightness(&drawn[1].1) * 3 / 2, "day over night");
+        }
+        drop(app);
+    }
+
+    /// A placeable is pictured and previewed from its front, −Y: the side
+    /// the game client shows at Bearing 0 seen from the south and Aurora's
+    /// Placeable Properties pictures (the owner's report, 2026-11-29: the
+    /// palette's thrones and chairs showed their backs). Its blueprint's
+    /// picture, its appearance's (a placeables.2da row's model) and its
+    /// Preview; a creature still from +Y, the way it faces.
+    #[test]
+    fn a_placeable_is_pictured_from_its_front() {
+        let Some(root) = mg_testkit::nwn_root() else {
+            eprintln!("skipped: no game install");
+            return;
+        };
+        mg_testkit::gpu::hold();
+        if mg_render::Gpu::headless().is_none() {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        }
+        let rs = egui_kittest::wgpu::create_render_state(
+            crate::graphics_setup(egui_kittest::wgpu::default_wgpu_setup()),
+            egui_wgpu::RendererOptions::PREDICTABLE,
+        );
+        let install = mg_resman::GameInstall::new(&root, None, "en");
+        let mut app = Moonglow::new(Some(install), Box::new(crate::NoDialogs::default()));
+        app.set_render_state(rs);
+        // (Where the camera is, seen from the model: +1 on its +Y side.)
+        let side = |yaw: f32| yaw.sin();
+        let utp = |r: &str| ResKey::parse(r, ResType::UTP).unwrap();
+        let mdl = |r: &str| ResKey::parse(r, ResType::MDL).unwrap();
+        // Thrones good, evil and of wood, the big chair: each has a back
+        // that hides its seat (Aurora's pictures, the client's).
+        let cases = [
+            (Pictured::Resource(utp("plc_thronegood")), Source::Resource(utp("plc_thronegood"))),
+            (Pictured::Resource(utp("plc_throneevil")), Source::Resource(utp("plc_throneevil"))),
+            (Pictured::Placeable(mdl("plc_x0_thw")), Source::Resource(mdl("plc_x0_thw"))),
+            (Pictured::Placeable(mdl("plc_x0_chb")), Source::Resource(mdl("plc_x0_chb"))),
+        ];
+        for (key, source) in &cases {
+            let preview = preview_of(&app, source).unwrap();
+            let composed = compose(&app, source, &preview).unwrap();
+            let yaw = thumbnail_yaw(*key, source, &composed, false);
+            assert!(side(yaw) < -0.5, "{key:?}: pictured from its front, −Y, not yaw {yaw}");
+        }
+        for r in ["plc_thronegood", "plc_throneevil"] {
+            let source = Source::Resource(utp(r));
+            let view = ModelView::open(&app, &source);
+            assert!(side(view.orbit.yaw) < -0.5, "{r}: the Preview from its front");
+        }
+        let creature = Source::Resource(ResKey::parse("nw_bandit001", ResType::UTC).unwrap());
+        let view = ModelView::open(&app, &creature);
+        assert!(side(view.orbit.yaw) > 0.5, "a creature from +Y, the way it faces");
+        let preview = preview_of(&app, &creature).unwrap();
+        let composed = compose(&app, &creature, &preview).unwrap();
+        let key = Pictured::Resource(ResKey::parse("nw_bandit001", ResType::UTC).unwrap());
+        assert!(side(thumbnail_yaw(key, &creature, &composed, false)) > 0.5, "its picture too");
     }
 
     /// A long plank's points (6 m along x, 0.3 by 0.4 m), every vertex of

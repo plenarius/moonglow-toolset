@@ -117,6 +117,7 @@ pub mod settings;
 mod shell;
 mod shown_path;
 mod side_doc;
+mod sky_picker;
 pub mod store_wizard;
 pub mod table_view;
 mod tabs;
@@ -3833,6 +3834,8 @@ impl Moonglow {
         self.settings.areas_height = settings::AreasHeight::Fit;
         // (The Outliner unfolded again.)
         self.settings.outliner_folded = false;
+        // (The groups under the areas shown again.)
+        self.settings.areas_alone = false;
         self.settings.parts_panel_height = None;
         self.settings.types_panel_height = None;
         self.settings.factions_panel_height = None;

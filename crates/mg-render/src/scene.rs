@@ -73,7 +73,10 @@ pub struct Instance {
     /// [`crate::MAX_CAPPED_LIGHT_SHADOWS`] nearest each casting light cast
     /// its shadow with the stencil volumes (the owner's ruling of
     /// 2026-11-28, "high cost for placeables: cap"; the client casts every
-    /// one, as Fast does). A creature is never capped.
+    /// one, as Fast does). A creature is not, unless the renderer caps
+    /// them too, a budget of their own
+    /// ([`crate::Renderer::cap_creature_light_shadows`], Moonglow
+    /// Client's).
     pub light_shadow_capped: bool,
     /// The object it is a part of, where an object is drawn as several
     /// instances (a creature made of body parts, with what it wears and
@@ -220,7 +223,8 @@ pub fn fan_distance(v: glam::Vec2) -> f32 {
 /// every one in reach; Fast here too). Six from frame_perf's `lamps`
 /// (three lamps chosen by night, 100 armoires by each, 3440×1440, 4×
 /// MSAA, close up): their shadows 0.7 to 1.1 ms at High, 1.25 to 1.6
-/// with eight, 11 uncapped.
+/// with eight, 11 uncapped. As many creatures besides, where the renderer
+/// caps them ([`crate::Renderer::cap_creature_light_shadows`]).
 pub const MAX_CAPPED_LIGHT_SHADOWS: usize = 6;
 
 /// The least radius of a light a creature's shadow is cast from.
@@ -354,6 +358,12 @@ pub struct Scene {
     /// each distance), its lines sent to the GPU once and only the copies
     /// each frame.
     pub line_shapes: Vec<LineShape>,
+    /// Translucent flat shapes laid before the lines, after the meshes and
+    /// the particles (the area view's, and Moonglow Client's, floor
+    /// highlight under the pointer): hidden behind what is nearer, writing
+    /// no depth, so the lines over them and what is drawn after them show.
+    /// Each fill's triangles are sent to the GPU once, while it is drawn.
+    pub fills: Vec<Fill>,
     /// Boxes drawn over the whole picture, after everything else and
     /// with no depth test (the area view's object and selection boxes):
     /// the unit cube's edges sent to the GPU once and only the copies
@@ -560,6 +570,38 @@ pub struct LineCopy {
     pub scale: f32,
     /// Gamma-space colour and alpha.
     pub color: [f32; 4],
+}
+
+/// A flat translucent shape ([`Scene::fills`]): triangles in world space
+/// in one color, unlit, whatever the fog. Triangles, as a [`LineShape`]'s
+/// lines are a list of pairs: any shape (convex or not, with holes) is
+/// made of them without the renderer choosing how, and either winding is
+/// drawn. [`Fill::fan`] makes the triangles of a convex polygon.
+///
+/// The renderer keeps a fill's triangles on the GPU while it is drawn,
+/// known by its `triangles` (the same `Arc` from frame to frame): a still
+/// fill costs a draw, and a color's four floats, per frame. It lies a
+/// little toward the camera along each corner's ray (as lines do), so the
+/// ground it lies on does not hide it, and it blends over what is behind
+/// it as `color`'s alpha says.
+#[derive(Debug, Clone)]
+pub struct Fill {
+    pub triangles: Arc<[[Vec3; 3]]>,
+    /// Color and alpha in the target's own space: gamma on a Unorm
+    /// target, which is what the app uses; linear light on an sRGB one
+    /// (the hardware decodes, blends and encodes). Blended over the
+    /// picture's own (retail's transition floor: about (4, 7, 230) at
+    /// 0.28, in 0..255).
+    pub color: [f32; 4],
+}
+
+impl Fill {
+    /// The triangles of the convex polygon `points` (in order, either
+    /// way round), a fan from the first; none for fewer than three. Keep
+    /// the `Arc` and make each frame's [`Fill`] from a clone of it.
+    pub fn fan(points: &[Vec3]) -> Arc<[[Vec3; 3]]> {
+        points.windows(2).skip(1).map(|w| [points[0], w[0], w[1]]).collect()
+    }
 }
 
 /// A box's twelve edges drawn over the picture ([`Scene::boxes`]): the

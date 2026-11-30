@@ -426,6 +426,7 @@ fn place_unguarded(
     let mut skeleton = None;
     if let Some((node, base)) = part.attach.as_deref().zip(base).filter(|_| !part.animated) {
         let body_part = (!part.item || node.ends_with("_g")).then_some(base);
+        model = crate::text_skin::bound(model, part, base);
         model = without_skins(model, body_part);
         if let Some((on, at)) = body_part.and_then(|base| on_skeleton(&model, base)) {
             (model, skeleton) = (on, Some(at));
@@ -499,7 +500,8 @@ pub struct Emitting<'a> {
 /// there not drawn (the model itself if it has none such). Seen in the
 /// client (`docs/findings.md`, "A skin mesh in a body part or a held
 /// item"): a body part's skin whose bones are the skeleton's, no nodes of
-/// the part, is drawn as a plain mesh where the model is text; a compiled
+/// the part, is drawn where the model is text (on the skeleton:
+/// [`crate::text_skin`]); a compiled
 /// one is drawn on the skeleton ([`bound_to_skeleton`]), whether compiled
 /// against it or weighted to the part's own nodes, and not where its
 /// bones are no nodes of either; a text skin weighted to the part's own
@@ -1042,15 +1044,15 @@ impl Composed {
 
     /// The animation this look plays when `asked` is asked of it by a
     /// playback: the object's replacement of it
-    /// ([`Preview::replaced_name`]), and where the look has none of that
-    /// name but has a creature model's (`crun` for `run`: the models of
+    /// ([`Preview::replaced_name`]), and where the look (its base, or an
+    /// animated part) has none of that name but has a creature model's (`crun` for `run`: the models of
     /// creature type name theirs with a `c`), that. [`Composed::idle`] is
     /// already replaced, and is not to be given again.
     pub fn play_name<'a>(&'a self, asked: &'a str) -> std::borrow::Cow<'a, str> {
         let name = crate::replaced_name(&self.animation_replace, asked);
-        if self.animation(Some(name)).is_none() {
+        if self.timed_by(Some(name)).is_none() {
             let creature = format!("c{name}");
-            if self.animation(Some(&creature)).is_some() {
+            if self.timed_by(Some(&creature)).is_some() {
                 return creature.into();
             }
         }

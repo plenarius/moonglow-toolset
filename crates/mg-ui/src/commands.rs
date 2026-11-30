@@ -1116,13 +1116,15 @@ impl Id {
                 return;
             }
             Id::CreatureWizard => {
-                app.creature_wizard = Some(Default::default());
+                let w = crate::creature_wizard::CreatureWizard::opened(&app.settings);
+                app.creature_wizard = Some(w);
                 return;
             }
             Id::BuilderCode => return crate::builder_code::open(app),
             Id::ClaimsTable => return crate::claims::open_table(app),
             Id::Wizard(kind) => {
-                app.blueprint_wizard = Some(crate::blueprint_wizard::BlueprintWizard::new(kind));
+                let w = crate::blueprint_wizard::BlueprintWizard::opened(kind, &app.settings);
+                app.blueprint_wizard = Some(w);
                 return;
             }
             // (Their names start with the builder's code.)
@@ -2119,6 +2121,21 @@ fn menu(app: &mut Moonglow, ui: &mut Ui, items: &[Item], level: usize) {
                             egui::Popup::close_all(ui.ctx());
                         }
                     }
+                    mg_uikit::menu_separator(ui);
+                    submenu(app, ui, level + 1, REMOVE_RECENT, true, |app, ui| {
+                        let open = app.module_path();
+                        for p in app.settings.recent.clone() {
+                            let name = p.display().to_string();
+                            let can = open.as_ref() != Some(&p);
+                            let entry = egui::Button::new(&name);
+                            let (entry, chosen) = row(app, level + 2, &name, entry, can);
+                            let r = ui.add_enabled(can, entry);
+                            if r.on_disabled_hover_text(RECENT_IS_OPEN).clicked() || chosen {
+                                app.settings.forget(&p);
+                                egui::Popup::close_all(ui.ctx());
+                            }
+                        }
+                    });
                 });
             }
             Item::Prefabs => {
@@ -2139,6 +2156,13 @@ fn menu(app: &mut Moonglow, ui: &mut Ui, items: &[Item], level: usize) {
         }
     }
 }
+
+/// What takes a module off the recent list: File › Recent Modules' last
+/// row, and the Welcome page's rows' menu.
+pub(crate) const REMOVE_RECENT: &str = "Remove from List";
+
+/// Why the module open can't be taken off the recent list.
+pub(crate) const RECENT_IS_OPEN: &str = "This module is open";
 
 /// A command's menu entry: its name as things are, its first key, its tip.
 fn button(app: &mut Moonglow, ui: &mut Ui, id: Id, level: usize) {
