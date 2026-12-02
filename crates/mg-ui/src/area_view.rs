@@ -529,7 +529,7 @@ pub struct AreaView {
     /// it was made for and the near plane: [`AreaView::screen_pos`] is
     /// asked thousands of times a frame (an overlay's every face).
     projection: std::cell::Cell<Option<(Orbit, f32, glam::Mat4, f32)>>,
-    scene: Option<AreaScene>,
+    pub(crate) scene: Option<AreaScene>,
     /// Where each object is in `model.objects`, by kind and place in its
     /// GIT list: made as the model is shown ([`show`]). The selection is
     /// looked up in it, each object of thousands every frame of a drag.
@@ -585,11 +585,19 @@ pub struct AreaView {
     /// ([`Moonglow::var_preview`]), and the workspace's revision they were
     /// read at.
     var_previewed: (Vec<(mg_edit::GffPath, Vec<mg_gff::Struct>)>, Option<u64>),
+    /// Other tiles shown in place of the area's own, and what the view
+    /// draws for them.
+    pub swaps: crate::swaps::Swaps,
+    pub(crate) swapped: crate::swaps::Swapped,
+    /// What plugins' layers add to the view.
+    pub layers: crate::layers::Drawn,
+    /// Moved on whenever `model` is another or changed.
+    pub(crate) model_gen: u64,
     /// How many times the ARE's lists had been rewritten then
     /// ([`mg_edit::Workspace::rewrites`]).
     rewrites: Option<u64>,
     /// The tileset read, or why it could not be.
-    tileset: Option<(ResRef, Result<Tileset, String>)>,
+    pub(crate) tileset: Option<(ResRef, Result<Tileset, String>)>,
     /// The tileset's tile index and rules, for painting.
     pub(crate) terrain: Option<crate::terrain_mode::Tools>,
     /// Where the pointer is, for the tileset brushes.
@@ -767,6 +775,9 @@ pub struct AreaView {
     pub paste_turn: f32,
     /// How many of them were drawn, see-through, last frame.
     pub pasted_shown: usize,
+    /// The box outlined around what would be placed, last frame: its
+    /// model's transform and the model's own box.
+    pub ghost_box: Option<(glam::Mat4, (Vec3, Vec3))>,
     /// The placed objects' particles, from frame to frame
     /// (`AreaScene::particles`).
     particles: std::collections::HashMap<mg_area::SimKey, mg_render::particles::Particles>,
@@ -908,6 +919,8 @@ struct Drawn {
     adjusted: crate::area_tools::Previewed,
     /// Opaque stamp of the current Paint brush ghosts (`0` when none).
     paint_stamp: u64,
+    /// What the layers draw ([`crate::layers::Drawn`]).
+    layers: u64,
     /// The Shaders switch.
     shaders: bool,
     /// Options › Area › Shadows quality is High: stencil shadow volumes.
@@ -1378,6 +1391,13 @@ impl AreaView {
         self.paint.drop_stroke();
     }
 
+    /// The picture and what is drawn over it made again.
+    pub(crate) fn redraw_all(&mut self) {
+        self.posed = None;
+        self.drawn = None;
+        self.overlay_generation += 1;
+    }
+
     fn ground_changed(&mut self) {
         self.spot = None;
         self.terrain_drag = None;
@@ -1413,6 +1433,10 @@ impl AreaView {
             read_since: Default::default(),
             whole_reads: 0,
             var_previewed: (Vec::new(), None),
+            swaps: Default::default(),
+            swapped: Default::default(),
+            layers: Default::default(),
+            model_gen: 0,
             rewrites: None,
             tileset: None,
             terrain: None,
@@ -1479,6 +1503,7 @@ impl AreaView {
             pasting: false,
             paste_turn: 0.0,
             pasted_shown: 0,
+            ghost_box: None,
             particles: std::collections::HashMap::new(),
             particles_shown: 0,
             ghost: None,
@@ -1628,6 +1653,12 @@ impl AreaView {
     /// Where a point shows on screen (last drawn view).
     pub fn screen_pos(&self, p: Vec3) -> Option<Pos2> {
         self.projector()?.at(p)
+    }
+
+    /// Whether a point is within the picture last drawn (one behind
+    /// something counts as seen); none is before the first.
+    fn in_sight(&self, p: Vec3) -> bool {
+        self.screen_pos(p).is_some_and(|at| self.rect.contains(at))
     }
 
     /// What puts points on screen as [`AreaView::screen_pos`] does, for
@@ -3048,6 +3079,7 @@ fn preview_variables(app: &mut Moonglow, view: &mut AreaView) {
     // (Their models changed with no edit: the overlays kept are made
     // again, and the picture drawn with their boxes.)
     view.overlay_generation += 1;
+    view.model_gen += 1;
     view.var_previewed = (wanted, revision);
 }
 
@@ -3270,6 +3302,10 @@ fn refresh(app: &mut Moonglow, view: &mut AreaView, ctx: &egui::Context) {
         None => view.ground = Some(Ground::new(&game, &model)),
     }
     step("ground (walkmeshes) made");
+    // (Read again after Reload Resources.)
+    if view.scene.is_none() && view.model.is_some() {
+        crate::swaps::drop_all(app, view);
+    }
     if let Some(vp) = &app.viewport {
         match &mut view.scene {
             Some(s) => s.update(&vp.gpu, &game, &model),
@@ -3346,6 +3382,7 @@ fn show(
     let size = |m: &AreaModel| (m.width, m.height);
     if rewritten || other_tileset || view.model.as_ref().is_some_and(|m| size(m) != size(&model)) {
         view.ground_changed();
+        crate::swaps::drop_all(app, view);
     }
     view.error = None;
     view.drawn = None;
@@ -3353,6 +3390,7 @@ fn show(
     view.lifts.borrow_mut().clear();
     view.outlines.borrow_mut().clear();
     view.posed = None;
+    view.model_gen += 1;
     view.model = Some(model);
 }
 
@@ -3734,7 +3772,8 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui, area: ResRef) {
     );
     view.turn_together = app.settings.turn_together;
     view.onto_objects = app.settings.place_onto_objects;
-    // An object to go to (from Find Instance or double-click in Tree/Outliner).
+    // An object to go to (from Find Instance or double-click in Tree/Outliner;
+    // their Adjust Location… leaves the camera where it shows already).
     if let Some((a, kind, index)) = app.area_focus
         && a == area
         && let Some(model) = &view.model
@@ -3743,7 +3782,10 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui, area: ResRef) {
             let (min, max) = object_bounds_for_focus(view.scene.as_ref(), model, i);
             view.selection = vec![(kind, index)];
             view.start_selected = false;
-            if let Some(orbit) = &mut view.orbit {
+            let adjusting = app.area_adjust == Some(area);
+            if !(adjusting && view.in_sight((min + max) * 0.5))
+                && let Some(orbit) = &mut view.orbit
+            {
                 focus_bounds(orbit, min, max);
             }
         }
@@ -3780,6 +3822,8 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui, area: ResRef) {
     header::header(app, ui, &mut view);
     // Whose the area is, where it isn't the builder's (the claims table).
     crate::claims::banner(app, ui, area);
+    crate::layers::frame(app, ui.ctx(), &mut view);
+    crate::swaps::bar(app, ui, &mut view);
     // The tool shelf at the left of what is under them (the view, or what
     // says why there is none), the whole height left.
     let body = ui.available_rect_before_wrap();
@@ -3964,9 +4008,13 @@ fn viewport(
     // What a tile brush's click would make, under the pointer: the tiles in
     // place of those they replace.
     // The grass: as Area Properties › Grass tries it out, else the area's.
-    if let (Some(scene), Some(model), Some(vp), Some(game)) =
-        (view.scene.as_mut(), &view.model, app.viewport.as_ref(), app.game.as_deref())
-    {
+    crate::swaps::follow(app, view);
+    if let (Some(scene), Some(model), Some(vp), Some(game)) = (
+        view.scene.as_mut(),
+        view.swapped.over(&view.model),
+        app.viewport.as_ref(),
+        app.game.as_deref(),
+    ) {
         let tried = crate::area_grass::tried(ui.ctx(), view.area);
         let growing = tried.as_deref().unwrap_or(&model.grass);
         if scene.grass_grown() != growing {
@@ -4009,9 +4057,12 @@ fn viewport(
     // The grass far off, put together by chunks on a thread of its own
     // (drawn tile by tile until it is, the same tufts: the picture stays as
     // it is); the view is drawn again until they are taken up.
-    if let (Some(sight), Some(scene), Some(model), Some(vp)) =
-        (&settings.grass, view.scene.as_mut(), &view.model, app.viewport.as_ref())
-        && scene.grow_grass(&vp.gpu, model, sight)
+    if let (Some(sight), Some(scene), Some(model), Some(vp)) = (
+        &settings.grass,
+        view.scene.as_mut(),
+        view.swapped.over(&view.model),
+        app.viewport.as_ref(),
+    ) && scene.grow_grass(&vp.gpu, model, sight)
     {
         ui.ctx().request_repaint();
     }
@@ -4038,7 +4089,7 @@ fn viewport(
                 let (instances, bounds) =
                     scene.ghost(&vp.gpu, game, o, clock_of(view.time), GHOST_OPACITY);
                 // Outlined too, to stand out from what is around it.
-                (instances, Some((o.transform(), bounds)))
+                (instances, Some((o.model_transform(), bounds)))
             }
             _ => (Vec::new(), None),
         };
@@ -4076,6 +4127,7 @@ fn viewport(
         }
     }
     view.pasted_shown = pasted.len();
+    view.ghost_box = ghost_box;
     // What the placeable brush has painted in the stroke going on, and the
     // dab it would lay next.
     let (painted, paint_stamp) = if view.read_only.is_none() {
@@ -4084,7 +4136,7 @@ fn viewport(
         (std::sync::Arc::from([]), 0)
     };
     // Adjust Location's values, shown as they are changed.
-    let adjusting = (app.adjust.as_ref().filter(|a| a.area == view.area))
+    let mut adjusting = (app.adjust.as_ref().filter(|a| a.area == view.area))
         .zip(view.model.as_ref())
         .map(|(a, model)| {
             let at = (view.revision, view.overlay_generation);
@@ -4098,6 +4150,16 @@ fn viewport(
             }
         })
         .unwrap_or_default();
+    // And the scale a creature's Properties are giving it.
+    let now = ui.ctx().cumulative_frame_nr();
+    if let (Some(s), Some(model), None) = (&app.scaling, &view.model, &view.read_only)
+        && s.git == ResKey::new(view.area, ResType::GIT)
+        && s.frame + 1 >= now
+    {
+        let scaled = s.previewed(&model.objects);
+        adjusting.1.retain(|(i, _)| scaled.iter().all(|(j, _)| j != i));
+        adjusting.1.extend(scaled);
+    }
     // What follows the pointer is drawn every frame it is there (and once
     // more when it is gone). (Adjust Location's values are the picture's
     // key instead: drawn again as they change, kept while they rest. Its
@@ -4144,6 +4206,7 @@ fn viewport(
         follows,
         adjusted: adjusting.clone(),
         paint_stamp,
+        layers: view.layers.stamp,
         shaders,
         high_shadows,
         sound_ranges: sound_ranges.clone(),
@@ -4171,7 +4234,8 @@ fn viewport(
     visuals.extend(scaled);
     // (A copy of the model kept from frame to frame, the objects posed
     // set back and posed again: not the whole model copied every frame.)
-    let Some(model) = &view.model else { return };
+    // (With other tiles shown, the model that has them.)
+    let Some(model) = view.swapped.over(&view.model) else { return };
     let mut copy = view.posed.take();
     if poses.is_empty() && visuals.is_empty() && spawn.is_none() {
         copy = None;
@@ -4289,6 +4353,8 @@ fn viewport(
         }
         view.particles_shown = frame.particles.iter().map(|b| b.vertices.len() / 4).sum();
         frame.fog = frame.fog.map(|f| view_fog(f, orbit.distance));
+        let added = view.layers.placed(scene, shown);
+        frame.instances.extend(mg_area::placed_models(&settings, &added));
         frame.instances.extend(ghost_instances);
         frame.instances.extend(paint_instances);
         frame.instances.extend(preview_instances);
@@ -7896,7 +7962,11 @@ fn commit_key_turn(app: &mut Moonglow, view: &mut AreaView, now: bool) {
             app.log.error(e.to_string());
         }
     }
-    if let Some(model) = view.model.as_mut() {
+    // (Refused where the area is another builder's by now, kept read-only:
+    // then they are drawn as the file has them.)
+    if crate::claims::read_only(app, view.area).is_none()
+        && let Some(model) = view.model.as_mut()
+    {
         for (i, p, r) in moved {
             pose(&mut model.objects[i], p, r);
         }
@@ -8182,6 +8252,9 @@ fn context_menu(app: &mut Moonglow, view: &mut AreaView, ui: &mut egui::Ui) {
             mg_uikit::menu_note(ui, format!("{why}: read-only here"));
             preview_item(app, view, ui, single);
             find_item(app, view, ui, single);
+            if let Some(t) = view.menu_tile {
+                crate::swaps::menu_items(view, ui, t);
+            }
         }
         None => editing_items(app, view, ui, single),
     }
@@ -9924,6 +9997,24 @@ mod tests {
         assert_eq!(o.target.z, TARGET_HEIGHTS.0);
         raise(&mut o, 1e6);
         assert_eq!(o.target.z, TARGET_HEIGHTS.1);
+    }
+
+    /// What Adjust Location… from the module tree leaves the camera for:
+    /// a point in the picture, not one beside it or behind the eye, and
+    /// none before the first picture.
+    #[test]
+    fn a_point_is_in_sight_in_the_picture_alone() {
+        let mut view = AreaView::new(ResRef::EMPTY);
+        let target = Vec3::new(50.0, 50.0, 0.0);
+        assert!(!view.in_sight(target), "no camera yet");
+        view.orbit = Some(Orbit { target, yaw: -FRAC_PI_2, pitch: 0.2, distance: 12.0 });
+        assert!(!view.in_sight(target), "nothing drawn yet");
+        view.rect = Rect::from_min_size(egui::pos2(30.0, 40.0), egui::vec2(800.0, 500.0));
+        assert!(view.in_sight(target));
+        assert!(view.in_sight(target + Vec3::new(2.0, 1.0, 0.0)));
+        // (It looks north from 12 m south of the target.)
+        assert!(!view.in_sight(target - Vec3::new(0.0, 40.0, 0.0)), "behind the eye");
+        assert!(!view.in_sight(target + Vec3::new(40.0, 0.0, 0.0)), "beside the picture");
     }
 
     /// The walkmesh's faces on screen are where

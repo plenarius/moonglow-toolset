@@ -513,21 +513,34 @@ fn adjust_window(app: &mut Moonglow, ui: &mut Ui) {
 /// area's tiles), whatever its file has, so none is offered for one;
 /// `None` when none is chosen.
 pub fn static_note(a: &AdjustLocation) -> Option<String> {
-    if a.fixed == 0 {
+    let how = "Uncheck Static (Properties) to scale, tilt or move a model.";
+    static_said(a.objects.len(), a.fixed, a.fixed_shaped, how)
+}
+
+/// [`static_note`] of `of` objects, `fixed` of them static and
+/// `fixed_shaped` of those with a transform in their file; `how` says what
+/// to do about it. `None` with none static.
+pub(crate) fn static_said(
+    of: usize,
+    fixed: usize,
+    fixed_shaped: usize,
+    how: &str,
+) -> Option<String> {
+    if fixed == 0 {
         return None;
     }
-    let which = if a.objects.len() == 1 {
+    let which = if of == 1 {
         "This placeable is static".to_string()
-    } else if a.fixed == 1 {
+    } else if fixed == 1 {
         "1 of these placeables is static".to_string()
     } else {
-        format!("{} of these placeables are static", a.fixed)
+        format!("{fixed} of these placeables are static")
     };
     // (Ticking Static here takes the transform off: such a file was made
     // elsewhere, or before Moonglow did so.)
-    let kept = match a.fixed_shaped {
+    let kept = match fixed_shaped {
         0 => String::new(),
-        1 if a.fixed == 1 => {
+        1 if fixed == 1 => {
             " Its file has a visual transform all the same, which the game doesn't draw.".into()
         }
         1 => " 1 has a visual transform in its file all the same, which the game doesn't draw."
@@ -538,7 +551,7 @@ pub fn static_note(a: &AdjustLocation) -> Option<String> {
     };
     Some(format!(
         "{which}: the game draws static placeables without visual transforms, so none is \
-         offered. Uncheck Static (Properties) to scale, tilt or move a model.{kept}"
+         offered. {how}{kept}"
     ))
 }
 
@@ -648,6 +661,38 @@ pub fn scale_note(a: &AdjustLocation) -> Option<String> {
         "{which}: the game scales a model by ScaleX alone, which Scale shows. ScaleY and \
          ScaleZ are kept as they are until Scale is changed, which writes the three alike."
     ))
+}
+
+/// A scale being given to placed objects (Properties' slider, held):
+/// the area's GIT, which of its objects, and the scale. Its frame, so one
+/// whose window is gone is not shown on.
+#[derive(Debug, Clone)]
+pub(crate) struct Scaling {
+    pub git: mg_resman::ResKey,
+    pub paths: Vec<mg_edit::GffPath>,
+    pub scale: f32,
+    pub frame: u64,
+}
+
+impl Scaling {
+    /// The objects of an area (of its model's `objects`) and the visual
+    /// transform each shows with.
+    pub(crate) fn previewed(
+        &self,
+        objects: &[mg_area::AreaObject],
+    ) -> Vec<(usize, mg_area::VisualTransform)> {
+        let held = |o: &mg_area::AreaObject| {
+            o.takes_visual_transform()
+                && self.paths.contains(&mg_edit::GffPath::root().item(o.kind.list(), o.index))
+        };
+        (objects.iter().enumerate())
+            .filter(|(_, o)| held(o))
+            .map(|(i, o)| {
+                let scale = Vec3::splat(self.scale);
+                (i, mg_area::VisualTransform { scale, ..o.visual.unwrap_or_default() })
+            })
+            .collect()
+    }
 }
 
 /// Objects moved or turned (by their places in the area's model, where
@@ -1415,6 +1460,28 @@ mod tests {
         // The start location: none of the objects'.
         a.start = true;
         assert_eq!(previewed(&a, &objects), (Vec::new(), Vec::new()));
+    }
+
+    /// A scale held in Properties shows on each object of its list that
+    /// takes one, its own rotation kept; not on a static placeable.
+    #[test]
+    fn a_scale_held_shows_on_what_takes_one() {
+        let (mut objects, _) = two();
+        let rotate = Vec3::new(15.0, 0.0, 0.0);
+        let own = mg_area::VisualTransform { rotate, ..Default::default() };
+        let git = mg_resman::ResKey::parse("area", mg_core::ResType::GIT).unwrap();
+        for kind in [ObjectKind::Creature, ObjectKind::Placeable, ObjectKind::Item] {
+            for (i, o) in objects.iter_mut().enumerate() {
+                (o.kind, o.index, o.is_static, o.visual) = (kind, i, false, Some(own));
+            }
+            let path = |i| mg_edit::GffPath::root().item(kind.list(), i);
+            let scaling = Scaling { git, paths: vec![path(0), path(1)], scale: 2.0, frame: 0 };
+            let v = mg_area::VisualTransform { scale: Vec3::splat(2.0), ..own };
+            assert_eq!(scaling.previewed(&objects), [(0, v), (1, v)], "{kind:?}");
+            objects[1].is_static = true;
+            let want = if kind == ObjectKind::Placeable { 1 } else { 2 };
+            assert_eq!(scaling.previewed(&objects).len(), want, "{kind:?}");
+        }
     }
 
     /// The start location shows where the window puts it: its changed

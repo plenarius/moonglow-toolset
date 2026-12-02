@@ -615,7 +615,12 @@ fn appearance_fields(f: &mut Form<'_>, ui: &mut Ui, game: &GameData, prefix: Opt
             f.palette_color(ui, game, text, label, palette);
             ui.end_row();
         }
+        if f.is_instance() {
+            super::scale::row(f, ui);
+            ui.end_row();
+        }
     });
+    super::scale::note(f, ui);
     let Some(prefix) = prefix else { return };
     ui.add_space(crate::widgets::SECTION_GAP);
     crate::widgets::section_heading(ui, "Body Parts");
