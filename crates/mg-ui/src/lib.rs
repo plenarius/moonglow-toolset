@@ -80,6 +80,7 @@ pub mod nui_render {
         Area, Element, Error, Layout, Look, Options, Picture, Window, layout, render,
     };
 }
+pub mod layers;
 pub mod nwsync_content_view;
 pub mod nwsync_view;
 mod options;
@@ -119,6 +120,7 @@ mod shown_path;
 mod side_doc;
 mod sky_picker;
 pub mod store_wizard;
+pub mod swaps;
 pub mod table_view;
 mod tabs;
 pub mod tag_clash;
@@ -175,6 +177,7 @@ pub mod var_sets;
 mod welcome;
 pub mod widgets;
 pub mod wizards;
+mod worn;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1231,6 +1234,9 @@ pub struct Moonglow {
     pub area_views: HashMap<mg_core::ResRef, area_view::AreaView>,
     /// The Adjust Location window.
     pub adjust: Option<area_tools::AdjustLocation>,
+    /// The scale a creature's Properties are being given by their slider,
+    /// shown in the area's view before it is let go.
+    pub(crate) scaling: Option<area_tools::Scaling>,
     /// Custom Light… (`light_maker`), while it is open.
     pub light_draft: Option<light_maker::LightDraft>,
     /// The area editor's tool sections' own state (M4's U29: a tool opened
@@ -1802,6 +1808,10 @@ pub struct Moonglow {
     /// Jobs run while the window keeps drawing (the application turns
     /// this on); off, starting a job waits for it, as tests want.
     pub background_jobs: bool,
+    /// How long the window waits for what reads the game data on a thread
+    /// to let go of it ([`RELEASE_WAIT`]; the tests' own).
+    #[doc(hidden)]
+    pub release_wait: std::time::Duration,
     /// How many times a module was opened or closed: a job on the module
     /// knows the one it began on (`jobs`; M4's U28 review).
     pub(crate) modules_opened: u64,
@@ -2136,6 +2146,7 @@ impl Moonglow {
             tree_seen_selection: None,
             area_select: None,
             area_adjust: None,
+            scaling: None,
             tree_cursor: None,
             tree_cursor_moved: false,
             tree_fold: None,
@@ -2207,6 +2218,7 @@ impl Moonglow {
             quick_open: Default::default(),
             job: None,
             background_jobs: false,
+            release_wait: RELEASE_WAIT,
             modules_opened: 0,
         }
     }
@@ -2366,8 +2378,8 @@ impl Moonglow {
         }
         // (A color being picked, as the windows asked in the frame before.)
         self.var_preview = std::mem::take(&mut self.var_preview_next);
-        let female = self.settings.armor_on_woman;
-        self.thumbnails.begin_frame(self.ws.as_ref(), female);
+        let wearer = self.wearer();
+        self.thumbnails.begin_frame(self.ws.as_ref(), wearer);
         images::forget_changed(
             &mut self.pictures,
             &self.palettes,
@@ -2584,6 +2596,7 @@ impl Moonglow {
         updates::frame(self, ui.ctx());
         self.next_plugin_event();
         self.panels_frame(ui.ctx());
+        self.layers_frame(ui.ctx());
         // (Before the Top Bar's menus and buttons, which are drawn before
         // the editor: they see the keys it had.)
         script_view::undo_target(self, ui.ctx());
@@ -3830,12 +3843,14 @@ impl Moonglow {
         self.settings.bookmarks_panel_height = None;
         self.settings.columns_panel_height = None;
         self.settings.layers_panel_height = None;
-        // (The Areas group's well fitted again.)
-        self.settings.areas_height = settings::AreasHeight::Fit;
+        // (The Areas group opened out again.)
+        self.settings.areas_height = settings::AreasHeight::default();
         // (The Outliner unfolded again.)
         self.settings.outliner_folded = false;
         // (The groups under the areas shown again.)
         self.settings.areas_alone = false;
+        // (Tile Properties whole with All Tiles on.)
+        self.settings.all_tiles_expanded = false;
         self.settings.parts_panel_height = None;
         self.settings.types_panel_height = None;
         self.settings.factions_panel_height = None;
@@ -8813,6 +8828,7 @@ impl Moonglow {
         }
         // (The panels' renders hold it: stopped, to be drawn again.)
         self.plugins.stop_panels();
+        self.plugins.layers.stop();
         let Some(game) = &self.game else { return };
         if let Some(vp) = &mut self.viewport {
             vp.release_game_data();
@@ -8828,7 +8844,13 @@ impl Moonglow {
             return;
         }
         let started = std::time::Instant::now();
-        while Arc::strong_count(game) > 1 && started.elapsed() < RELEASE_WAIT {
+        // (A layer's run told to stop ends at once, or else is not waited
+        // for: the window never stands still for it.)
+        let wait = match self.plugins.layers.holding() {
+            true => std::time::Duration::from_millis(50),
+            false => self.release_wait,
+        };
+        while Arc::strong_count(game) > 1 && started.elapsed() < wait {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         // (Said where it was waited for: the views let go at every edit.)

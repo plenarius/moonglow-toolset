@@ -3457,6 +3457,85 @@ fn creature_appearance_pictures() {
     shoot(&mut h, &dir, "appearance-gallery-creature");
 }
 
+/// An armor and a cloak on the bodies of a human, a dwarf, a half-orc and
+/// a large human, the item's Appearance page with its Race and Phenotype
+/// and its Preview, with a part no body has too
+/// (`worn-{armor,cloak}-{body}.png`, the models `-3d`, `worn-missing.png`),
+/// and, narrow and wide at two interface sizes, the lists
+/// (`worn-layout-*.png`) and Options › General (`worn-options-*.png`).
+#[test]
+#[ignore]
+fn armor_and_cloaks_worn_by_races() {
+    mg_testkit::gpu::hold();
+    let root = mg_testkit::corpus!();
+    let dir = mg_testkit::output_dir("screens");
+    let size = egui::vec2(1400.0, 900.0);
+    let bodies =
+        [("human", None, 0), ("dwarf", Some(0), 0), ("halforc", Some(5), 0), ("large", None, 2)];
+    for (what, name) in [("armor", "nw_aarcl001"), ("cloak", "nw_maarcl055")] {
+        let mut h = pictured_blueprint(&root, &dir, (name, ResType::UTI), "Appearance", size);
+        for (body, race, phenotype) in bodies {
+            let s = &mut h.state_mut().settings;
+            (s.armor_race, s.armor_phenotype) = (race, phenotype);
+            h.run_steps(60);
+            shoot(&mut h, &dir, &format!("worn-{what}-{body}"));
+        }
+        // The models on those bodies, in the item's Preview.
+        let key = ResKey::parse(name, ResType::UTI).unwrap();
+        h.state_mut().actions.push(mg_ui::Action::OpenTab(mg_ui::Tab::Model(key)));
+        for (body, race, phenotype) in bodies {
+            let s = &mut h.state_mut().settings;
+            (s.armor_race, s.armor_phenotype) = (race, phenotype);
+            h.run_steps(60);
+            shoot(&mut h, &dir, &format!("worn-{what}-{body}-3d"));
+        }
+        // (A part no body has: its line beside the lists, the model without it.)
+        if what == "armor" {
+            let key = ResKey::parse(name, ResType::UTI).unwrap();
+            let edit = mg_edit::Edit::SetField {
+                key,
+                path: mg_edit::GffPath::root(),
+                label: "ArmorPart_Torso".into(),
+                value: Some(mg_gff::Value::Byte(255)),
+            };
+            let command = mg_edit::Command::new("torso", vec![edit]);
+            h.state_mut().actions.push(mg_ui::Action::Apply(command));
+            h.run_steps(60);
+            shoot(&mut h, &dir, "worn-missing");
+        }
+    }
+    // The lists in a narrow and a wide window, at two interface sizes.
+    for (size, zoom, name) in [
+        (egui::vec2(520.0, 900.0), 100, "narrow-100"),
+        (egui::vec2(1400.0, 900.0), 100, "wide-100"),
+        (egui::vec2(1040.0, 1300.0), 200, "narrow-200"),
+        (egui::vec2(2400.0, 1300.0), 200, "wide-200"),
+    ] {
+        let item = ("nw_aarcl001", ResType::UTI);
+        let mut h = pictured_blueprint(&root, &dir, item, "Appearance", size);
+        let s = &mut h.state_mut().settings;
+        (s.ui_scale, s.armor_race, s.armor_phenotype) = (Some(zoom), Some(5), 2);
+        (s.right_dock_width, s.armor_on_woman) = (Some(280), true);
+        let edit = mg_edit::Edit::SetField {
+            key: ResKey::parse(item.0, item.1).unwrap(),
+            path: mg_edit::GffPath::root(),
+            label: "ArmorPart_Torso".into(),
+            value: Some(mg_gff::Value::Byte(255)),
+        };
+        let command = mg_edit::Command::new("torso", vec![edit]);
+        h.state_mut().actions.push(mg_ui::Action::Apply(command));
+        h.run_steps(60);
+        shoot(&mut h, &dir, &format!("worn-layout-{name}"));
+        h.state_mut().actions.push(mg_ui::Action::OptionsDialog);
+        h.run_steps(20);
+        h.state_mut().options.as_mut().unwrap().page = mg_ui::OptionsPage::General;
+        h.run_steps(20);
+        h.get_by_label("Show armor and cloaks on a woman").scroll_to_me();
+        h.run_steps(20);
+        shoot(&mut h, &dir, &format!("worn-options-{name}"));
+    }
+}
+
 /// Armor's icons in an inventory and its pictures in the palette, on a
 /// man and with Options' Show armor and cloaks on a woman
 /// (`shown-on-{man,woman}-{inventory,palette}.png`).
@@ -4011,6 +4090,69 @@ fn inventory_pages_narrow() {
             place(&mut h, &tab, (20.0, 60.0), (width, 672.0));
             h.run_steps(3);
             shoot(&mut h, &dir, &format!("inventory-{size}-{name}"));
+        }
+    }
+}
+
+/// A creature's Appearance page with its Scale, placed, its axes uneven
+/// (`scale-placed-*.png`), and what its blueprint's says in its place
+/// (`scale-blueprint-*.png`): narrow and wide, at two interface sizes.
+#[test]
+#[ignore]
+fn creature_scale() {
+    mg_testkit::gpu::hold();
+    let root = mg_testkit::corpus!();
+    let dir = mg_testkit::output_dir("screens");
+    let install = GameInstall::new(&root, None, "en");
+    let game = mg_rules::GameData::open(&install).unwrap();
+    let mut rng = fastrand::Rng::with_seed(5);
+    let mut m = mg_module::new::new_module(&game, "Scale", &mut rng).unwrap();
+    let spec = mg_module::new::AreaSpec {
+        name: "Camp".into(),
+        tileset: mg_core::ResRef::from_str("ttr01").unwrap(),
+        width: 2,
+        height: 2,
+    };
+    let area = mg_module::new::add_area(&mut m, &game, &spec, &mut rng).unwrap();
+    let key = ResKey::parse("nw_bandit001", ResType::UTC).unwrap();
+    let data = game.resman.get(&key).unwrap().into_owned();
+    let mut bandit = mg_gff::Gff::read(&data).unwrap().root;
+    m.set(key, data);
+    let visual =
+        mg_area::VisualTransform { scale: glam::Vec3::new(1.5, 1.5, 2.0), ..Default::default() };
+    bandit.set("VisTransformList", mg_area::edit::visual_transform_list(visual));
+    let git = ResKey::new(area, ResType::GIT);
+    let mut g = m.gff(&git).unwrap().unwrap();
+    g.root.set("Creature List", mg_gff::Value::List(vec![bandit]));
+    m.set_gff(git, &g).unwrap();
+    let file = mg_testkit::scratch_dir("screens-creature-scale").join("scale.mod");
+    m.save_as(&mg_module::ModuleLocation::Archive(file.clone())).unwrap();
+    let path = GffPath::root().item("Creature List", 0);
+    for (name, tab, at) in [
+        ("placed", mg_ui::Tab::Instance { area, path: path.clone() }, (git, path)),
+        ("blueprint", mg_ui::Tab::Blueprint(key), (key, GffPath::root())),
+    ] {
+        for (zoom, shape, size) in [
+            (100, "narrow", 480.0),
+            (100, "wide", 1000.0),
+            (200, "narrow", 480.0),
+            (200, "wide", 1000.0),
+        ] {
+            let mut app = Moonglow::new(Some(install.clone()), Box::new(NoDialogs::default()));
+            app.open_module(&file);
+            app.palette_dock = false;
+            app.blueprint_pages.insert(at.clone(), "Appearance");
+            app.actions.push(mg_ui::Action::OpenTab(tab.clone()));
+            let scale = f32::from(zoom) / 100.0;
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1100.0, 800.0) * scale)
+                .wgpu()
+                .build_ui_state(|ui, app: &mut Moonglow| app.ui(ui), app);
+            h.state_mut().settings.ui_scale = Some(zoom);
+            h.run_steps(20);
+            place(&mut h, &tab, (20.0, 60.0), (size, 672.0));
+            h.run_steps(20);
+            shoot(&mut h, &dir, &format!("scale-{name}-{shape}-{zoom}"));
         }
     }
 }
@@ -18770,6 +18912,163 @@ fn areas_alone_by_double_click() {
     double_click(&mut h);
     assert!(!h.state().settings.areas_alone, "shown");
     dock_shot(&mut h, "03-shown-again");
+}
+
+/// The Areas group opened out (the default) beside fitted, with a module
+/// of 300 areas made here (`MG_AREAS`): the tree at its top and its end, the other
+/// groups hidden, filtered, an area far down brought into view, with the
+/// Outliner under the panel (an area open) and folded, the handle's tip
+/// and its menu. The Left Dock cropped in `screens/areas-open/`.
+#[test]
+#[ignore]
+fn areas_opened_out() {
+    use mg_module::ModuleLocation;
+    use mg_module::new::{AreaSpec, add_area, new_module};
+    use mg_ui::AreasHeight;
+    mg_testkit::gpu::hold();
+    let root = mg_testkit::corpus!();
+    let dir = mg_testkit::output_dir("screens").join("areas-open");
+    std::fs::create_dir_all(picture_dir(&dir)).unwrap();
+    let game = mg_rules::GameData::open(&GameInstall::new(&root, None, "en")).unwrap();
+    let mut rng = fastrand::Rng::with_seed(7);
+    let mut m = new_module(&game, "Many Areas", &mut rng).unwrap();
+    let mut areas = Vec::new();
+    // (`MG_AREAS=2000`: so many instead.)
+    let count = std::env::var("MG_AREAS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
+    for i in 0..count {
+        let spec = AreaSpec {
+            name: format!("District {i:03}"),
+            tileset: mg_core::ResRef::from_str("ttr01").unwrap(),
+            width: 2,
+            height: 2,
+        };
+        areas.push(add_area(&mut m, &game, &spec, &mut rng).unwrap());
+    }
+    areas.sort();
+    let path = mg_testkit::scratch_dir("areas-open-module").join("many.mod");
+    m.save_as(&ModuleLocation::Archive(path.clone())).unwrap();
+    let size = egui::vec2(1600.0, 900.0);
+    let mut h = shell_window(&root, size);
+    h.state_mut().open_module(&path);
+    h.run_steps(10);
+    let dock_shot = |h: &mut Harness<'_, Moonglow>, name: &str| {
+        let dock = h.state().left_dock_rect().expect("the Left Dock");
+        let image = h.render().expect("render");
+        let ppp = image.width() as f32 / size.x;
+        let (x, y) = ((dock.left() * ppp) as u32, (dock.top() * ppp) as u32);
+        // (As wide again beside the dock: a menu or a tip.)
+        let (w, hh) = ((dock.width() * 2.0 * ppp) as u32, (dock.height() * ppp) as u32);
+        let crop = image::imageops::crop_imm(&image, x, y, w, hh).to_image();
+        crop.save(picture_dir(&dir).join(format!("{name}.png"))).unwrap();
+    };
+    let tab = mg_ui::Tab::Area(areas[0]);
+    for (height, what) in [(AreasHeight::Fit, "fit"), (AreasHeight::Open, "open")] {
+        for outliner in [false, true] {
+            if outliner {
+                h.state_mut().actions.push(mg_ui::Action::OpenTab(tab.clone()));
+            }
+            for (alone, with) in [(false, ""), (true, "_alone")] {
+                h.state_mut().settings.areas_height = height;
+                h.state_mut().settings.areas_alone = alone;
+                let pane = if outliner { "_outliner" } else { "" };
+                let end = if height == AreasHeight::Fit { areas[0] } else { areas[count - 1] };
+                for (to, place) in
+                    [(areas[0], "_top"), (areas[count / 2], "_middle"), (end, "_end")]
+                {
+                    h.state_mut().tree_reveal =
+                        Some((mg_resman::ResKey::new(to, mg_core::ResType::ARE), false));
+                    h.run_steps(20);
+                    h.hover_at(egui::pos2(900.0, 500.0));
+                    h.run_steps(10);
+                    dock_shot(&mut h, &format!("{what}{pane}{with}{place}"));
+                }
+            }
+            h.state_mut().settings.areas_alone = false;
+            let pane = if outliner { "_outliner" } else { "" };
+            for (typed, found) in [("2", "_filter_many"), ("district17", "_filter_few")] {
+                h.get_by_label("Filter Module Tree").click();
+                h.run_steps(3);
+                h.event(egui::Event::Text(typed.into()));
+                h.run_steps(20);
+                dock_shot(&mut h, &format!("{what}{pane}{found}"));
+                h.get_by_label("Clear Filter").click();
+                h.run_steps(20);
+            }
+            if outliner {
+                let fold = h.get_by_label(mg_ui::OUTLINER).get_by_label(mg_ui::FOLD_OUTLINER);
+                fold.click();
+                h.run_steps(10);
+                dock_shot(&mut h, &format!("{what}_outliner_folded"));
+                let fold = h.get_by_label(mg_ui::UNFOLD_OUTLINER);
+                fold.click();
+                h.run_steps(10);
+                h.state_mut().actions.push(mg_ui::Action::CloseTab(tab.clone()));
+                h.run_steps(10);
+            }
+        }
+    }
+    // The handle's tip and its menu, fitted.
+    h.state_mut().settings.areas_height = AreasHeight::Fit;
+    h.run_steps(10);
+    let at = h.get_by_label("Resize the Areas Group").rect().center();
+    h.hover_at(at);
+    for _ in 0..30 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    dock_shot(&mut h, "handle_tip");
+    h.get_by_label("Resize the Areas Group").click_secondary();
+    h.run_steps(10);
+    dock_shot(&mut h, "handle_menu");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(5);
+    // A drag from opened out: the handle under the last area, taken up a
+    // row, held and let go (nothing is dragged there); what its tip says
+    // then, and its menu.
+    h.state_mut().settings.areas_height = AreasHeight::Open;
+    h.run_steps(10);
+    let last = mg_resman::ResKey::new(areas[count - 1], mg_core::ResType::ARE);
+    h.state_mut().tree_reveal = Some((last, false));
+    h.run_steps(20);
+    let over = h.get_by_label("Module Tree Rows").rect().center();
+    h.hover_at(over);
+    h.run_steps(2);
+    h.key_press(egui::Key::End);
+    h.run_steps(20);
+    dock_shot(&mut h, "drag_1_before");
+    let at = h.get_by_label("Resize the Areas Group").rect().center();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.hover_at(at);
+    h.run_steps(2);
+    h.event(button(at, true));
+    h.run_steps(2);
+    let to = at - egui::vec2(0.0, 22.0);
+    for y in [8.0, 15.0, 22.0] {
+        h.hover_at(at - egui::vec2(0.0, y));
+        h.run_steps(2);
+    }
+    dock_shot(&mut h, "drag_2_held");
+    h.event(button(to, false));
+    h.run_steps(10);
+    eprintln!("after the drag from Open Out: {:?}", h.state().settings.areas_height);
+    h.hover_at(egui::pos2(900.0, 500.0));
+    h.run_steps(5);
+    dock_shot(&mut h, "drag_3_let_go");
+    let grip = h.get_by_label("Resize the Areas Group").rect().center();
+    h.hover_at(grip);
+    for _ in 0..30 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    dock_shot(&mut h, "drag_4_tip");
+    h.get_by_label("Resize the Areas Group").click_secondary();
+    h.run_steps(10);
+    dock_shot(&mut h, "drag_5_menu");
 }
 
 /// The owner's report on 5.7.0: the Areas group's grip in the Module

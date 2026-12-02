@@ -9,11 +9,11 @@ pub use mg_module::project_plugins::SettingValue;
 use mg_rules::ObjectKind;
 
 /// The plugin API this Moonglow serves (a manifest's `api`).
-pub const API: &str = "0.11";
+pub const API: &str = "0.12";
 /// The APIs a plugin may be written for: each later one has all of the
 /// ones before.
-pub const APIS: [&str; 11] =
-    ["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "0.10", "0.11"];
+pub const APIS: [&str; 12] =
+    ["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "0.10", "0.11", "0.12"];
 
 /// What a manifest says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -50,6 +50,8 @@ pub struct Manifest {
     pub network: Vec<String>,
     /// The services it signs the user in to (`[signin]`, Layonara API 1).
     pub signins: Vec<SigninDecl>,
+    /// What it adds to an area's view (API 0.12).
+    pub layers: Vec<LayerDecl>,
 }
 
 /// An OAuth 2.0 sign-in a plugin declares (`[signin]`, Layonara API 1): the
@@ -155,9 +157,20 @@ pub struct PanelDecl {
     pub on_selection: bool,
 }
 
+/// A layer a plugin adds to an area's view (API 0.12): models drawn there
+/// and nowhere else ([`crate::run_layer`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayerDecl {
+    pub id: String,
+    pub title: String,
+    pub hint: String,
+    /// Made again after each change of the module (`refresh = "edits"`).
+    pub on_edits: bool,
+}
+
 impl Manifest {
     /// The ids of what it declares of a kind (`command`, `check`, `event`,
-    /// `exporter`, `importer`, `wizard`, `panel`), in its order.
+    /// `exporter`, `importer`, `wizard`, `panel`, `layer`), in its order.
     pub fn ids(&self, kind: &str) -> Vec<&str> {
         match kind {
             "command" => self.commands.iter().map(|c| c.id.as_str()).collect(),
@@ -167,6 +180,7 @@ impl Manifest {
             "importer" => self.importers.iter().map(|c| c.id.as_str()).collect(),
             "wizard" => self.wizards.iter().map(|c| c.id.as_str()).collect(),
             "panel" => self.panels.iter().map(|c| c.id.as_str()).collect(),
+            "layer" => self.layers.iter().map(|c| c.id.as_str()).collect(),
             _ => Vec::new(),
         }
     }
@@ -175,7 +189,7 @@ impl Manifest {
 /// The kinds of thing a plugin's code registers: each kind's name, the
 /// function of `mg` that registers one (`mg.command`), and where they are
 /// kept.
-pub(crate) const KINDS: [(&str, &str, &str); 7] = [
+pub(crate) const KINDS: [(&str, &str, &str); 8] = [
     ("command", "command", "mg.commands"),
     ("check", "check", "mg.checks"),
     ("event", "on", "mg.events"),
@@ -183,6 +197,7 @@ pub(crate) const KINDS: [(&str, &str, &str); 7] = [
     ("importer", "importer", "mg.importers"),
     ("wizard", "wizard", "mg.wizards"),
     ("panel", "panel", "mg.panels"),
+    ("layer", "layer", "mg.layers"),
 ];
 
 /// A list in a manifest's value (`"csv, txt"`), each part trimmed.
@@ -209,6 +224,22 @@ fn file_or_folder(s: &Section, key: &str, value: &str) -> Result<bool, String> {
             s.line, s.name
         )),
     }
+}
+
+/// A `[layer]` section read.
+fn layer(s: &Section, layers: &[LayerDecl]) -> Result<LayerDecl, String> {
+    let get = keys(s, &["id", "title", "hint", "refresh"])?;
+    let id = id_of(s, get("id"))?;
+    if layers.iter().any(|l| l.id == id) {
+        return Err(format!("line {}: a second layer {id:?}", s.line));
+    }
+    let on_edits = match list_of(get("refresh")).as_slice() {
+        [] => false,
+        [when] if when == "edits" => true,
+        _ => return Err(format!("line {}: a layer's refresh is \"edits\"", s.line)),
+    };
+    let title = required(s, "title", get("title"))?.to_string();
+    Ok(LayerDecl { id, title, hint: get("hint").to_string(), on_edits })
 }
 
 /// An `[exporter]`, `[importer]`, `[wizard]` or `[panel]` section read.
@@ -1155,6 +1186,7 @@ impl Manifest {
         // first section of it, for the error of an earlier `api`.)
         let mut of_0_6 = Manifest::default();
         let mut since_0_6: Option<(usize, String)> = None;
+        let mut layers = Vec::<LayerDecl>::new();
         for s in &all {
             match s.name.as_str() {
                 "plugin" => {
@@ -1220,6 +1252,7 @@ impl Manifest {
                         layonara_api: crate::layonara::parse(get("layonara_api"))?,
                         network: Vec::new(),
                         signins: Vec::new(),
+                        layers: Vec::new(),
                     });
                 }
                 "command" => {
@@ -1327,6 +1360,7 @@ impl Manifest {
                     since_0_6.get_or_insert((s.line, s.name.clone()));
                     kind_0_6(s, &mut of_0_6)?;
                 }
+                "layer" => layers.push(layer(s, &layers)?),
                 "network" => {
                     since_layonara_1.get_or_insert((s.line, s.name.clone()));
                     if network.is_some() {
@@ -1371,7 +1405,7 @@ impl Manifest {
                     return Err(format!(
                         "line {}: no section [{other}] (there are [plugin], [command], [check], \
                          [event], [setting], [exporter], [importer], [wizard], [panel], \
-                         [network] and [signin])",
+                         [layer], [network] and [signin])",
                         s.line
                     ));
                 }
@@ -1458,6 +1492,15 @@ impl Manifest {
         plugin.importers = of_0_6.importers;
         plugin.wizards = of_0_6.wizards;
         plugin.panels = of_0_6.panels;
+        if let Some(l) = layers.first()
+            && api_before(&plugin.api, "0.12")
+        {
+            return Err(format!(
+                "the layer {:?}: [layer] is plugin API 0.12; the manifest says api = {:?}",
+                l.id, plugin.api
+            ));
+        }
+        plugin.layers = layers;
         plugin.commands = commands;
         plugin.checks = checks;
         crate::layonara::require(&plugin, since_layonara_1.as_ref())?;
@@ -1578,8 +1621,8 @@ severity = "error"
         }
         let e = Manifest::parse(&text.replace("api = \"0.7\"", "api = \"0.6\"")).unwrap_err();
         assert!(e.contains("plugin API 0.7") && e.contains("\"fix-tags\""), "{e}");
-        let later = Manifest::parse(&text.replace("api = \"0.7\"", "api = \"0.12\"")).unwrap_err();
-        assert!(later.contains("0.12"), "{later}");
+        let later = Manifest::parse(&text.replace("api = \"0.7\"", "api = \"0.13\"")).unwrap_err();
+        assert!(later.contains("0.13"), "{later}");
     }
 
     /// API 0.5: a command for placed objects alone or blueprints alone,
