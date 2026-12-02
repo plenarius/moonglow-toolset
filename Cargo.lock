@@ -2827,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "mg"
-version = "5.9.0-layonara.1"
+version = "5.11.0-layonara.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2891,6 +2891,7 @@ dependencies = [
  "mg-tiles",
  "mg-tlk",
  "thiserror 2.0.21",
+ "wgpu",
 ]
 
 [[package]]
@@ -2931,6 +2932,7 @@ dependencies = [
  "mg-module",
  "mg-nui",
  "mg-nwsync",
+ "mg-plugin",
  "mg-preview",
  "mg-render",
  "mg-resman",
@@ -3451,7 +3453,7 @@ dependencies = [
 
 [[package]]
 name = "moonglow"
-version = "5.9.0-layonara.1"
+version = "5.11.0-layonara.1"
 dependencies = [
  "eframe",
  "egui",

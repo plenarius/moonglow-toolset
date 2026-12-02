@@ -25,7 +25,8 @@ use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue, Variadic, VmSta
 
 use crate::{
     Answer, CheckDecl, CommandDecl, FieldKind, FormField, HakWrite, Host, Input, Level,
-    MEMORY_LIMIT, Manifest, Outcome, Plugin, PluginError, Question, Selected, Selection,
+    MEMORY_LIMIT, Manifest, OUT_OF_TIME, Outcome, Plugin, PluginError, Question, Selected,
+    Selection,
 };
 
 /// The codepage of a module's text where its game is not known.
@@ -214,6 +215,9 @@ pub(crate) struct Shared {
     pub(crate) settings_set: RefCell<Vec<crate::SettingWrite>>,
     /// Why `ctx.settings:set` is refused in this job (a check's), if it is.
     pub(crate) no_set: std::cell::Cell<Option<&'static str>>,
+    /// Whether `ctx.ui:copy` is for this job: a command's, and the
+    /// console's.
+    may_copy: std::cell::Cell<bool>,
     /// How long the job may run ([`Input::budget`]), and when it must
     /// have ended: none until [`start`] has the plugin's code run.
     budget: Option<std::time::Duration>,
@@ -229,6 +233,9 @@ pub(crate) struct Shared {
     /// Whether the job was found past its deadline, and stopped for it.
     ran_out: std::cell::Cell<bool>,
 }
+
+/// The most text `ctx.ui:copy` puts on the clipboard, bytes.
+const MAX_COPY: usize = 1 << 20;
 
 pub(crate) fn fail<T>(message: impl std::fmt::Display) -> mlua::Result<T> {
     Err(mlua::Error::runtime(message))
@@ -1460,6 +1467,20 @@ pub(crate) fn context(lua: &Lua, sh: &Rc<Shared>, about: [&str; 3]) -> mlua::Res
             }
         })?,
     )?;
+    let s = sh.clone();
+    ui.set(
+        "copy",
+        lua.create_function(move |_, (_, text): (This, String)| {
+            if !s.may_copy.get() {
+                return fail("ctx.ui:copy is for a command the user ran");
+            }
+            if text.len() > MAX_COPY {
+                return fail("ctx.ui:copy takes at most 1 MB of text");
+            }
+            s.host.copy(&text);
+            Ok(())
+        })?,
+    )?;
     crate::files::questions(lua, sh, &ui)?;
     ctx.set("ui", ui)?;
     // (Making it is the host's work, not time of the job's budget.)
@@ -1849,7 +1870,7 @@ pub(crate) fn failed(plugin: &Plugin, sh: &Shared, e: mlua::Error) -> PluginErro
         return PluginError::Script {
             plugin: plugin.manifest.name.clone(),
             message: format!(
-                "it ran out of time: it may take {} seconds here, and was stopped",
+                "{OUT_OF_TIME} it may take {} seconds here, and was stopped",
                 budget.as_secs_f32()
             ),
         };
@@ -1944,6 +1965,7 @@ fn shared_holding(
         hak_leave: RefCell::default(),
         above_nwsync: RefCell::default(),
         open: RefCell::default(),
+        may_copy: std::cell::Cell::new(false),
     })
 }
 
@@ -1965,6 +1987,7 @@ pub(crate) fn run_command(
 ) -> Result<Outcome, PluginError> {
     let sh = shared(plugin, input, &host);
     sh.net.open.set(true);
+    sh.may_copy.set(true);
     let run = || -> mlua::Result<String> {
         let lua = start(Some(&plugin.manifest.entry), &sh)?;
         let f = handler(&lua, "mg.commands", "command", &decl.id)?;
@@ -2623,6 +2646,7 @@ pub(crate) fn run_console(
 ) -> Result<Outcome, PluginError> {
     let sh = shared_in(Source::Nothing, "The plugin console", input, &host);
     sh.no_set.set(Some("the console is no plugin's, and has no settings"));
+    sh.may_copy.set(true);
     let run = || -> mlua::Result<()> {
         let lua = start(None, &sh)?;
         let ctx = context(&lua, &sh, ["console", "Console", crate::API])?;

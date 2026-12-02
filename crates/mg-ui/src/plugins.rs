@@ -147,6 +147,11 @@ pub struct Plugins {
     sign_in_asked: Option<bool>,
     /// Sign-ins go to the system's keychain (the app's); off, memory alone (tests).
     pub system_keychain: bool,
+    /// What the layers add to the areas' views.
+    pub layers: crate::layers::Layers,
+    /// Text a command copied, until the next frame puts it on the
+    /// clipboard.
+    pub(crate) copied: Option<String>,
     /// Bumped when installed plugins, project root, or trust changes.
     plugins_gen: u64,
     /// Cached enabled-plugin commands `(cache_key, all, menu)`.
@@ -712,6 +717,9 @@ impl Moonglow {
 /// What a plugin logged, to put into the window's log when its job ends.
 type Logged = Arc<Mutex<Vec<(mg_plugin::Level, String)>>>;
 
+/// What a command copied last (`ctx.ui:copy`).
+type Copied = Arc<Mutex<Option<String>>>;
+
 /// A job as a plugin's host.
 struct JobHost {
     progress: Arc<Progress>,
@@ -724,9 +732,15 @@ struct JobHost {
     net: Option<NetGrants>,
     /// Where its haks are written, and downloaded into (Layonara API 1).
     hak_dir: Option<std::path::PathBuf>,
+    copied: Copied,
 }
 
 impl Host for JobHost {
+    /// (On the clipboard once the job is done, if it does not fail.)
+    fn copy(&self, text: &str) {
+        *self.copied.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_string());
+    }
+
     fn log(&self, level: mg_plugin::Level, text: &str) {
         self.log.lock().unwrap_or_else(|e| e.into_inner()).push((level, text.to_string()));
     }
@@ -832,6 +846,7 @@ pub(crate) fn check_findings(
                 granted: None,
                 net: None,
                 hak_dir: None,
+                copied: Copied::default(),
             });
             let input = Input {
                 settings: Some(settings.clone()),
@@ -1385,6 +1400,7 @@ impl Moonglow {
             *now = enabled;
         }
         self.close_stray_panels();
+        self.plugins.layers.clear();
     }
 
     pub fn plugin_enabled(&self, id: &str) -> bool {
@@ -2161,7 +2177,8 @@ impl Moonglow {
         let ask = self.background_jobs.then(|| Arc::new(Ask::default()));
         let answers = std::mem::take(&mut self.plugins.answers);
         let log = Logged::default();
-        let (job_ask, job_log) = (ask.clone(), log.clone());
+        let copied = Copied::default();
+        let (job_ask, job_log, job_copied) = (ask.clone(), log.clone(), copied.clone());
         let job_name = name.clone();
         self.plugins.form = None;
         self.plugins.ask = ask;
@@ -2184,6 +2201,7 @@ impl Moonglow {
                     granted,
                     net: job_net,
                     hak_dir,
+                    copied: job_copied,
                 });
                 let input = Input {
                     nwsync: job.nwsync.clone(),
@@ -2194,6 +2212,9 @@ impl Moonglow {
             move |app, result| {
                 if let Some((name, allowed)) = &net_kept {
                     app.keep_net_grants(name, allowed);
+                }
+                if result.is_ok() {
+                    app.plugins.copied = copied.lock().unwrap_or_else(|e| e.into_inner()).take();
                 }
                 let held = app.plugin_finished(
                     plugin.as_ref(),
@@ -3412,6 +3433,9 @@ fn adds(ui: &mut egui::Ui, m: &mg_plugin::Manifest) {
     }
     for e in &m.panels {
         ui.label(format!("Panel: {}", e.title)).on_hover_text(&e.hint);
+    }
+    for e in &m.layers {
+        ui.label(format!("Layer: {}", e.title)).on_hover_text(&e.hint);
     }
     // Its settings, by where they are kept (the team's are written into
     // the project's moonglow.toml).

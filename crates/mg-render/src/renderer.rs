@@ -148,6 +148,36 @@ enum Pass {
     Additive,
 }
 
+impl Pass {
+    const ALL: [Pass; 6] =
+        [Pass::Sky, Pass::SkyFade, Pass::Opaque, Pass::Blend, Pass::Fringe, Pass::Additive];
+
+    fn sky(self) -> bool {
+        matches!(self, Pass::Sky | Pass::SkyFade)
+    }
+
+    /// Whether the pass writes its depth. (A see-through mesh's soft part
+    /// lays its depth too, as the client's does: what is drawn after it
+    /// behind it, shiny water, particles, the same mesh's farther faces, is
+    /// hidden: `soft::reading_soft_depth`.)
+    fn depth_write(self) -> bool {
+        !self.sky() && self != Pass::Additive
+    }
+
+    /// The pass's depth test ([`depth_compare`]).
+    fn depth_compare(self) -> wgpu::CompareFunction {
+        depth_compare(self.sky())
+    }
+}
+
+/// How a scene's draw tests the depth. The sky and its fade are the first
+/// draws on a cleared depth, so nothing is in front of them, and test none
+/// (they write none either): with LessEqual there, a farther mesh now and
+/// then showed through a nearer one on RADV (`docs/log.md`, 2026-11-30).
+pub(crate) fn depth_compare(sky: bool) -> wgpu::CompareFunction {
+    if sky { wgpu::CompareFunction::Always } else { wgpu::CompareFunction::LessEqual }
+}
+
 mod kept;
 pub use kept::{STALE_TEXTURES_KEPT, STALE_TEXTURES_KEPT_INTEGRATED, TextureMemory};
 mod values;
@@ -242,6 +272,17 @@ const EFFECT_SHADERS: [&str; 2] = ["vertexalpha", "mzlm"];
 /// A material bind group's key: the slots' textures, the environment map,
 /// clamping.
 type MaterialKey = ([Option<String>; SLOTS], String, (bool, bool));
+
+/// A material's content, for the order its draws are drawn in: its slots'
+/// names (a number 0 for a slot of none, else 1 and the name), its
+/// environment map and its clamping.
+pub(crate) fn material_content(key: &MaterialKey) -> u64 {
+    let names = key.0.iter().fold(crate::game::Content::new(), |c, name| match name {
+        None => c.number(0),
+        Some(n) => c.number(1).text(n),
+    });
+    names.text(&key.1).number(key.2.0.into()).number(key.2.1.into()).value()
+}
 
 /// What a mesh's textures and MTR resolve to.
 #[derive(Debug, Clone, Default)]
@@ -511,11 +552,13 @@ struct Draw<'a> {
     /// made after the other see-through meshes, their soft parts too.
     late: bool,
     /// Moonglow's own shiny water (the Shaders switch off, or the game's
-    /// water off): solid, but drawn after the see-through meshes' soft
-    /// parts and the shadows, as the client draws its water, so that a soft
-    /// part in front of it hides it and it takes no shadow
-    /// (`soft::reading_soft_depth`, `shadows_on_see_through` in
-    /// `client_render`).
+    /// water off): solid, or with `transparencyhint` (most stock tiles')
+    /// or of mesh `alpha` under 1 (ttu01's: read of code alone),
+    /// but drawn after the see-through meshes' soft parts and the shadows,
+    /// as the client draws its water, so that a soft part in front of it
+    /// hides it and it takes no shadow (`soft::reading_soft_depth`,
+    /// `shadows_on_see_through`, `batch10_static_against_soft`'s pair 16 in
+    /// `client_render`). Both its parts, of an instance drawn whole.
     after_soft: bool,
     /// The depth alone of a mesh solid of its own in an instance drawn
     /// see-through, laid before the rest is drawn, by its own pipeline
@@ -762,6 +805,9 @@ pub struct Renderer {
     game_keys_pending: crate::game::Fast<GamePipelinesKey, crate::game::PipelineKey>,
     /// Each material's key, by its place among [`Renderer::groups`] (`None`: freed slot).
     material_keys: Vec<Option<MaterialKey>>,
+    /// Each one's content ([`material_content`]): the order its draws are
+    /// drawn in.
+    material_contents: Vec<u64>,
     /// Draws of one mesh are drawn as instances of one draw (on; off,
     /// each is drawn by itself, in the order they came in: to compare).
     pub instancing: bool,
@@ -1862,9 +1908,7 @@ impl Renderer {
             immediate_size: 0,
         });
         let mut pipelines = HashMap::new();
-        let passes =
-            [Pass::Sky, Pass::SkyFade, Pass::Opaque, Pass::Blend, Pass::Fringe, Pass::Additive];
-        for (pass, skinned, twosided, depth_first) in passes
+        for (pass, skinned, twosided, depth_first) in Pass::ALL
             .into_iter()
             .flat_map(|p| [(p, false), (p, true)])
             .flat_map(|(p, s)| [(p, s, false), (p, s, true)])
@@ -1875,7 +1919,6 @@ impl Renderer {
                 std::iter::once((p, s, t, false)).chain(first)
             })
         {
-            let sky = matches!(pass, Pass::Sky | Pass::SkyFade);
             let blend = match pass {
                 Pass::Sky | Pass::Opaque => None,
                 Pass::SkyFade | Pass::Blend | Pass::Fringe => {
@@ -1907,17 +1950,13 @@ impl Renderer {
                 },
                 primitive: wgpu::PrimitiveState {
                     front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: if sky || twosided { None } else { Some(wgpu::Face::Back) },
+                    cull_mode: if pass.sky() || twosided { None } else { Some(wgpu::Face::Back) },
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
-                    // (A see-through mesh's soft part lays its depth too, as
-                    // the client's does: what is drawn after it behind it,
-                    // shiny water, particles, the same mesh's farther
-                    // faces, is hidden: `soft::reading_soft_depth`.)
-                    depth_write_enabled: Some(!sky && pass != Pass::Additive),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    depth_write_enabled: Some(pass.depth_write()),
+                    depth_compare: Some(pass.depth_compare()),
                     stencil: Default::default(),
                     bias: if depth_first {
                         DEPTH_FIRST_BIAS
@@ -2240,6 +2279,7 @@ impl Renderer {
             game_pipelines: Default::default(),
             game_keys_pending: Default::default(),
             material_keys: Vec::new(),
+            material_contents: Vec::new(),
             instancing: true,
             color_format,
             sample_count,
@@ -2333,6 +2373,7 @@ impl Renderer {
         self.kept.materials.clear();
         self.groups.clear();
         self.material_keys.clear();
+        self.material_contents.clear();
         self.free_materials.clear();
         self.game.clear();
         self.game_pipelines.clear();
@@ -2716,11 +2757,13 @@ impl Renderer {
         let at = if let Some(slot) = self.free_materials.pop() {
             self.groups[slot as usize] = Some(group);
             self.material_keys[slot as usize] = Some(key.clone());
+            self.material_contents[slot as usize] = material_content(key);
             slot
         } else {
             let at = self.groups.len() as u32;
             self.groups.push(Some(group));
             self.material_keys.push(Some(key.clone()));
+            self.material_contents.push(material_content(key));
             at
         };
         self.cache.materials.insert(key.clone(), at);
@@ -4021,14 +4064,21 @@ impl Renderer {
                         ],
                         light_index,
                     };
-                    // (Moonglow's own shiny water: after the soft parts.)
-                    let own_water = pass == Pass::Opaque && surface.water;
+                    // (Moonglow's own shiny water: after the soft parts, that
+                    // of mesh `alpha` under 1 too. Not a ghost's, which is
+                    // see-through among the others and lays its depth first.)
+                    let own_water = surface.water
+                        && (pass == Pass::Opaque || (pass == Pass::Blend && inst.opacity >= 1.0));
                     let draw = Draw {
                         pass,
                         twosided: slots.twosided,
                         depth: sort_depth,
                         hint: mat.transparency_hint,
-                        order: if pass == Pass::Blend && !ordered { UNORDERED } else { order },
+                        order: if own_water || (pass == Pass::Blend && !ordered) {
+                            UNORDERED
+                        } else {
+                            order
+                        },
                         nth: j as u16,
                         uniform: uniforms.len() as u32,
                         material: surface.material,
@@ -4077,7 +4127,7 @@ impl Renderer {
                             .push(DrawUniform { water: [far, fast, water, shaded], ..part(2.0) });
                         draws.push(Draw {
                             pass: Pass::Fringe,
-                            order,
+                            order: if own_water { UNORDERED } else { order },
                             uniform: draw.uniform + 1,
                             receives: false,
                             ..draw
@@ -4171,10 +4221,12 @@ impl Renderer {
             } else if d.after_soft {
                 // (Moonglow's own water: after every soft part of the
                 // rank, a dynamic one's too, whose keys keep under bit 56,
-                // then the farthest first.)
+                // its solid parts, then its soft ones, each the farthest
+                // first.)
                 let bits = d.depth.to_bits();
                 let ascending = if bits >> 31 == 1 { !bits } else { bits | 1 << 31 };
-                4 << 61 | 1 << 60 | 1 << 59 | u64::from(!ascending)
+                let soft = u64::from(d.pass == Pass::Fringe);
+                4 << 61 | 1 << 60 | 1 << 59 | soft << 32 | u64::from(!ascending)
             } else {
                 // (The depth's bits in `total_cmp`'s order, the farthest
                 // first.)
@@ -4203,6 +4255,7 @@ impl Renderer {
         let mut starts = std::mem::take(&mut self.starts);
         let mut order = std::mem::take(&mut self.order);
         std::thread::scope(|threads| {
+            let contents = &self.material_contents;
             // The game's solid draws by pipeline and material, each set once
             // for its draws (those after the framebuffer's copy last, those
             // the shadows fall on first): sorted beside, on a thread of their
@@ -4210,9 +4263,9 @@ impl Renderer {
             let solid = &mut game_draws;
             let rank = |d: &crate::game::GameDraw<'_>| (d.late, !d.receives);
             let sorting = if solid.len() >= SORT_APART {
-                Some(threads.spawn(move || crate::game::sort(solid, rank)))
+                Some(threads.spawn(move || crate::game::sort(solid, contents, rank)))
             } else {
-                crate::game::sort(solid, rank);
+                crate::game::sort(solid, contents, rank);
                 None
             };
             batcher.begin();
@@ -5655,6 +5708,20 @@ fn stamp(encoder: &mut wgpu::CommandEncoder, queries: &wgpu::QuerySet, index: u3
 mod tests {
     use super::{LOST_RIPPLE_GRAY, procedure_picture, ripple_of};
     use glam::{Mat4, Vec3};
+
+    /// The sky and its fade test no depth and write none, and no other pass
+    /// is so (what a farther mesh that shows through a nearer one on RADV
+    /// came from; a picture can't hold it, needing that driver).
+    #[test]
+    fn the_sky_and_its_fade_alone_test_no_depth() {
+        use super::Pass;
+        for pass in Pass::ALL {
+            let sky = matches!(pass, Pass::Sky | Pass::SkyFade);
+            assert_eq!(pass.depth_compare() == wgpu::CompareFunction::Always, sky, "{pass:?}");
+            assert!(!(sky && pass.depth_write()), "{pass:?}");
+        }
+        assert_eq!(Pass::Opaque.depth_compare(), wgpu::CompareFunction::LessEqual);
+    }
 
     /// libstdc++'s `std::sort`'s order: of one key, 16 or fewer kept in
     /// their order, more moved by its partitions (as a simulation of its
