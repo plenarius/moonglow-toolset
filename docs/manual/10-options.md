@@ -3,7 +3,7 @@ type: Manual Page
 title: Options
 description: The Options tab page by page (folders and the NWSync upload command, area, general with Open editors (as tabs or as floating windows), the graphics backend, script editor with its tips over names, conversation editor, sounds, verify, language, keyboard, updates with installing them automatically and pre-releases) and where the settings are kept.
 tags: [manual, options]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-11-30T08:30:17Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-02T16:47:58Z }
 ---
 
 # Options
@@ -159,9 +159,9 @@ again from its file.
   four samples a pixel). Skins (a robe's or a dragon's wings' skinned
   meshes) cast none with High, as the wiki says of the game, where Fast casts them.
   A light's shadows with High are cast by every creature in its reach
-  but only by the six placeables and doors nearest it, which keeps
-  three lamps among a hundred of them each to about 1 ms (the game
-  casts all).
+  but only by the six dynamic placeables and doors nearest it that have
+  a shadow to cast, which keeps three lamps among a hundred of them each
+  to about 1 ms. With Fast, every one of both in its reach casts.
   A model's High shadow is made beside the frames the first time it
   casts, so an area opens without waiting for its shadows: they show a
   few frames later (about 30 ms for the largest stock area).
@@ -612,6 +612,10 @@ always ask.
 
 ### Editing
 
+- **Warn before editing a game script**: on by default. Edit beside a
+  game's or a hak's script warns that, saved, the module's copy takes its
+  place (see [Scripts](07-scripts.md#script-fields)); the warning's
+  **Never warn again** turns this off.
 - **Code Templates Directory**: your own templates, listed with the
   game's.
 - **Indent with** Spaces (the default) or Tabs, and **Indent width**
@@ -796,10 +800,10 @@ changes).
 
 Every command and its keys, in groups by where it works: **General**
 (anywhere), **Plugins**, **Project Commands**, **Area**, **Script
-Editor**, **Conversation Editor**, **Module Tree and Palettes** and
-**NUI Creator**. Every command of the menus is listed under General, in
-the menus' order, whether it has a key or not: give Build Module or
-Verify Module one here. **Find a command** narrows the list to
+Editor**, **Conversation Editor**, **2DA Editor**, **Module Tree and
+Palettes** and **NUI Creator**. Every command of the menus is listed
+under General, in the menus' order, whether it has a key or not: give
+Build Module or Verify Module one here. **Find a command** narrows the list to
 what you type (a command's name, or its group's).
 - **Add a key** (the plus button) then the keys adds a key; while it
   waits for one, every key is the key to add, Enter too (Enter is not
@@ -823,6 +827,12 @@ what you type (a command's name, or its group's).
   Element or Select Its Parent (Left) and Unfold Element or Select Its
   First Child (Right). See
   [NUI Creator](18-nui-creator.md).
+- **2DA Editor** holds the grid's bookmark keys, while the grid has the
+  keys (a table's read in the resource browser too): Toggle Bookmark
+  (F5), Next Bookmark (Ctrl+F2) and Previous Bookmark (Ctrl+Shift+F2).
+  The Script Editor and Conversation Editor groups have a Next Bookmark
+  and a Previous Bookmark of their own, on the same keys. See
+  [The 2DA editor](03-modules.md#the-2da-editor).
 - **Module Tree and Palettes** holds Expand All (Ctrl+Shift+Right) and
   Collapse All (Ctrl+Shift+Left), while the module tree or a palette has
   the keys.

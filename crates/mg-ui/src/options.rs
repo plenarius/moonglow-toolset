@@ -5,6 +5,7 @@
 //! release).
 
 use mg_uikit::Controls as _;
+use mg_uikit::scrolling::NestedScroll as _;
 use std::path::{Path, PathBuf};
 
 use egui::Ui;
@@ -139,6 +140,9 @@ pub struct OptionsDraft {
     pub debug_info: bool,
     pub scripts_external: bool,
     pub scripts_external_only: bool,
+    /// Warn before editing a game's or a hak's script (Edit beside its
+    /// name), as Aurora does until its Never warn again.
+    pub game_script_warning: bool,
     pub scripts_together: bool,
     pub properties_together: bool,
     /// Open editors: as tabs, or as windows of their own.
@@ -450,6 +454,7 @@ impl OptionsDraft {
             debug_info: s.debug_info,
             scripts_external: s.scripts_external,
             scripts_external_only: s.scripts_external_only,
+            game_script_warning: !s.no_game_script_warning,
             scripts_together: !s.scripts_own_windows,
             properties_together: !s.properties_own_windows,
             open_editors: s.open_editors,
@@ -589,6 +594,7 @@ impl OptionsDraft {
             debug_info,
             scripts_external,
             scripts_external_only,
+            no_game_script_warning,
             scripts_own_windows,
             properties_own_windows,
             open_editors,
@@ -730,6 +736,7 @@ impl OptionsDraft {
             debug_info: self.debug_info,
             scripts_external: self.scripts_external,
             scripts_external_only: self.scripts_external_only,
+            no_game_script_warning: !self.game_script_warning,
             scripts_own_windows: !self.scripts_together,
             properties_own_windows: !self.properties_together,
             open_editors: self.open_editors,
@@ -1426,6 +1433,11 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
                 }
                 ui.add_space(crate::widgets::SECTION_GAP);
                 crate::widgets::section_heading(ui, "Editing");
+                ui.check_box(&mut draft.game_script_warning, "Warn before editing a game script")
+                    .on_hover_text(
+                        "Edit beside a game's or a hak's script warns that the module's copy \
+                         takes its place",
+                    );
                 crate::widgets::field_label(ui, "Code Templates Directory");
                 path_row(ui, &mut draft.script_templates, &mut browse, Browse::Templates);
                 ui.weak("Listed with the game's (data/scr) and scripttemplates.");
@@ -2058,7 +2070,7 @@ fn keyboard(ui: &mut Ui, draft: &mut OptionsDraft) {
     rows.retain(|(group, _, name)| {
         needle.finds_in(&[&mg_core::text::fold(name), &mg_core::text::fold(group.name())])
     });
-    egui::ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
+    egui::ScrollArea::vertical().max_height(350.0).show_nested(ui, |ui| {
         mg_uikit::list_rows(ui);
         let mut group = None;
         egui::Grid::new("keys").num_columns(3).striped(true).show(ui, |ui| {

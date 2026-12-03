@@ -78,14 +78,20 @@ mod chrome_reflection;
 mod copies;
 #[path = "client_render/custom_body.rs"]
 mod custom_body;
+#[path = "client_render/custom_creature.rs"]
+mod custom_creature;
 #[path = "client_render/dangly.rs"]
 mod dangly;
 #[path = "client_render/ee_visuals.rs"]
 mod ee_visuals;
+#[path = "client_render/filter_run.rs"]
+mod filter_run;
 #[path = "client_render/heads.rs"]
 mod heads;
 #[path = "client_render/heed.rs"]
 mod heed;
+#[path = "client_render/held_items.rs"]
+mod held_items;
 #[path = "client_render/icons.rs"]
 mod icons;
 #[path = "client_render/joined.rs"]
@@ -106,12 +112,18 @@ mod programs;
 mod readings;
 #[path = "client_render/script_uniforms.rs"]
 mod script_uniforms;
+#[path = "client_render/see_through_fresh.rs"]
+mod see_through_fresh;
+#[path = "client_render/see_through_mtr.rs"]
+mod see_through_mtr;
 #[path = "client_render/shadows.rs"]
 mod shadows;
 #[path = "client_render/shift_height.rs"]
 mod shift_height;
 #[path = "client_render/sky_fog.rs"]
 mod sky_fog;
+#[path = "client_render/slant_run.rs"]
+mod slant_run;
 #[path = "client_render/soft.rs"]
 mod soft;
 #[path = "client_render/soft_particles.rs"]

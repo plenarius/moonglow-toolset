@@ -3158,6 +3158,139 @@ fn two_models_see_through_meshes_go_by_their_instances_origins() {
     }
 }
 
+/// [`TestAssets`] as the game's assets read a name: an MTR's `texture0`
+/// over a texture of the MTR's own name, and [`mg_render::plain_name`]'s
+/// without the MTR.
+struct ByMtr(TestAssets);
+
+impl mg_render::Assets for ByMtr {
+    fn texture(&self, name: &str) -> Option<mg_render::LoadedTexture> {
+        let (name, plain) = mg_image::plt::split_plain(name);
+        let skin = self.0.materials.get(name).and_then(|m| m.textures[0].as_deref());
+        let name = skin.filter(|_| !plain).unwrap_or(name);
+        Some(mg_render::LoadedTexture {
+            texture: self.0.textures.get(name)?.clone(),
+            txi: self.0.txis.get(name).cloned().unwrap_or_default(),
+        })
+    }
+
+    fn material(&self, name: &str) -> Option<mg_image::mtr::Mtr> {
+        self.0.material(name)
+    }
+}
+
+/// A static mesh whose bitmap names an MTR goes by the mean of the image
+/// of the bitmap's own name, where there is one: not by its `texture0`'s,
+/// where that is another's (`see_through_fresh` in `client_render`), and
+/// also where the MTR names its own image or none, with the MTR's
+/// `transparency` or the mesh's hint (`see_through_mtr`, 2026-12-01). It
+/// goes by 1 where there is no such image (`batch10_static_against_soft`).
+/// (The client's images were DDS with the header's mean, on static cards;
+/// here the means are TXIs', and tiles' and dynamic cards are ours.) The
+/// red card's bitmap is the MTR `m`, the blue's a plain texture.
+#[test]
+fn a_static_mesh_whose_bitmap_names_an_mtr_goes_by_that_name_s_image() {
+    let Some(gpu) = gpu() else { return };
+    let card = |bitmap, hint: bool| {
+        let alpha = if hint { 1.0 } else { 0.5 };
+        let mut model = cards(&[Card { bitmap, alpha, at: Vec3::ZERO, turn: 0.0 }]);
+        if let NodeKind::Mesh(mesh) = &mut model.nodes[1].kind {
+            mesh.transparency_hint = u32::from(hint);
+        }
+        Arc::new(GpuModel::new(&gpu, Arc::new(model)))
+    };
+    let (red, hinted, blue) = (card("m", false), card("m", true), card("blue", false));
+    let wall = colored_quad(&gpu, [0.5, 0.5, 0.5]);
+    let behind = Mat4::from_translation(Vec3::new(0.0, 3.0, 0.8))
+        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)
+        * Mat4::from_scale(Vec3::splat(8.0));
+    let camera = Camera {
+        eye: Vec3::new(0.0, -8.0, 0.8),
+        target: Vec3::new(0.0, 0.0, 0.8),
+        fov_y: 0.9,
+        near: 0.1,
+        far: 100.0,
+    };
+    // (The MTR, its own name's image's mean, `skin`'s, the blue's, and
+    // which is drawn first: no such image where `None`, and in the
+    // last none at all: the card is white.)
+    let (other, itself, none) = ("texture0 skin\n", "texture0 m\n", "");
+    let (itself_soft, none_soft) = ("texture0 m\ntransparency 1\n", "transparency 1\n");
+    let cases = [
+        (other, Some(0.3), Some(0.9), 0.6, 'B'),
+        (other, Some(0.3), Some(0.9), 0.95, 'B'),
+        (other, Some(0.9), Some(0.3), 0.6, 'R'),
+        (itself, Some(0.7), None, 0.6, 'R'),
+        (itself, Some(0.7), None, 0.8, 'B'),
+        (itself_soft, Some(0.7), None, 0.6, 'R'),
+        (itself_soft, Some(0.7), None, 0.8, 'B'),
+        (none, Some(0.3), None, 0.6, 'B'),
+        (none, Some(0.9), None, 0.6, 'R'),
+        (none_soft, Some(0.7), None, 0.6, 'R'),
+        (none_soft, Some(0.7), None, 0.8, 'B'),
+        (other, None, Some(0.3), 0.6, 'R'),
+        (other, None, Some(0.3), 0.99, 'R'),
+        (other, None, None, 0.6, 'R'),
+    ];
+    let holders = [("placeable", true), ("tile", true), ("dynamic", false)];
+    for ((holder, static_), hint) in
+        holders.into_iter().flat_map(|holder| [(holder, false), (holder, true)])
+    {
+        let (red, texels) = if hint { (&hinted, 128) } else { (&red, 255) };
+        for (i, (text, own, skin, blue_mean, first)) in cases.into_iter().enumerate() {
+            if hint && own.is_none() && skin.is_none() {
+                // (Without a texture and of `alpha` 1, it is not see-through.)
+                continue;
+            }
+            for red_near in [true, false] {
+                let mut assets = TestAssets::default();
+                let mean = |m: f32| mg_image::txi::Txi::parse(format!("alphamean {m}").as_bytes());
+                assets.solid("blue", [0, 0, 255, 255]);
+                assets.txis.insert("blue".into(), mean(blue_mean));
+                for (name, m) in [("m", own), ("skin", skin)] {
+                    if let Some(m) = m {
+                        assets.solid(name, [255, 0, 0, texels]);
+                        assets.txis.insert(name.into(), mean(m));
+                    }
+                }
+                assets.materials.insert("m".into(), mg_image::mtr::Mtr::parse(text.as_bytes()));
+                let place = |model: &Arc<GpuModel>, nearer: bool| {
+                    let (x, y) = if nearer { (-0.3, -0.5) } else { (0.3, 0.5) };
+                    Instance {
+                        receives_shadows: static_,
+                        tile: holder == "tile",
+                        ..Instance::new(model.clone(), Mat4::from_translation(Vec3::new(x, y, 0.0)))
+                    }
+                };
+                let scene = Scene {
+                    instances: vec![
+                        Instance::new(wall.clone(), behind),
+                        place(red, red_near),
+                        place(&blue, !red_near),
+                    ],
+                    area: AreaLight { ambient: Vec3::splat(1.0), ..Default::default() },
+                    ..Default::default()
+                };
+                let mut r = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+                let img = r.render_image(&gpu, &ByMtr(assets), &scene, &camera, 96, 96);
+                let at = |p: Vec3| {
+                    let c = (camera.projection(1.0) * camera.view()).project_point3(p);
+                    img.pixel(((c.x + 1.0) * 48.0) as u32, ((1.0 - c.y) * 48.0) as u32)
+                };
+                let overlap = at(Vec3::new(0.0, -0.5, 1.0));
+                let alone = at(Vec3::new(-0.9, -0.5, 1.0));
+                let nearer_first = (0..3).all(|k| overlap[k].abs_diff(alone[k]) <= 6);
+                // (Dynamic: the farther first, whatever the means.)
+                let want = static_ && (first == 'R') == red_near;
+                let case = format!("{holder} {i}, hint {hint}, red near {red_near}");
+                // (Red alone, blue alone: both cards are drawn.)
+                assert!(alone[if red_near { 0 } else { 2 }] > 140, "{case}: {alone:?}");
+                assert_eq!(nearer_first, want, "{case}: {overlap:?} over {alone:?}");
+            }
+        }
+    }
+}
+
 /// Static placeables' and tiles' see-through meshes (mesh `alpha` under 1)
 /// go by their textures' alpha means, the highest first, before the
 /// dynamic ones', whichever is nearer, as the client draws them
@@ -7046,6 +7179,181 @@ void main ()
     assert!(red < 10 && green > 20 && blue > 100, "blue over green over blue: {seen:?}");
 }
 
+/// The game's programs of [`two_bone_programs`]: a vertex program whose
+/// `m_bones` holds 64 bones (4 KiB, as the game's `MAX_NUM_BONES`), each
+/// vertex carried by its first bone, and a fragment program of the
+/// material's diffuse.
+fn two_bone_programs() -> TestAssets {
+    let vs = r#"
+#define SHADER_TYPE 1
+uniform mat4 m_mv;
+uniform mat4 m_proj;
+uniform mat4 m_bones[64];
+uniform int skinmesh;
+attribute vec4 vPos;
+attribute vec4 vIndex;
+attribute vec4 vWeight;
+void main ()
+{
+    vec4 p = vPos;
+    if (skinmesh != 0) p = m_bones[int(vIndex.x)] * vPos * vWeight.x;
+    gl_Position = m_proj * (m_mv * p);
+}
+"#;
+    let fs = r#"
+#define SHADER_TYPE 2
+uniform vec4 materialFrontDiffuse;
+void main ()
+{
+    gl_FragColor = vec4(materialFrontDiffuse.rgb, 1.0);
+}
+"#;
+    let mut assets = TestAssets::default();
+    assets.shaders.insert("vslit".into(), vs.into());
+    assets.shaders.insert("fslit".into(), fs.into());
+    assets
+}
+
+/// A 2×2 quad skinned to the second of its two bones (nodes 1 and 2; the
+/// skin node 3), of the color `rgb`: posed, it lies where that bone is.
+fn two_bone_quad(rgb: [f32; 3]) -> Model {
+    let mut model = quad();
+    let mut skin = model.nodes.remove(1);
+    let bones = [Node::new("bone_a", NodeKind::Dummy), Node::new("bone_b", NodeKind::Dummy)];
+    for mut bone in bones {
+        bone.parent = Some(0);
+        model.nodes.push(bone);
+    }
+    if let NodeKind::Mesh(m) = &mut skin.kind {
+        m.diffuse = rgb;
+        m.extra = mg_mdl::MeshExtra::Skin(mg_mdl::Skin {
+            bones: vec![1, 2],
+            weights: vec![[(1, 1.0), (0, 0.0), (0, 0.0), (0, 0.0)]; 4],
+            inverse_bind: Vec::new(),
+            named: None,
+        });
+    }
+    model.nodes.push(skin);
+    model.nodes[0].children = vec![1, 2, 3];
+    model
+}
+
+/// A pose of [`two_bone_quad`]: its second bone at `at`, its first far off
+/// (where a draw that read the first would put the quad).
+fn two_bone_pose(at: Vec3) -> Vec<Mat4> {
+    let far = Mat4::from_translation(Vec3::new(0.0, 0.0, -1000.0));
+    vec![Mat4::IDENTITY, far, Mat4::from_translation(at), Mat4::IDENTITY]
+}
+
+/// A skinned draw by the game's programs writes its mesh's bones alone,
+/// not the 4 KiB its program's `m_bones` holds (the grass field wrote
+/// about 7 MB of zeros a frame), and draws where its bones put it: a grid
+/// of two-bone quads, each posed to a cell of its own, red and green in
+/// turn, each where its second bone is (a slice read from the wrong place
+/// or cut short puts it elsewhere, or nowhere). As many quads as end their
+/// slices where the bones buffer as first made ends (64 KiB): the last
+/// slice's binding, as long as the program's block, reaches past what is
+/// written, and the buffer is made to reach as far (without, wgpu refuses
+/// the last draw's offset).
+#[test]
+fn a_skinned_draw_by_the_game_s_programs_writes_its_mesh_s_bones_alone() {
+    let Some(gpu) = gpu() else { return };
+    let assets = two_bone_programs();
+    let red = Arc::new(GpuModel::new(&gpu, Arc::new(two_bone_quad([1.0, 0.0, 0.0]))));
+    let green = Arc::new(GpuModel::new(&gpu, Arc::new(two_bone_quad([0.0, 1.0, 0.0]))));
+    // (A slice: two bones, at the device's alignment; the zeros, 4 KiB, first.)
+    let align = gpu.device.limits().min_uniform_buffer_offset_alignment.max(16) as usize;
+    let slice = 128usize.div_ceil(align) * align;
+    let count = ((1 << 16) - 4096) / slice;
+    let columns = 32;
+    let cell = |i: usize| {
+        Vec3::new((i % columns) as f32 * 4.0 - 62.0, (i / columns) as f32 * 4.0 - 62.0, 0.0)
+    };
+    let instances = (0..count)
+        .map(|i| {
+            let model = if i % 2 == 0 { red.clone() } else { green.clone() };
+            let pose = Some(Arc::new(two_bone_pose(cell(i))));
+            Instance { pose, ..Instance::new(model, Mat4::IDENTITY) }
+        })
+        .collect();
+    let scene = Scene { instances, background: [0.0, 0.0, 0.0], ..Default::default() };
+    let camera = Camera {
+        eye: Vec3::new(0.0, -0.01, 160.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        near: 1.0,
+        far: 1000.0,
+    };
+    let size = 256;
+    let mut r = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+    r.game_shaders = true;
+    // (The second frame: the zeros' room is made once the programs are.)
+    r.render_image(&gpu, &assets, &scene, &camera, size, size);
+    let image = r.render_image(&gpu, &assets, &scene, &camera, size, size);
+    assert_eq!(r.game_shader_failures(), &[]);
+    assert_eq!(r.drawn.game, count, "{:?}", r.drawn);
+    assert_eq!(r.drawn.game_bone_slices, count);
+    assert_eq!(r.drawn.game_bone_bytes, 4096 + (count - 1) * slice + 128, "two bones a draw");
+    let to_screen = camera.projection(1.0) * camera.view();
+    let pixel = |at: Vec3| {
+        let ndc = to_screen.project_point3(at);
+        let (x, y) = ((ndc.x + 1.0) / 2.0 * size as f32, (1.0 - ndc.y) / 2.0 * size as f32);
+        image.pixel(x as u32, y as u32)
+    };
+    for i in 0..count {
+        let want = if i % 2 == 0 { [255, 0, 0, 255] } else { [0, 255, 0, 255] };
+        assert_eq!(pixel(cell(i)), want, "quad {i} where its bone is");
+        let between = cell(i) + Vec3::new(2.0, 2.0, 0.0);
+        assert_eq!(pixel(between)[..3], [0, 0, 0], "nothing between quads ({i})");
+    }
+}
+
+/// Draws by the game's programs of one pose (one `Arc`) and one mesh share
+/// one slice of bones, as a grass tile's tufts turned alike, or a crowd
+/// posed alike, do; they draw as they do with poses of their own: six
+/// quads in a row posed by one pose, then by six equal poses.
+#[test]
+fn draws_of_one_pose_and_mesh_share_their_bones() {
+    let Some(gpu) = gpu() else { return };
+    let assets = two_bone_programs();
+    let model = Arc::new(GpuModel::new(&gpu, Arc::new(two_bone_quad([0.0, 0.0, 1.0]))));
+    let camera = Camera {
+        eye: Vec3::new(0.0, -0.01, 16.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        near: 0.1,
+        far: 100.0,
+    };
+    let pose = Arc::new(two_bone_pose(Vec3::new(0.5, 0.0, 0.0)));
+    let align = gpu.device.limits().min_uniform_buffer_offset_alignment.max(16) as usize;
+    let slice = 128usize.div_ceil(align) * align;
+    let mut r = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+    r.game_shaders = true;
+    let mut shot = |shared: bool| {
+        let instances = (0..6)
+            .map(|i| {
+                let pose = if shared { pose.clone() } else { Arc::new(pose.to_vec()) };
+                let at = Mat4::from_translation(Vec3::new(i as f32 * 2.5 - 6.25, 0.0, 0.0));
+                Instance { pose: Some(pose), ..Instance::new(model.clone(), at) }
+            })
+            .collect();
+        let scene = Scene { instances, background: [0.0, 0.0, 0.0], ..Default::default() };
+        // (The second frame: the zeros' room is made once the programs are.)
+        r.render_image(&gpu, &assets, &scene, &camera, 96, 32);
+        let image = r.render_image(&gpu, &assets, &scene, &camera, 96, 32);
+        assert_eq!(r.game_shader_failures(), &[]);
+        assert_eq!(r.drawn.game, 6);
+        (image, r.drawn.game_bone_slices, r.drawn.game_bone_bytes)
+    };
+    let (one, slices, bytes) = shot(true);
+    assert_eq!((slices, bytes), (1, 4096 + 128), "one slice of the pose's bones");
+    let (own, slices, bytes) = shot(false);
+    assert_eq!((slices, bytes), (6, 4096 + 5 * slice + 128), "a slice each");
+    assert!(one.data == own.data, "the same picture");
+    let blue = (0..96).filter(|&x| one.pixel(x, 16)[2] > 200).count();
+    assert!(blue > 24, "the quads drawn: {blue} pixels of them");
+}
+
 /// See-through meshes the game's programs draw are instances of one draw
 /// where they don't meet on the screen, as Moonglow's own are (M5: a field
 /// of fires and grass was a draw for each part of each mesh), each with its
@@ -9804,8 +10112,8 @@ fn ring_of_casters(
     (scene, (0..n).map(|i| at(i, 5.33)).collect())
 }
 
-/// Every creature in a lamp's reach casts its shadow, as the client's
-/// (`batch6_light_shadow_ring`: 24 round one lamp post): 16, 17 (one past
+/// Every creature in a lamp's reach casts its shadow (how many the
+/// client casts is not settled): 16, 17 (one past
 /// what Moonglow cast until 2026-11-26), 24, 64 and 65 (one past the
 /// maps of 512 texels, the atlas's tiles 256 then) plates in a ring, with
 /// the lights' maps and with their stencil volumes; each a pixel of
@@ -9992,6 +10300,65 @@ fn the_sun_s_map_is_drawn_again_for_another_model_where_one_was() {
     assert!(r.drawn.sun_map_drawn, "another model's shadow is drawn");
     r.render_targets(&gpu, &NoAssets, &scene(&plate), &camera, &targets);
     assert!(!r.drawn.sun_map_drawn, "and then held");
+}
+
+/// The sun's map drawn into a caller's encoder that is then dropped
+/// unsubmitted never reached the GPU: with `encoder_dropped` (and in a
+/// release build, where the next scene finds nothing submitted since)
+/// the next scene draws it again, and its picture is a fresh renderer's.
+/// Kept as drawn, the map was empty and the shadow gone.
+#[test]
+fn a_sun_map_drawn_into_a_dropped_encoder_is_drawn_again() {
+    let Some(gpu) = gpu() else { return };
+    let ground = Arc::new(GpuModel::new(&gpu, Arc::new(quad())));
+    let plate = Arc::new(GpuModel::new(&gpu, Arc::new(shadow_plate())));
+    let scene = Scene {
+        instances: vec![
+            Instance {
+                receives_shadows: true,
+                ..Instance::new(ground, Mat4::from_scale(Vec3::splat(5.0)))
+            },
+            Instance::new(plate, Mat4::from_translation(Vec3::Z)),
+        ],
+        area: AreaLight {
+            ambient: Vec3::splat(0.2),
+            diffuse: Vec3::splat(0.6),
+            direction: Vec3::Z,
+        },
+        shadows: Some(mg_render::SunShadows { opacity: 0.5, fade_limit: 45.0 }),
+        ..Default::default()
+    };
+    let camera = Camera {
+        eye: Vec3::new(0.0, -0.01, 12.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        near: 0.1,
+        far: 100.0,
+    };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let targets = mg_render::Targets::new(&gpu, format, 1, 64, 64);
+    let mut fresh = Renderer::new(&gpu, format, 1);
+    fresh.render_targets(&gpu, &NoAssets, &scene, &camera, &targets);
+    let shadowed = gpu.read_rgba(&targets.color).data;
+    let mut r = Renderer::new(&gpu, format, 1);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    r.render_targets_encoded(&gpu, &NoAssets, &scene, &camera, &targets, &mut encoder);
+    assert!(r.drawn.sun_map_drawn, "the map drawn into the encoder");
+    drop(encoder);
+    r.encoder_dropped();
+    r.render_targets(&gpu, &NoAssets, &scene, &camera, &targets);
+    assert!(r.drawn.sun_map_drawn, "drawn again, its encoder dropped");
+    assert!(gpu.read_rgba(&targets.color).data == shadowed, "a fresh renderer's picture");
+    // (A release build: the next scene finds no submission since, and
+    // draws the map again by itself.)
+    if !cfg!(debug_assertions) {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        r.render_targets_encoded(&gpu, &NoAssets, &scene, &camera, &targets, &mut encoder);
+        assert!(!r.drawn.sun_map_drawn, "held");
+        drop(encoder);
+        r.render_targets(&gpu, &NoAssets, &scene, &camera, &targets);
+        assert!(r.drawn.sun_map_drawn, "drawn again, nothing submitted since");
+    }
 }
 
 /// What a view keeps from frame to frame is its own: an area's view (its
@@ -12091,5 +12458,461 @@ fn a_far_soft_edge_shows_its_transparent_texels_colors() {
             .unwrap();
         eprintln!("edge, Shaders {shaders}: green {green}");
         assert!(green > 15, "the edge, Shaders {shaders}: its green beside it {green}");
+    }
+}
+
+/// A texture is sampled by its image's TXI, as the game client samples it
+/// (`client_render`'s `filter_run`, 2026-12-01), by both paths, a mesh's
+/// and a particle's alike: `filter 0` the nearest texel near and far (far
+/// of one level, its levels kept), `mipmap 0` alone linear near and the
+/// nearest texel far, of the first level; with both, nearest in both and
+/// the first level. An MTR's own TXI says nothing of it, its image's does.
+#[test]
+fn a_texture_is_sampled_by_its_image_s_txi() {
+    let Some(gpu) = gpu() else { return };
+    // Near: 16 texels, dark left and light right. Far: a checker, with
+    // smaller levels of a color each (DXT1, as a DDS stores them).
+    let half = mg_image::Rgba {
+        width: 16,
+        height: 16,
+        data: (0..256).flat_map(|i| if i % 16 < 8 { [0, 0, 0, 255] } else { [255; 4] }).collect(),
+    };
+    let block = |c: u16| [c.to_le_bytes(), c.to_le_bytes(), [0; 2], [0; 2]].concat();
+    let (red, green, blue, black, white) = (0xF800, 0x07E0, 0x001F, 0, 0xFFFF);
+    let levels = mg_image::Texture {
+        width: 16,
+        height: 16,
+        format: mg_image::Format::Bc1,
+        mips: vec![
+            (0..16).flat_map(|b| block(if (b + b / 4) % 2 == 0 { black } else { white })).collect(),
+            block(red).repeat(4),
+            block(green),
+            block(blue),
+            block(blue),
+        ],
+        has_alpha: false,
+        alpha_mean: None,
+    };
+    let mut assets = TestAssets::default();
+    authored_lit_pair(&mut assets);
+    authored_particle_pair(&mut assets);
+    let kinds = ["", "filter 0\n", "filter 0\nmipmap 0\n", "filter 1\nmipmap 0\n", "mipmap 0\n"];
+    let txi = |t: &str| mg_image::txi::Txi::parse(t.as_bytes());
+    for (k, t) in kinds.iter().enumerate() {
+        assets.textures.insert(format!("near{k}"), half.clone().into_texture(false));
+        assets.txis.insert(format!("near{k}"), txi(t));
+        assets.textures.insert(format!("far{k}"), levels.clone());
+        assets.txis.insert(format!("far{k}"), txi(t));
+    }
+    // (5: an image with `filter 0` behind an MTR; 6: the MTR's TXI alone.)
+    for (k, of_image) in [(5, true), (6, false)] {
+        let image = format!("image{k}");
+        assets.textures.insert(image.clone(), half.clone().into_texture(false));
+        let name = if of_image { image.clone() } else { format!("near{k}") };
+        assets.txis.insert(name, txi("filter 0\n"));
+        let mtr = mg_image::mtr::Mtr::parse(format!("texture0 {image}\n").as_bytes());
+        assets.materials.insert(format!("near{k}"), mtr);
+    }
+    let camera = Camera {
+        eye: Vec3::new(0.0, -10.0, 0.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        near: 0.1,
+        far: 100.0,
+    };
+    let scene = |instances, particles| Scene {
+        instances,
+        particles,
+        area: mg_render::AreaLight {
+            ambient: Vec3::splat(0.5),
+            diffuse: Vec3::ZERO,
+            direction: Vec3::Z,
+        },
+        background: [0.3, 0.3, 0.3],
+        ..Default::default()
+    };
+    // How many pixels of the middle row lie between dark and light.
+    let (side, gray) = (256, |p: [u8; 4]| p[..3].iter().copied().max().unwrap());
+    let between = |img: &mg_image::Rgba| {
+        let row: Vec<u8> = (72..184).map(|x| gray(img.pixel(x, 128))).collect();
+        let (dark, light) = (row[0], row[row.len() - 1]);
+        assert!(light.abs_diff(dark) > 100, "{row:?}");
+        row.iter().filter(|v| v.abs_diff(dark) > 16 && v.abs_diff(light) > 16).count()
+    };
+    let shot = |shaders: bool, s: &Scene| {
+        let mut r = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+        r.game_shaders = shaders;
+        let img = r.render_image(&gpu, &assets, s, &camera, side, side);
+        assert_eq!(r.game_shader_failures(), &[]);
+        img
+    };
+    // One renderer for pictures of either: each keeps its own sampler.
+    let mut one = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+    for (k, nearest) in [(0, false), (1, true), (0, false), (3, false), (2, true)] {
+        let quad = textured_quad(&gpu, &format!("near{k}"), Vec3::ZERO, 2.0);
+        let img =
+            one.render_image(&gpu, &assets, &scene(vec![quad], Vec::new()), &camera, side, side);
+        assert_eq!(between(&img) <= 1, nearest, "near{k} in turn");
+    }
+    for shaders in [false, true] {
+        for (k, nearest) in [false, true, true, false, false, true, false].into_iter().enumerate() {
+            let quad = textured_quad(&gpu, &format!("near{k}"), Vec3::ZERO, 2.0);
+            let n = between(&shot(shaders, &scene(vec![quad], Vec::new())));
+            assert_eq!(n <= 1, nearest, "near{k}, Shaders {shaders}: {n}");
+            assert!(n <= 1 || n >= 4, "near{k}, Shaders {shaders}: {n}");
+        }
+        for (k, _) in kinds.iter().enumerate() {
+            // (As many texels a pixel as lie between two levels.)
+            let mut model = quad();
+            if let NodeKind::Mesh(m) = &mut model.nodes[1].kind {
+                m.textures[0] = Some(format!("far{k}"));
+                m.uvs[0] = vec![[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]];
+            }
+            let model = Arc::new(GpuModel::new(&gpu, Arc::new(model)));
+            let t = Mat4::from_rotation_x(90f32.to_radians()) * Mat4::from_scale(Vec3::splat(0.38));
+            let img = shot(shaders, &scene(vec![Instance::new(model, t)], Vec::new()));
+            let seen: Vec<[u8; 4]> = (0..49).map(|i| img.pixel(125 + i % 7, 125 + i / 7)).collect();
+            let what = format!("far{k}, Shaders {shaders}: {:?}", &seen[..3]);
+            match k {
+                // Two levels at once.
+                0 => assert!(seen.iter().all(|p| p[1] > p[0] + 24 && p[2] > p[0] + 24), "{what}"),
+                // One level alone.
+                1 => assert!(
+                    seen.iter().all(|p| p[1] > p[0] + 100 && p[2].abs_diff(p[0]) <= 8),
+                    "{what}"
+                ),
+                // The first level's texels, black or white and nothing between.
+                _ => {
+                    let (lo, hi) =
+                        (seen.iter().map(|p| gray(*p)).min(), seen.iter().map(|p| gray(*p)).max());
+                    let (lo, hi) = (lo.unwrap(), hi.unwrap());
+                    assert!(hi - lo > 100, "{what}");
+                    assert!(
+                        seen.iter().all(|p| gray(*p) - lo <= 8 || hi - gray(*p) <= 8),
+                        "{what}"
+                    );
+                }
+            }
+        }
+        for (k, nearest) in [(0, false), (1, true), (2, true), (4, false)] {
+            let text = format!(
+                "newmodel fx\nsetsupermodel fx NULL\nclassification Effect\n\
+                 setanimationscale 1\nbeginmodelgeom fx\nnode dummy fx\n  parent NULL\nendnode\n\
+                 node emitter e\n  parent fx\n  position 0 0 0\n  update Fountain\n  render Normal\n  \
+                 blend Normal\n  texture near{k}\n  loop 1\n  xgrid 1\n  ygrid 1\n  spawntype 0\n  \
+                 birthrate 1\n  lifeExp 100\n  velocity 0\n  randvel 0\n  spread 0\n  mass 0\n  \
+                 particleRot 0\n  sizeStart 4\n  sizeEnd 4\n  xsize 0\n  ysize 0\n  alphaStart 1\n  \
+                 alphaEnd 1\n  colorStart 1 1 1\n  colorEnd 1 1 1\nendnode\nendmodelgeom fx\n\
+                 donemodel fx\n"
+            );
+            let model = Arc::new(Model::read(text.as_bytes()).unwrap());
+            let gm = Arc::new(GpuModel::new(&gpu, model.clone()));
+            let mut p = mg_render::particles::Particles::new(&model);
+            let mut particles = Vec::new();
+            for _ in 0..200 {
+                p.update(&model, None, 0.0, 0.02, &gm.rest, Mat4::IDENTITY);
+                particles = p.batches(&model, None, 0.0, &gm.rest, Mat4::IDENTITY, camera.view());
+                if particles.iter().any(|b| !b.vertices.is_empty()) {
+                    break;
+                }
+            }
+            let n = between(&shot(shaders, &scene(Vec::new(), particles)));
+            assert_eq!(n <= 1, nearest, "particle {k}, Shaders {shaders}: {n}");
+            assert!(n <= 1 || n >= 4, "particle {k}, Shaders {shaders}: {n}");
+        }
+    }
+}
+
+/// A checker of 4-texel squares, 64 texels a side, on a plane 40 m square
+/// lying flat (its texture 16 times each way), seen at a grazing angle:
+/// far off, many texels a pixel along the view and few across it, where
+/// anisotropic filtering shows. Lit by an ambient of white alone.
+fn slanted_checker(gpu: &Gpu, assets: &mut TestAssets) -> (Scene, Camera) {
+    let side = 64u32;
+    let data = (0..side * side)
+        .flat_map(|i| {
+            if (i % side / 4 + i / side / 4).is_multiple_of(2) { [0, 0, 0, 255] } else { [255; 4] }
+        })
+        .collect();
+    let checker = mg_image::Rgba { width: side, height: side, data };
+    assets.textures.insert("aniso_checker".into(), checker.into_texture(false));
+    let mut model = quad();
+    if let NodeKind::Mesh(m) = &mut model.nodes[1].kind {
+        m.textures[0] = Some("aniso_checker".into());
+        m.uvs[0] = vec![[0.0, 0.0], [16.0, 0.0], [16.0, 16.0], [0.0, 16.0]];
+    }
+    let model = Arc::new(GpuModel::new(gpu, Arc::new(model)));
+    let scene = Scene {
+        instances: vec![Instance::new(model, Mat4::from_scale(Vec3::splat(20.0)))],
+        area: AreaLight { ambient: Vec3::ONE, diffuse: Vec3::ZERO, direction: Vec3::Z },
+        background: [0.5, 0.5, 0.5],
+        ..Default::default()
+    };
+    let camera = Camera {
+        eye: Vec3::new(0.0, -19.0, 1.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        near: 0.1,
+        far: 100.0,
+    };
+    (scene, camera)
+}
+
+/// The side of [`anisotropy_shot`]'s pictures, and the rows of them where
+/// the plane of [`slanted_checker`] lies far off (just under its horizon).
+const ANISOTROPY_SIDE: u32 = 256;
+const ANISOTROPY_FAR_ROWS: std::ops::Range<u32> = 130..170;
+
+/// [`slanted_checker`]'s picture from a renderer of its own, by Moonglow's
+/// shader or the game's (`shaders`, the authored pair), at `anisotropy`
+/// (`None`: left unset).
+fn anisotropy_shot(
+    gpu: &Gpu,
+    assets: &TestAssets,
+    (scene, camera): &(Scene, Camera),
+    shaders: bool,
+    anisotropy: Option<mg_render::Anisotropy>,
+) -> mg_image::Rgba {
+    let mut r = Renderer::new(gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+    r.game_shaders = shaders;
+    if let Some(a) = anisotropy {
+        r.set_anisotropy(a);
+    }
+    let img = r.render_image(gpu, assets, scene, camera, ANISOTROPY_SIDE, ANISOTROPY_SIDE);
+    assert_eq!(r.game_shader_failures(), &[]);
+    img
+}
+
+/// The mean step in gray from a pixel to the next across `rows` (the
+/// grain Moonglow Client measures on a slanted deck).
+fn grain(img: &mg_image::Rgba, rows: std::ops::Range<u32>) -> f64 {
+    let gray =
+        |x: u32, y: u32| img.pixel(x, y)[..3].iter().map(|&c| f64::from(c)).sum::<f64>() / 3.0;
+    let (mut sum, mut n) = (0.0, 0u32);
+    for y in rows {
+        for x in 16..img.width - 17 {
+            sum += (gray(x + 1, y) - gray(x, y)).abs();
+            n += 1;
+        }
+    }
+    sum / f64::from(n.max(1))
+}
+
+/// Whether the adapter the tests draw with filters anisotropically (wgpu
+/// draws every anisotropy as one sample where it doesn't).
+fn draws_anisotropy() -> bool {
+    mg_render::headless_adapter().is_some_and(|a| {
+        (a.get_downlevel_capabilities().flags).contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING)
+    })
+}
+
+/// The anisotropy left unset draws today's picture, 8× set draws the same
+/// bytes, and a change reaches the next frame by both paths (Moonglow's
+/// shader and the game's): a renderer that drew at 8× and then at 16×,
+/// 1× and 8× again draws each as a renderer made with it does, the
+/// textures and pipelines kept between.
+#[test]
+fn an_unset_anisotropy_draws_at_8_and_a_change_reaches_the_next_frame() {
+    use mg_render::Anisotropy;
+    let Some(gpu) = gpu() else { return };
+    let mut assets = TestAssets::default();
+    authored_lit_pair(&mut assets);
+    let view = slanted_checker(&gpu, &mut assets);
+    let (scene, camera) = &view;
+    for shaders in [false, true] {
+        let fresh = |a| anisotropy_shot(&gpu, &assets, &view, shaders, a).data;
+        let today = fresh(None);
+        assert!(fresh(Some(Anisotropy::X8)) == today, "Shaders {shaders}: 8× set is today's");
+        let mut r = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+        r.game_shaders = shaders;
+        assert_eq!(r.anisotropy(), Anisotropy::X8);
+        for a in [Anisotropy::X8, Anisotropy::X16, Anisotropy::X1, Anisotropy::X8] {
+            r.set_anisotropy(a);
+            assert_eq!(r.anisotropy(), a);
+            let side = ANISOTROPY_SIDE;
+            let img = r.render_image(&gpu, &assets, scene, camera, side, side);
+            assert_eq!(r.game_shader_failures(), &[]);
+            assert!(img.data == fresh(Some(a)), "Shaders {shaders}: {a:?} after a change");
+        }
+        let one = fresh(Some(Anisotropy::X1));
+        assert_eq!(one != today, draws_anisotropy(), "Shaders {shaders}: 1× against 8×");
+    }
+}
+
+/// At 16× the far part of a checker seen at a grazing angle keeps more of
+/// its squares than at 1× (one sample, the game's default mode), which
+/// takes a level small enough for the view's longest step and blurs it
+/// gray, by both paths. Where the adapter has no anisotropic filtering,
+/// the two are alike.
+#[test]
+fn a_slanted_checker_is_sharper_at_16_than_at_1() {
+    use mg_render::Anisotropy;
+    let Some(gpu) = gpu() else { return };
+    let mut assets = TestAssets::default();
+    authored_lit_pair(&mut assets);
+    let view = slanted_checker(&gpu, &mut assets);
+    let filters = draws_anisotropy();
+    if !filters {
+        eprintln!("the adapter has no anisotropic filtering: 1× and 16× alike");
+    }
+    for shaders in [false, true] {
+        let one = anisotropy_shot(&gpu, &assets, &view, shaders, Some(Anisotropy::X1));
+        let sixteen = anisotropy_shot(&gpu, &assets, &view, shaders, Some(Anisotropy::X16));
+        let (g1, g16) = (grain(&one, ANISOTROPY_FAR_ROWS), grain(&sixteen, ANISOTROPY_FAR_ROWS));
+        eprintln!("Shaders {shaders}: grain at 1× {g1:.3}, at 16× {g16:.3}, {:.3} apart", g16 - g1);
+        if filters {
+            // (Measured on the development machine, 2026-12-02, its default
+            // headless adapter: 7.943 against 18.792 by Moonglow's shader, 10.849
+            // apart, and 8.114 against 19.262 by the game's, 11.148. The bar,
+            // 5.0, is under half the smaller gap: another driver's footprint
+            // may take less, while a setting that doesn't reach the sampler
+            // (0 apart, as with no anisotropic filtering) fails.)
+            assert!(g16 > g1 + 5.0, "Shaders {shaders}: grain at 1× {g1:.2}, at 16× {g16:.2}");
+        } else {
+            assert!(one.data == sixteen.data, "Shaders {shaders}: {g1:.2} against {g16:.2}");
+        }
+    }
+}
+
+/// The renderer's public ways of drawing a frame (each reaches the
+/// anisotropy's change before it binds a material).
+#[derive(Debug, Clone, Copy)]
+enum Entry {
+    /// `Renderer::render`: the caller's target and depth, no copies.
+    Render,
+    /// `Renderer::render_with_copies`: a gallery's picture.
+    RenderWithCopies,
+    /// `Renderer::render_targets`: a view's, and `render_image`'s.
+    RenderTargets,
+}
+
+/// [`slanted_checker`] drawn by `r` through `entry`, read back.
+fn draw_through(
+    r: &mut Renderer,
+    gpu: &Gpu,
+    assets: &TestAssets,
+    (scene, camera): &(Scene, Camera),
+    entry: Entry,
+) -> Vec<u8> {
+    let side = ANISOTROPY_SIDE;
+    let targets = mg_render::Targets::new(gpu, wgpu::TextureFormat::Rgba8Unorm, 1, side, side);
+    let (view, resolve, depth) = (targets.render_view(), targets.resolve_view(), &targets.depth);
+    match entry {
+        Entry::Render => r.render(gpu, assets, scene, camera, view, resolve, depth, (side, side)),
+        Entry::RenderWithCopies => {
+            let (size, copies) = ((side, side), &targets.copies);
+            r.render_with_copies(gpu, assets, scene, camera, view, resolve, depth, size, copies)
+        }
+        Entry::RenderTargets => r.render_targets(gpu, assets, scene, camera, &targets),
+    }
+    let img = gpu.read_rgba(&targets.color);
+    r.let_go_of(&targets);
+    assert_eq!(r.game_shader_failures(), &[]);
+    img.data
+}
+
+/// The first frame drawn after the anisotropy changes already draws with
+/// it, through each of the renderer's ways of drawing a frame (not only
+/// `render_image`'s), by both paths: a renderer that drew at 8× and is
+/// set to 1× draws its next frame as a renderer made at 1× does.
+#[test]
+fn the_first_frame_after_an_anisotropy_change_draws_with_it_by_every_entry() {
+    use mg_render::Anisotropy;
+    let Some(gpu) = gpu() else { return };
+    let mut assets = TestAssets::default();
+    authored_lit_pair(&mut assets);
+    let view = slanted_checker(&gpu, &mut assets);
+    let new = |shaders: bool| {
+        let mut r = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+        r.game_shaders = shaders;
+        r
+    };
+    for shaders in [false, true] {
+        for entry in [Entry::Render, Entry::RenderWithCopies, Entry::RenderTargets] {
+            let made = |a| {
+                let mut r = new(shaders);
+                r.set_anisotropy(a);
+                draw_through(&mut r, &gpu, &assets, &view, entry)
+            };
+            let (at_8, at_1) = (made(Anisotropy::X8), made(Anisotropy::X1));
+            let what = format!("{entry:?}, Shaders {shaders}");
+            assert_eq!(at_1 != at_8, draws_anisotropy(), "{what}: 1× against 8×");
+            let mut r = new(shaders);
+            assert!(draw_through(&mut r, &gpu, &assets, &view, entry) == at_8, "{what}: at 8×");
+            r.set_anisotropy(Anisotropy::X1);
+            let next = draw_through(&mut r, &gpu, &assets, &view, entry);
+            assert!(next == at_1, "{what}: the first frame after the change");
+        }
+    }
+}
+
+/// A change of shader quality redraws the game's programs with it from
+/// the next frame: a renderer that drew at High (today's, and the same
+/// bytes as High set) and is set to Minimal or Performance draws its next
+/// frame unlike High and as a renderer made at that quality does. The
+/// tests' own `fslit` writes the preamble's `SHADER_QUALITY_MODE` (a
+/// quarter of it), so no install is needed.
+#[test]
+fn a_change_of_shader_quality_redraws_the_game_s_programs_with_it() {
+    use mg_render::ShaderQuality;
+    let Some(gpu) = gpu() else { return };
+    let mut assets = TestAssets::default();
+    authored_lit_pair(&mut assets);
+    let fs = "#define SHADER_TYPE 2\n\
+              varying vec2 vUv;\n\
+              varying vec3 vBlack;\n\
+              varying vec3 vWhite;\n\
+              void main ()\n\
+              {\n    \
+                  vec3 c = vec3(float(SHADER_QUALITY_MODE) / 4.0);\n    \
+                  gl_FragColor = vec4(c + vBlack + 0.0 * (vWhite + vec3(vUv, 0.0)), 1.0);\n\
+              }\n";
+    assets.shaders.insert("fslit".into(), fs.into());
+    assets.opaque("plain", [128, 128, 128]);
+    let scene = Scene {
+        instances: vec![standing_quad(&gpu, "plain", Vec3::ZERO, 2.0)],
+        area: AreaLight { ambient: Vec3::ONE, diffuse: Vec3::ZERO, direction: Vec3::Z },
+        background: [0.0, 0.0, 0.0],
+        ..Default::default()
+    };
+    let camera = Camera {
+        eye: Vec3::new(0.0, -10.0, 0.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        near: 0.1,
+        far: 100.0,
+    };
+    let side = 64;
+    let shot = |r: &mut Renderer| {
+        let img = r.render_image(&gpu, &assets, &scene, &camera, side, side);
+        assert_eq!(r.game_shader_failures(), &[]);
+        assert!(r.drawn.game > 0, "{:?}", r.drawn);
+        img
+    };
+    let new = || {
+        let mut r = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+        r.game_shaders = true;
+        r
+    };
+    let fresh = |q: ShaderQuality| {
+        let mut r = new();
+        r.set_shader_quality(q);
+        shot(&mut r)
+    };
+    let middle = |img: &mg_image::Rgba| img.pixel(side / 2, side / 2)[0];
+    let high = shot(&mut new());
+    assert!(fresh(ShaderQuality::High).data == high.data, "High set is today's");
+    for q in ShaderQuality::ALL {
+        let made = fresh(q);
+        let mode = u32::from(q.mode()) * 255 / 4;
+        assert!(u32::from(middle(&made)).abs_diff(mode) <= 2, "{q:?}: {}", middle(&made));
+        let mut r = new();
+        assert_eq!(r.shader_quality(), ShaderQuality::High);
+        assert!(shot(&mut r).data == high.data);
+        r.set_shader_quality(q);
+        assert_eq!(r.shader_quality(), q);
+        let next = shot(&mut r);
+        assert_eq!(next.data != high.data, q != ShaderQuality::High, "{q:?}");
+        assert!(next.data == made.data, "{q:?}: the next frame as a renderer made at it");
     }
 }

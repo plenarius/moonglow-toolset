@@ -36,10 +36,8 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// How long a run waits by default (`MOONGLOW_LOCK_WAIT` sets it).
-pub const WAIT: Duration = Duration::from_secs(30 * 60);
-/// How often a waiting run repeats that it waits.
-pub const SAY_EVERY: Duration = Duration::from_secs(5 * 60);
+pub use crate::common::{SAY_EVERY, WAIT, wait_limit};
+use crate::common::{holder_line, minutes, say};
 const POLL: Duration = Duration::from_millis(100);
 
 /// The folder of the machine's quiet lock, beside the GPU slots':
@@ -48,15 +46,6 @@ const POLL: Duration = Duration::from_millis(100);
 /// `MOONGLOW_ORACLE`: the machine is the machine.
 pub fn folder() -> Option<PathBuf> {
     crate::slots::folder().and_then(|gpu| gpu.parent().map(Path::to_path_buf))
-}
-
-/// How long to wait: `MOONGLOW_LOCK_WAIT` seconds (0 refuses at once), else
-/// [`WAIT`].
-pub fn wait_limit() -> Duration {
-    std::env::var("MOONGLOW_LOCK_WAIT")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map_or(WAIT, Duration::from_secs)
 }
 
 /// Whether `MOONGLOW_LOCKS_HELD` (a comma list) names `quiet`: an ancestor
@@ -100,14 +89,6 @@ pub fn held_list() -> Vec<String> {
 /// ([`held_list`]).
 pub fn held_by_us(command: &mut Command) -> &mut Command {
     command.env("MOONGLOW_LOCKS_HELD", held_list().join(","))
-}
-
-fn minutes(d: Duration) -> String {
-    if d.is_zero() || d >= Duration::from_secs(60) {
-        format!("{} min", d.as_secs() / 60)
-    } else {
-        format!("{} s", d.as_secs())
-    }
 }
 
 /// The refusal an ordinary run gives when a quiet run keeps the machine
@@ -219,6 +200,14 @@ pub struct Quiet {
     lock: File,
 }
 
+impl Quiet {
+    /// The gate's and the lock's open files (to keep them across an exec,
+    /// as `tools/locks.sh hold quiet` keeps its descriptors).
+    pub fn files(&self) -> [&File; 2] {
+        [&self.gate, &self.lock]
+    }
+}
+
 impl Drop for Quiet {
     fn drop(&mut self) {
         // (Unlocked before the files close: a child spawned on another
@@ -279,26 +268,6 @@ pub fn hold_in(
     Ok(Quiet { gate, lock })
 }
 
-/// The holder's line: `PID 1234, started 09:12:05, <command>, in <cwd>`.
-fn holder_line() -> String {
-    let command: Vec<String> = std::env::args().collect();
-    let cwd = std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default();
-    let started = Command::new("date")
-        .arg("+%T")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|| {
-            let secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs())
-                % 86_400;
-            format!("{:02}:{:02}:{:02} UTC", secs / 3600, secs / 60 % 60, secs % 60)
-        });
-    format!("PID {}, started {started}, {}, in {cwd}", std::process::id(), command.join(" "))
-}
-
 /// What this process holds of the quiet lock, kept to its end.
 enum Held {
     /// Taken by an ancestor, or not to be had (no folder): nothing.
@@ -311,10 +280,6 @@ enum Held {
 }
 
 static HELD: Mutex<Option<Held>> = Mutex::new(None);
-
-fn say(line: &str) {
-    let _ = io::stderr().write_all(format!("{line}\n").as_bytes());
-}
 
 /// Shares the quiet lock for the rest of this process (an ordinary heavy
 /// run), waiting up to `MOONGLOW_LOCK_WAIT` seconds (default 30 minutes)
@@ -336,9 +301,21 @@ pub fn share() {
     if held.is_some() {
         return;
     }
-    *held = Some(if held_by_ancestor() {
-        Held::Nothing
-    } else if let Some(dir) = folder() {
+    // (Held to the order of the machine's locks: not shared under an
+    // ancestor's later lock, a display or a GPU slot it took without it.)
+    match crate::order::check("quiet", 10, false, &crate::order::held_by_ancestors()) {
+        Err(why) => {
+            *held = Some(Held::Refused(why.clone()));
+            drop(held);
+            panic!("{why}");
+        }
+        Ok(crate::order::Taking::Held) => {
+            *held = Some(Held::Nothing);
+            return;
+        }
+        Ok(crate::order::Taking::Take) => {}
+    }
+    *held = Some(if let Some(dir) = folder() {
         match share_in(&dir, wait_limit(), SAY_EVERY, &mut |l| say(l)) {
             Ok(file) => Held::Shared(file),
             Err(why) if why.starts_with("the machine is") => {
@@ -388,6 +365,10 @@ pub fn hold() {
         *held = Some(Held::Nothing);
         return;
     }
+    if let Err(why) = crate::order::check("quiet", 10, true, &crate::order::held_by_ancestors()) {
+        drop(held);
+        panic!("{why}");
+    }
     let Some(dir) = folder() else {
         drop(held);
         panic!("no home folder for the quiet lock (XDG_STATE_HOME, HOME)");
@@ -410,6 +391,53 @@ mod tests {
     use super::{hold_in, refusal_alone, refusal_shared, share_in};
 
     const CHILD: &str = "MG_QUIET_TEST_CHILD";
+    const ORDER_CHILD: &str = "MG_QUIET_TEST_ORDER_CHILD";
+
+    /// The child's side of [`share_and_hold_keep_to_the_order`]: says
+    /// what `share` (or `hold`, as the variable says) came to.
+    #[test]
+    fn the_child_takes_quiet() {
+        let Some(how) = std::env::var_os(ORDER_CHILD) else { return };
+        let got =
+            std::panic::catch_unwind(|| if how == "hold" { super::hold() } else { super::share() });
+        let said = match got {
+            Ok(()) => "ok".to_string(),
+            Err(why) => (why.downcast_ref::<String>().cloned())
+                .or_else(|| why.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default(),
+        };
+        println!("QUIET {said}");
+    }
+
+    /// `share` (as `nwn_root` and the GPU hold call it) and `hold` keep to
+    /// the order: under an ancestor's display taken without the quiet lock
+    /// they refuse, naming the rule, and take nothing; under a test's child
+    /// told `quiet,gpu` (mg-testkit-gpu's `Hold::tell`) the share takes
+    /// nothing and goes on.
+    #[test]
+    fn share_and_hold_keep_to_the_order() {
+        let dir = scratch("order");
+        let took = |how: &str, held: &str| {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "quiet::tests::the_child_takes_quiet", "--nocapture"])
+                .env(ORDER_CHILD, how)
+                .env("MOONGLOW_LOCKS_HELD", held)
+                .env("XDG_STATE_HOME", &dir)
+                .env("MOONGLOW_LOCK_WAIT", "0")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.lines().find_map(|l| l.strip_prefix("QUIET ").map(String::from)).unwrap_or(text)
+        };
+        for how in ["share", "hold"] {
+            let said = took(how, "display");
+            assert!(said.starts_with("quiet comes before display"), "{how}: {said}");
+        }
+        assert!(!dir.join("moonglow").exists(), "nothing taken");
+        assert_eq!(took("share", "quiet,gpu"), "ok");
+        assert_eq!(took("share", ""), "ok");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("mg-quiet-{name}-{}", std::process::id()));

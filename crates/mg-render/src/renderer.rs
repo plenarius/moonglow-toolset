@@ -201,10 +201,14 @@ struct TextureEntry {
     /// Its alpha mean as the client takes it ([`client_alpha_mean`]):
     /// tiles' and static placeables' see-through meshes are drawn by it.
     alpha_mean: f32,
+    /// The alpha mean of the image of its own name, where an MTR has that
+    /// name too ([`own_image_mean`]); 1 without such an image or MTR.
+    own_mean: f32,
     blending: Blending,
     env: Option<String>,
     decal: bool,
     clamp: (bool, bool),
+    filtering: Filtering,
     /// A cube map (six faces).
     cube: bool,
     /// It ripples (the game's water): how far, and how fast.
@@ -269,19 +273,175 @@ struct Effect {
 /// names.
 const EFFECT_SHADERS: [&str; 2] = ["vertexalpha", "mzlm"];
 
+/// How a texture is sampled, by its image's TXI (read from the client,
+/// `client_render`'s `filter_run`, 2026-12-01: an MTR's own TXI says
+/// nothing of it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum Filtering {
+    /// Linear, between levels too, with anisotropy.
+    #[default]
+    Linear,
+    /// `filter 0`: the nearest texel, near and far, of the nearest level
+    /// (its levels are kept unless `mipmap 0` is there too).
+    Nearest,
+    /// `mipmap 0` alone: linear near, the nearest texel far (of the one
+    /// level it has).
+    NearestFar,
+}
+
+impl Filtering {
+    fn of(txi: &mg_image::txi::Txi) -> Filtering {
+        match (txi.filter(), txi.mipmap()) {
+            (false, _) => Filtering::Nearest,
+            (true, false) => Filtering::NearestFar,
+            (true, true) => Filtering::Linear,
+        }
+    }
+}
+
+/// How far the textures' samplers filter anisotropically: the most samples
+/// a texel is taken from on a surface seen at a slant
+/// ([`Renderer::set_anisotropy`]). The game's settings.tml key
+/// `graphics.video.anisotropic-filtering.mode` takes the same five values
+/// ([`Anisotropy::from_mode`]). 8× by default, as Moonglow has drawn since
+/// its samplers took anisotropy. Only textures filtered linearly near, far
+/// and between levels take it (wgpu refuses it otherwise): a TXI's
+/// `filter 0` or `mipmap 0` samples one texel whatever this is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Anisotropy {
+    /// None: one sample, as the game's mode 1 (its default).
+    X1,
+    X2,
+    X4,
+    /// Moonglow's default.
+    #[default]
+    X8,
+    X16,
+}
+
+impl Anisotropy {
+    /// Every value, from the least.
+    pub const ALL: [Anisotropy; 5] =
+        [Anisotropy::X1, Anisotropy::X2, Anisotropy::X4, Anisotropy::X8, Anisotropy::X16];
+
+    /// The sampler's anisotropy clamp: 1, 2, 4, 8 or 16.
+    pub fn clamp(self) -> u16 {
+        match self {
+            Anisotropy::X1 => 1,
+            Anisotropy::X2 => 2,
+            Anisotropy::X4 => 4,
+            Anisotropy::X8 => 8,
+            Anisotropy::X16 => 16,
+        }
+    }
+
+    /// The value of a mode as the game's settings.tml writes it
+    /// (`graphics.video.anisotropic-filtering.mode`: 1, 2, 4, 8 or 16);
+    /// `None` for any other number.
+    pub fn from_mode(mode: u16) -> Option<Anisotropy> {
+        Anisotropy::ALL.into_iter().find(|a| a.clamp() == mode)
+    }
+}
+
+/// The shader quality the game's programs are assembled with: their
+/// preamble's `SHADER_QUALITY_MODE` ([`Renderer::set_shader_quality`]), as
+/// the game's settings.tml key `graphics.general.shader-quality` sets it
+/// ([`ShaderQuality::from_setting`]). High by default, as Moonglow has
+/// always made them. Moonglow's own shaders are not changed by it: they
+/// draw as High does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ShaderQuality {
+    /// Mode 0: no per-pixel lighting, no specular Fresnel, particles not
+    /// faded where they meet what lies behind them.
+    Minimal,
+    /// Mode 1: the game's default ("Performance"). INFERRED from two
+    /// readings of the client (particles faded, which needs a mode above
+    /// 0; light not softened, which a mode above 1 does), not read
+    /// directly.
+    Performance,
+    /// Mode 2: "High Quality", lights softened past the terminator.
+    #[default]
+    High,
+}
+
+impl ShaderQuality {
+    /// Every value, from the least.
+    pub const ALL: [ShaderQuality; 3] =
+        [ShaderQuality::Minimal, ShaderQuality::Performance, ShaderQuality::High];
+
+    /// The preamble's `SHADER_QUALITY_MODE`: 0, 1 or 2.
+    pub fn mode(self) -> u8 {
+        match self {
+            ShaderQuality::Minimal => 0,
+            ShaderQuality::Performance => 1,
+            ShaderQuality::High => 2,
+        }
+    }
+
+    /// The value of the game's settings.tml string: "High Quality" is
+    /// High, "Performance" is Performance, and any other string is
+    /// Minimal (a quality the client doesn't know, "Medium", drew
+    /// particles as mode 0 draws them).
+    pub fn from_setting(setting: &str) -> ShaderQuality {
+        match setting.trim() {
+            "High Quality" => ShaderQuality::High,
+            "Performance" => ShaderQuality::Performance,
+            _ => ShaderQuality::Minimal,
+        }
+    }
+}
+
+/// A material's sampler: clamping, and how it filters.
+type Sampling = ((bool, bool), Filtering);
+
+/// What a material's sampler is made with: `sampling`'s clamping and
+/// filtering, and `anisotropy` where it filters linearly in all three
+/// (wgpu refuses anisotropy otherwise).
+fn sampler_descriptor(
+    sampling: Sampling,
+    anisotropy: Anisotropy,
+) -> wgpu::SamplerDescriptor<'static> {
+    let (clamp, filtering) = sampling;
+    use wgpu::{FilterMode as F, MipmapFilterMode as M};
+    let (mag_filter, min_filter, mipmap_filter, anisotropy_clamp) = match filtering {
+        Filtering::Linear => (F::Linear, F::Linear, M::Linear, anisotropy.clamp()),
+        Filtering::Nearest => (F::Nearest, F::Nearest, M::Nearest, 1),
+        Filtering::NearestFar => (F::Linear, F::Nearest, M::Nearest, 1),
+    };
+    let mode = |c| if c { wgpu::AddressMode::ClampToEdge } else { wgpu::AddressMode::Repeat };
+    wgpu::SamplerDescriptor {
+        label: Some("texture"),
+        address_mode_u: mode(clamp.0),
+        address_mode_v: mode(clamp.1),
+        mag_filter,
+        min_filter,
+        mipmap_filter,
+        anisotropy_clamp,
+        ..Default::default()
+    }
+}
+
 /// A material bind group's key: the slots' textures, the environment map,
-/// clamping.
-type MaterialKey = ([Option<String>; SLOTS], String, (bool, bool));
+/// its sampler (the first texture's).
+type MaterialKey = ([Option<String>; SLOTS], String, Sampling);
 
 /// A material's content, for the order its draws are drawn in: its slots'
 /// names (a number 0 for a slot of none, else 1 and the name), its
-/// environment map and its clamping.
+/// environment map and its sampler.
 pub(crate) fn material_content(key: &MaterialKey) -> u64 {
     let names = key.0.iter().fold(crate::game::Content::new(), |c, name| match name {
         None => c.number(0),
         Some(n) => c.number(1).text(n),
     });
-    names.text(&key.1).number(key.2.0.into()).number(key.2.1.into()).value()
+    let ((u, v), filtering) = key.2;
+    let content = names.text(&key.1).number(u.into()).number(v.into());
+    // (A linear one's is what it was before there were others: the order
+    // its draws are in stays.)
+    match filtering {
+        Filtering::Linear => content,
+        other => content.number(other as u64),
+    }
+    .value()
 }
 
 /// What a mesh's textures and MTR resolve to.
@@ -573,12 +733,12 @@ const UNORDERED: u16 = u16::MAX;
 /// The order among themselves of the see-through meshes, as the client
 /// draws them in the pictures the rule was made from
 /// (`batch10_soft_kinds_in_a_model` and `batch10_static_against_soft` in
-/// `client_render.rs`, test cards only; no fresh test since, the findings'
+/// `client_render.rs`, test cards only; `see_through_fresh` since, the findings'
 /// "See-through meshes of every kind go in one list"): the meshes of
 /// mesh `alpha` under 1 (drawn in one part) and the soft parts of those of
 /// a see-through texture, in one list. A tile's or a static placeable's
-/// first (`Some`, its texture's alpha mean, 1 where its bitmap names an
-/// MTR: the client takes the bitmap's own texture, which has no picture),
+/// first (`Some`, its texture's alpha mean; where its bitmap names an
+/// MTR, the mean of the image of the bitmap's own name, 1 without one),
 /// by the mean, the highest first, whichever tile or placeable holds it
 /// and whatever kind of see-through it is; the client draws its static
 /// geometry's meshes by texture (`Scene::AddPartsToDrawBuckets` walks
@@ -784,9 +944,10 @@ pub struct Renderer {
     /// beside the placeables' (a creature never takes a placeable's place,
     /// nor one walking up switches a crate's shadow off). A cost cut for a
     /// game client's crowds (the owner's ruling of 2026-11-29, Moonglow
-    /// Client's alone), not the game's rule: the client casts every
-    /// creature in a casting light's reach (`batch10_casting_lights`,
-    /// `creature_ring`). Off by default: the toolset casts every one.
+    /// Client's alone), not the game's rule: of twelve commoners round a
+    /// lamp, ten were read casting in the client and two could not be
+    /// read (`batch10_casting_lights`, `creature_ring`). Off by default: the
+    /// toolset casts every one.
     pub cap_creature_light_shadows: bool,
     /// Nothing is made apart while it is on ([`Renderer::hold_volumes`]).
     volumes_held: Arc<std::sync::atomic::AtomicBool>,
@@ -891,7 +1052,20 @@ pub struct Renderer {
     renames_made: u32,
     /// Instances' material values, numbered from 1 (0: none).
     value_sets: values::ValueSets,
-    samplers: HashMap<(bool, bool), wgpu::Sampler>,
+    samplers: HashMap<Sampling, wgpu::Sampler>,
+    /// The textures' anisotropy asked for ([`Renderer::set_anisotropy`]).
+    anisotropy: Anisotropy,
+    /// The anisotropy `samplers` and the materials' bind groups were made
+    /// with: [`Renderer::anisotropy`]'s, from the start of the frame after
+    /// it changed.
+    samplers_made_with: Anisotropy,
+    /// The game's programs' quality asked for
+    /// ([`Renderer::set_shader_quality`]).
+    shader_quality: ShaderQuality,
+    /// The quality the game's pipelines in `game_pipelines` were assembled
+    /// with: [`Renderer::shader_quality`]'s, from the start of the frame
+    /// after it changed.
+    programs_made_with: ShaderQuality,
     env_sampler: wgpu::Sampler,
     /// A frame's uniforms, bones, replaced vertices, particles, lights,
     /// batching and line scratch buffers: kept from frame to frame, for
@@ -929,6 +1103,9 @@ pub struct Renderer {
     /// in its own submission (`wgpu::Features::TIMESTAMP_QUERY`): how long
     /// the GPU takes over it, its encoding on the processor left out.
     pub frame_stamps: Option<(wgpu::QuerySet, u32)>,
+    /// A scene drawn into a caller's encoder and not yet submitted:
+    /// [`Gpu::submit`]'s count then ([`Renderer::render_targets_encoded`]).
+    encoded_at: Option<u64>,
     /// What the last frame drew.
     pub drawn: Drawn,
 }
@@ -986,6 +1163,18 @@ impl Cache {
             self.textures_bytes = self.textures_bytes.saturating_sub(prev.bytes);
         }
         self.textures_bytes += added;
+    }
+}
+
+/// A texture as `cache` keeps it, read as [`Renderer::texture`] reads it
+/// but nothing loaded (a material's textures are kept while it is): a lost
+/// picture's name ([`LOST_SUFFIX`]) finds its texture's.
+fn kept_texture(cache: &Cache, name: &str) -> Option<Arc<TextureEntry>> {
+    match cache.textures.get(name) {
+        Some(t) => t.clone(),
+        None => (name.strip_suffix(LOST_SUFFIX))
+            .and_then(|base| kept_texture(cache, base))
+            .and_then(|t| t.lost.clone()),
     }
 }
 
@@ -1139,6 +1328,16 @@ pub struct Drawn {
     /// the view's frame before).
     pub fills: usize,
     pub fills_sent: usize,
+    /// The slices of bones written for the game's skinned draws, a draw's
+    /// mesh's bones each (draws of one pose and one mesh share one), and
+    /// the bytes of bones sent to the GPU for them.
+    pub game_bone_slices: usize,
+    pub game_bone_bytes: usize,
+    /// The game's solid draws, sorted by pipeline and material, and
+    /// whether they were sorted on a thread of their own (from
+    /// `SORT_APART`, 2,048, of them).
+    pub game_solid: usize,
+    pub sorted_apart: bool,
 }
 
 /// A line's end ([`crate::Line`]), in world space.
@@ -1377,10 +1576,12 @@ fn load_texture(
                 alpha: false,
                 cut: false,
                 alpha_mean: 1.0,
+                own_mean: 1.0,
                 blending: txi.blending(),
                 env: None,
                 decal: false,
                 clamp: (true, true),
+                filtering: Filtering::Linear,
                 cube: true,
                 ripple: None,
                 water: false,
@@ -1398,7 +1599,34 @@ fn load_texture(
             texture_entry(gpu, name, gray, role, None).map(Arc::new)
         })
         .flatten();
-    texture_entry(gpu, name, t, role, lost)
+    let own_mean = own_image_mean(assets, name, palettes, &t);
+    Some(TextureEntry { own_mean, ..texture_entry(gpu, name, t, role, lost)? })
+}
+
+/// The alpha mean of the image of `name`'s own name where an MTR has that
+/// name too, 1 where there is none of either: what the client's static
+/// buckets put a mesh by whose bitmap names an MTR, in `client_render` on
+/// static cards with DDS images, the mean in the header, 2026-12-01
+/// (`see_through_fresh`: an image of 0.3 beside an MTR whose `texture0` has
+/// 0.9; `see_through_mtr`: an image of 0.7 whose MTR names it as its
+/// `texture0`, or none). `read` is what the name reads, its MTR followed:
+/// the image itself where the MTR names no other, else read apart.
+fn own_image_mean(
+    assets: &dyn Assets,
+    name: &str,
+    palettes: &crate::Palettes,
+    read: &crate::LoadedTexture,
+) -> f32 {
+    let (base, colors) = crate::assets::split_colors(name);
+    let mean = |t: &crate::LoadedTexture| client_alpha_mean(&t.texture, &t.txi, colors.is_some());
+    let Some(mtr) = assets.material(base) else { return 1.0 };
+    match &mtr.textures[0] {
+        Some(t) if !t.eq_ignore_ascii_case(base) => {
+            let own = assets.texture_kept(&crate::assets::plain_name(base), palettes);
+            own.as_ref().map_or(1.0, mean)
+        }
+        _ => mean(read),
+    }
 }
 
 /// The flat gray of a picture the rippling procedure loses
@@ -1452,6 +1680,7 @@ fn texture_entry(
         alpha,
         cut,
         alpha_mean,
+        own_mean: 1.0,
         gpu,
         blending: t.txi.blending(),
         // (Water reflects its `bumpyshinytexture`, as the game's shiny
@@ -1463,6 +1692,7 @@ fn texture_entry(
             .map(str::to_ascii_lowercase),
         decal: t.txi.decal(),
         clamp: t.txi.clamp(),
+        filtering: Filtering::of(&t.txi),
         ripple,
         water: t.txi.water(),
         lost,
@@ -2328,6 +2558,10 @@ impl Renderer {
             renames_made: 0,
             value_sets: Default::default(),
             samplers: HashMap::new(),
+            anisotropy: Anisotropy::default(),
+            samplers_made_with: Anisotropy::default(),
+            shader_quality: ShaderQuality::default(),
+            programs_made_with: ShaderQuality::default(),
             env_sampler,
             uniforms: Vec::new(),
             bones: Vec::new(),
@@ -2350,6 +2584,7 @@ impl Renderer {
             reader: None,
             textures_apart: false,
             frame_stamps: None,
+            encoded_at: None,
             drawn: Drawn::default(),
         }
     }
@@ -2378,6 +2613,97 @@ impl Renderer {
         self.game.clear();
         self.game_pipelines.clear();
         self.game_keys_pending.clear();
+    }
+
+    /// The textures' anisotropy from the next frame on (8× until set:
+    /// [`Anisotropy`]), by both shader paths, Moonglow's and the game's.
+    /// A change makes the textures' samplers and the materials' bind groups
+    /// again at the start of that frame; the textures, meshes and pipelines
+    /// are kept.
+    pub fn set_anisotropy(&mut self, anisotropy: Anisotropy) {
+        self.anisotropy = anisotropy;
+    }
+
+    /// The textures' anisotropy ([`Renderer::set_anisotropy`]).
+    pub fn anisotropy(&self) -> Anisotropy {
+        self.anisotropy
+    }
+
+    /// The quality the game's programs are assembled with from the next
+    /// frame on (High until set: [`ShaderQuality`]). A change assembles
+    /// them again at the start of that frame, and makes the pipelines of
+    /// a quality not drawn before (the programs compiled once, then read
+    /// from the shader cache); the textures, meshes and Moonglow's own
+    /// shaders are kept as they are.
+    pub fn set_shader_quality(&mut self, quality: ShaderQuality) {
+        self.shader_quality = quality;
+    }
+
+    /// The game's programs' quality ([`Renderer::set_shader_quality`]).
+    pub fn shader_quality(&self) -> ShaderQuality {
+        self.shader_quality
+    }
+
+    /// Where the shader quality was changed ([`Renderer::set_shader_quality`]):
+    /// the game's preamble takes it, and the pipelines found for the slots
+    /// (kept without the preamble) are let go of, to be found again with
+    /// it. Called at the start of `draw_scene`, as
+    /// [`Renderer::apply_anisotropy`] is.
+    fn apply_shader_quality(&mut self) {
+        if self.shader_quality == self.programs_made_with {
+            return;
+        }
+        self.programs_made_with = self.shader_quality;
+        self.game.set_quality(self.shader_quality.mode());
+        self.game_pipelines.clear();
+        self.game_keys_pending.clear();
+    }
+
+    /// Where the anisotropy was changed ([`Renderer::set_anisotropy`]):
+    /// the samplers made again, and every material's bind group, each
+    /// source's, in its place (the surfaces know them by it) with the
+    /// textures it bound, and the game's programs' groups let go of (made
+    /// again as they are drawn). Called at the start of `draw_scene`,
+    /// before anything binds a material: every way of drawing a frame
+    /// (`render`, `render_with_copies`, `render_targets`, and
+    /// `render_image` through it) goes through it.
+    fn apply_anisotropy(&mut self, gpu: &Gpu, assets: &dyn Assets) {
+        if self.anisotropy == self.samplers_made_with {
+            return;
+        }
+        self.samplers.clear();
+        self.samplers_made_with = self.anisotropy;
+        // (The source drawn from reads its textures as `material_group`
+        // does; the others' are kept in their caches with their materials:
+        // a texture let go of lets go of the materials that bound it.)
+        let current: Vec<(MaterialKey, u32)> =
+            self.cache.materials.iter().map(|(k, &slot)| (k.clone(), slot)).collect();
+        let mut remade = Vec::new();
+        for (key, slot) in current {
+            let textures: Vec<Option<Arc<TextureEntry>>> = (key.0.iter().enumerate())
+                .map(|(i, n)| {
+                    n.as_deref().and_then(|t| self.texture(gpu, assets, t, Role::of_slot(i)))
+                })
+                .collect();
+            let env = self.texture(gpu, assets, &key.1, Role::Picture);
+            remade.push((slot, key.2, textures, env));
+        }
+        for cache in self.caches.values() {
+            for (key, &slot) in &cache.materials {
+                let textures: Vec<Option<Arc<TextureEntry>>> = (key.0.iter())
+                    .map(|n| n.as_deref().and_then(|t| kept_texture(cache, t)))
+                    .collect();
+                remade.push((slot, key.2, textures, kept_texture(cache, &key.1)));
+            }
+        }
+        for (slot, sampling, textures, env) in remade {
+            let sampler = self.sampler(gpu, sampling);
+            let group = self.bind_material(gpu, &textures, env.as_ref(), &sampler);
+            if let Some(at) = self.groups.get_mut(slot as usize) {
+                *at = Some(group);
+            }
+        }
+        self.game.forget_material_groups();
     }
 
     /// Draws from `source` from now on ([`Assets::source`]): its cache
@@ -2719,41 +3045,7 @@ impl Renderer {
             .collect();
         let env = self.texture(gpu, assets, &key.1, Role::Picture);
         let sampler = self.sampler(gpu, key.2);
-        let (white, white_cube) = (self.white.clone(), self.white_cube.clone());
-        let view = |i: usize| textures[i].as_ref().map_or(&white.view, |t| &t.gpu.view);
-        let (env_view, cube_view) = match &env {
-            Some(t) if t.cube => (&white.view, &t.gpu.view),
-            Some(t) => (&t.gpu.view, &white_cube.view),
-            None => (&white.view, &white_cube.view),
-        };
-        let tex = |binding, view| wgpu::BindGroupEntry {
-            binding,
-            resource: wgpu::BindingResource::TextureView(view),
-        };
-        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("material"),
-            layout: &self.material_layout,
-            entries: &[
-                tex(0, view(0)),
-                tex(1, env_view),
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.env_sampler),
-                },
-                tex(4, view(1)),
-                tex(5, view(2)),
-                tex(6, view(3)),
-                tex(7, view(4)),
-                tex(8, view(5)),
-                tex(9, cube_view),
-                tex(10, view(6)),
-                tex(11, view(7)),
-            ],
-        });
+        let group = self.bind_material(gpu, &textures, env.as_ref(), &sampler);
         let at = if let Some(slot) = self.free_materials.pop() {
             self.groups[slot as usize] = Some(group);
             self.material_keys[slot as usize] = Some(key.clone());
@@ -2768,6 +3060,54 @@ impl Renderer {
         };
         self.cache.materials.insert(key.clone(), at);
         at
+    }
+
+    /// A material's bind group: its slots' `textures` (white where none),
+    /// its environment map `env` (a picture or a cube) and `sampler`.
+    fn bind_material(
+        &self,
+        gpu: &Gpu,
+        textures: &[Option<Arc<TextureEntry>>],
+        env: Option<&Arc<TextureEntry>>,
+        sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        let (white, white_cube) = (&self.white, &self.white_cube);
+        let view = |i: usize| {
+            textures.get(i).and_then(Option::as_ref).map_or(&white.view, |t| &t.gpu.view)
+        };
+        let (env_view, cube_view) = match env {
+            Some(t) if t.cube => (&white.view, &t.gpu.view),
+            Some(t) => (&t.gpu.view, &white_cube.view),
+            None => (&white.view, &white_cube.view),
+        };
+        let tex = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("material"),
+            layout: &self.material_layout,
+            entries: &[
+                tex(0, view(0)),
+                tex(1, env_view),
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&self.env_sampler),
+                },
+                tex(4, view(1)),
+                tex(5, view(2)),
+                tex(6, view(3)),
+                tex(7, view(4)),
+                tex(8, view(5)),
+                tex(9, cube_view),
+                tex(10, view(6)),
+                tex(11, view(7)),
+            ],
+        })
     }
 
     /// An environment map's number (0: none).
@@ -2957,9 +3297,9 @@ impl Renderer {
         }
         let tex = read[0].clone();
         let bound: [bool; SLOTS] = std::array::from_fn(|i| read[i].is_some());
-        let (blending, env, decal, clamp, has_alpha, cut) = match &tex {
-            Some(t) => (t.blending, t.env.clone(), t.decal, t.clamp, t.alpha, t.cut),
-            None => (Blending::Default, None, false, (false, false), false, false),
+        let (blending, env, decal, sampling, has_alpha, cut) = match &tex {
+            Some(t) => (t.blending, t.env.clone(), t.decal, (t.clamp, t.filtering), t.alpha, t.cut),
+            None => (Blending::Default, None, false, Sampling::default(), false, false),
         };
         // A cut-out by the TXI of the name the mesh binds: where its bitmap
         // names an MTR, the MTR's TXI (`name.txi` beside `name.mtr`), not
@@ -3024,8 +3364,11 @@ impl Renderer {
         let env = env.unwrap_or_else(area).to_ascii_lowercase();
         let env_cube =
             self.texture_read(gpu, assets, &env, Role::Picture).ok()?.is_some_and(|t| t.cube);
-        let key: MaterialKey =
-            (std::array::from_fn(|i| if bound[i] { names[i].clone() } else { None }), env, clamp);
+        let key: MaterialKey = (
+            std::array::from_fn(|i| if bound[i] { names[i].clone() } else { None }),
+            env,
+            sampling,
+        );
         let hint = slots.normal_variant;
         let water = tex.as_ref().is_some_and(|t| t.water);
         let water_env = water.then(|| area().to_ascii_lowercase());
@@ -3055,13 +3398,12 @@ impl Renderer {
             water: tex.as_ref().is_some_and(|t| t.water),
             has_alpha,
             // (Where its bitmap names an MTR, the client's static buckets
-            // take the bitmap's own texture, which has no picture: 1,
+            // take the image of the bitmap's own name, and 1 where there is
+            // none: `see_through_fresh`, `see_through_mtr` (2026-12-01),
             // `batch10_static_against_soft`.)
-            alpha_mean: if bitmap_names_mtr {
-                1.0
-            } else {
-                tex.as_ref().map_or(1.0, |t| t.alpha_mean)
-            },
+            alpha_mean: tex
+                .as_ref()
+                .map_or(1.0, |t| if bitmap_names_mtr { t.own_mean } else { t.alpha_mean }),
             reflects,
             // (An environment-mapped texture's alpha is its reflectivity.)
             cut: cut && !env_mapped,
@@ -3256,23 +3598,13 @@ impl Renderer {
         }
     }
 
-    fn sampler(&mut self, gpu: &Gpu, clamp: (bool, bool)) -> wgpu::Sampler {
+    /// A material's sampler, with the anisotropy the frame's samplers are
+    /// made with ([`Renderer::apply_anisotropy`]).
+    fn sampler(&mut self, gpu: &Gpu, sampling: Sampling) -> wgpu::Sampler {
+        let anisotropy = self.samplers_made_with;
         self.samplers
-            .entry(clamp)
-            .or_insert_with(|| {
-                let mode =
-                    |c| if c { wgpu::AddressMode::ClampToEdge } else { wgpu::AddressMode::Repeat };
-                gpu.device.create_sampler(&wgpu::SamplerDescriptor {
-                    label: Some("texture"),
-                    address_mode_u: mode(clamp.0),
-                    address_mode_v: mode(clamp.1),
-                    mag_filter: wgpu::FilterMode::Linear,
-                    min_filter: wgpu::FilterMode::Linear,
-                    mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                    anisotropy_clamp: 8,
-                    ..Default::default()
-                })
-            })
+            .entry(sampling)
+            .or_insert_with(|| gpu.device.create_sampler(&sampler_descriptor(sampling, anisotropy)))
             .clone()
     }
 
@@ -3295,7 +3627,9 @@ impl Renderer {
         depth: &wgpu::TextureView,
         size: (u32, u32),
     ) {
-        self.draw_scene(gpu, assets, scene, camera, target, resolve, depth, size, None, false);
+        self.draw_scene(
+            gpu, assets, scene, camera, target, resolve, depth, size, None, false, None,
+        );
     }
 
     /// [`Renderer::render`] with framebuffer copies of `target`'s size
@@ -3326,6 +3660,7 @@ impl Renderer {
             size,
             Some(copies),
             false,
+            None,
         );
     }
 
@@ -3351,7 +3686,76 @@ impl Renderer {
             targets.size,
             Some(&targets.copies),
             true,
+            None,
         );
+    }
+
+    /// [`Renderer::render_targets`], drawn into `encoder` (the frame's own,
+    /// which the caller goes on to encode into: an interface over the
+    /// picture, the present) and not submitted: one submission for the
+    /// frame, with [`crate::present::Frame::present_encoded`].
+    ///
+    /// The scene's values are written to the queue as it is drawn, and
+    /// reach the GPU with the next submission: submit `encoder` through
+    /// [`Gpu::submit`] (or `Frame::present_encoded`, which does) before
+    /// another scene is drawn through this renderer, or that scene's
+    /// values are this one's. A caller that drops `encoder` unsubmitted
+    /// calls [`Renderer::encoder_dropped`] before drawing again: the
+    /// shadow maps drawn into it are kept as drawn otherwise.
+    ///
+    /// What the renderer checks is the device's count of submissions
+    /// through [`Gpu::submit`], not this encoder's: the next scene drawn
+    /// with none since panics in a debug build (and draws its shadow maps
+    /// again in a release build). A submission of anything else on the
+    /// device in between (another renderer's scene, another window's
+    /// present) passes the check, so it catches a caller that draws two
+    /// scenes in a row with no submission, not every encoder left
+    /// unsubmitted.
+    pub fn render_targets_encoded(
+        &mut self,
+        gpu: &Gpu,
+        assets: &dyn Assets,
+        scene: &Scene,
+        camera: &Camera,
+        targets: &Targets,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        self.draw_scene(
+            gpu,
+            assets,
+            scene,
+            camera,
+            targets.render_view(),
+            targets.resolve_view(),
+            &targets.depth,
+            targets.size,
+            Some(&targets.copies),
+            true,
+            Some(encoder),
+        );
+    }
+
+    /// The encoder of the last [`Renderer::render_targets_encoded`]
+    /// dropped unsubmitted: the shadow maps drawn into it, which never
+    /// reached the GPU, are drawn again with the next scene, and the next
+    /// scene drawn does not panic.
+    pub fn encoder_dropped(&mut self) {
+        if self.encoded_at.take().is_some() {
+            self.forget_drawn();
+        }
+    }
+
+    /// The kept shadow maps (every view's sun map, the lights' atlas)
+    /// held as nothing.
+    fn forget_drawn(&mut self) {
+        for view in self.views.each_mut() {
+            if let Some(sun) = &mut view.sun {
+                sun.forget();
+            }
+        }
+        if let Some(maps) = &mut self.shadow_maps {
+            maps.forget_lights();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3367,7 +3771,26 @@ impl Renderer {
         size: (u32, u32),
         copies: Option<&crate::framebuffer::Copies>,
         stable_targets: bool,
+        given: Option<&mut wgpu::CommandEncoder>,
     ) {
+        // (A scene drawn into a caller's encoder reads what this one is
+        // about to write to the queue, unless its encoder was submitted
+        // first: [`Renderer::render_targets_encoded`].)
+        // (Nothing submitted on the device since: the encoder is still
+        // the caller's, or was dropped, and what it drew into the kept
+        // shadow maps never reached them.)
+        if let Some(at) = self.encoded_at.take() {
+            let submitted = gpu.submits() > at;
+            debug_assert!(
+                submitted,
+                "a scene drawn through this renderer before the encoder of the scene drawn \
+                 into it (render_targets_encoded) was submitted through Gpu::submit or \
+                 Frame::present_encoded"
+            );
+            if !submitted {
+                self.forget_drawn();
+            }
+        }
         // (What was kept for views whose targets are gone, let go of: a
         // view made again at another size.)
         for gone in self.views.take_gone() {
@@ -3377,6 +3800,8 @@ impl Renderer {
         self.begin_kept();
         self.use_source(assets.source());
         self.let_go_of_stale_textures();
+        self.apply_anisotropy(gpu, assets);
+        self.apply_shader_quality();
         if let Some(v) = &mut self.volumes {
             v.meshes.begin(self.kept.now);
         }
@@ -3866,6 +4291,12 @@ impl Renderer {
                                 texture_matrix: texture_turn(inst, mat),
                                 blend_mode: 0,
                                 particle_softness: 0.0,
+                                skin: mesh.skin.as_ref().map(|_| {
+                                    (
+                                        std::ptr::from_ref(pose) as usize,
+                                        std::ptr::from_ref(mesh) as usize,
+                                    )
+                                }),
                             };
                             timed += usize::from(p.timed);
                             let geometry = crate::game::Geometry::Mesh(mesh);
@@ -4163,6 +4594,10 @@ impl Renderer {
             sun_casters: shadow_plan.as_ref().map_or(0, |p| p.casters.len()),
             light_shadows: light_plan.as_ref().map_or(0, |p| p.lights.len()),
             lights_chosen: reach_cache.made,
+            game_bone_slices: self.game.bones_written().0,
+            game_bone_bytes: self.game.bones_written().1,
+            game_solid: game_draws.len(),
+            sorted_apart: game_draws.len() >= SORT_APART,
             ..Drawn::default()
         };
         // Opaque (in the order they came), then blended back to front
@@ -4510,12 +4945,13 @@ impl Renderer {
                 None => {
                     // (Its picture read as a particle's first, so that
                     // the material finds it kept as stored.)
-                    if let Some(t) = b.texture.as_deref() {
-                        self.texture(gpu, assets, t, Role::Particle);
-                    }
+                    let picture = b.texture.as_deref();
+                    let picture =
+                        picture.and_then(|t| self.texture(gpu, assets, t, Role::Particle));
+                    let filtering = picture.map_or(Filtering::Linear, |t| t.filtering);
                     let mut names: [Option<String>; SLOTS] = Default::default();
                     names[0] = b.texture.clone();
-                    let key: MaterialKey = (names, "chrome1".into(), (false, false));
+                    let key: MaterialKey = (names, "chrome1".into(), ((false, false), filtering));
                     let group = self.material_group(gpu, assets, &key);
                     self.cache.particle_materials.insert(b.texture.clone(), group);
                     group
@@ -4751,10 +5187,16 @@ impl Renderer {
             }
         }
         let bg = scene.background;
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        // (The caller's encoder, submitted by the caller; else one of its
+        // own, submitted at the end.)
+        let mut own = None;
+        let mut encoder: &mut wgpu::CommandEncoder = match given {
+            Some(encoder) => encoder,
+            None => own.insert(gpu.device.create_command_encoder(&Default::default())),
+        };
         let stamps = self.frame_stamps.take();
         if let Some((queries, i)) = &stamps {
-            stamp(&mut encoder, queries, *i);
+            stamp(encoder, queries, *i);
         }
         // The shadow maps, before the scene (none for the volumes).
         let volumes = self.shadow_volumes;
@@ -4767,10 +5209,10 @@ impl Renderer {
             let maps =
                 self.shadow_maps.get_or_insert_with(|| crate::shadow::ShadowMaps::new(&gpu.device));
             if let Some(plan) = &shadow_plan {
-                self.drawn.sun_map_drawn = maps.cast(gpu, &mut encoder, plan, &mut kept_view.sun);
+                self.drawn.sun_map_drawn = maps.cast(gpu, encoder, plan, &mut kept_view.sun);
             }
             if let Some(plan) = &light_plan {
-                self.drawn.light_maps_drawn = maps.cast_lights(gpu, &mut encoder, plan);
+                self.drawn.light_maps_drawn = maps.cast_lights(gpu, encoder, plan);
             }
         }
         {
@@ -4782,7 +5224,7 @@ impl Renderer {
             // resolved after.)
             let mut shadowed = !shadowing;
             let resolve_now = if shadowed { first_resolve } else { None };
-            let mut pass = scene_pass(&mut encoder, target, resolve_now, depth, Some(bg));
+            let mut pass = scene_pass(encoder, target, resolve_now, depth, Some(bg));
             pass.set_bind_group(0, frame_group, &[]);
             let mut copied = copying.is_none();
             // (A pipeline or a material that is the last draw's stays as
@@ -4932,7 +5374,7 @@ impl Renderer {
                     pass = Self::copy_framebuffer(
                         self.copier.as_ref(),
                         gpu,
-                        &mut encoder,
+                        encoder,
                         copying,
                         (target, resolve, depth),
                         stable_targets.then_some(&mut kept_view.copy_group),
@@ -5004,7 +5446,7 @@ impl Renderer {
                 pass = Self::copy_framebuffer(
                     self.copier.as_ref(),
                     gpu,
-                    &mut encoder,
+                    encoder,
                     copying,
                     (target, resolve, depth),
                     stable_targets.then_some(&mut kept_view.copy_group),
@@ -5111,9 +5553,14 @@ impl Renderer {
             }
         }
         if let Some((queries, i)) = &stamps {
-            stamp(&mut encoder, queries, i + 1);
+            stamp(encoder, queries, i + 1);
         }
-        gpu.queue.submit([encoder.finish()]);
+        match own {
+            Some(own) => {
+                gpu.submit([own.finish()]);
+            }
+            None => self.encoded_at = Some(gpu.submits()),
+        }
         drop(draws);
         (self.uniforms, self.bones, self.dynamic) = (uniforms, bones, dynamic);
         (self.starts, self.order) = (starts, order);
@@ -5709,6 +6156,98 @@ mod tests {
     use super::{LOST_RIPPLE_GRAY, procedure_picture, ripple_of};
     use glam::{Mat4, Vec3};
 
+    /// With the anisotropy left unset, a material's sampler is made as it
+    /// was before the setting (8× where it filters linearly in all three,
+    /// one sample elsewhere), field for field: the pictures are today's.
+    #[test]
+    fn unset_anisotropy_makes_today_s_samplers() {
+        use super::{Anisotropy, Filtering, sampler_descriptor};
+        use wgpu::{AddressMode, FilterMode as F, MipmapFilterMode as M};
+        assert_eq!(Anisotropy::default(), Anisotropy::X8);
+        let kinds = [
+            (Filtering::Linear, F::Linear, F::Linear, M::Linear, 8),
+            (Filtering::Nearest, F::Nearest, F::Nearest, M::Nearest, 1),
+            (Filtering::NearestFar, F::Linear, F::Nearest, M::Nearest, 1),
+        ];
+        let mode = |c| if c { AddressMode::ClampToEdge } else { AddressMode::Repeat };
+        for clamp in [(false, false), (true, false), (false, true), (true, true)] {
+            for (filtering, mag_filter, min_filter, mipmap_filter, anisotropy_clamp) in kinds {
+                // (What `Renderer::sampler` made before the setting.)
+                let today = wgpu::SamplerDescriptor {
+                    label: Some("texture"),
+                    address_mode_u: mode(clamp.0),
+                    address_mode_v: mode(clamp.1),
+                    mag_filter,
+                    min_filter,
+                    mipmap_filter,
+                    anisotropy_clamp,
+                    ..Default::default()
+                };
+                let made = sampler_descriptor((clamp, filtering), Anisotropy::default());
+                assert_eq!(format!("{made:?}"), format!("{today:?}"), "{clamp:?} {filtering:?}");
+            }
+        }
+    }
+
+    /// Each anisotropy reaches the sampler of a texture filtered linearly
+    /// in all three, and no other (wgpu refuses it there); the game's
+    /// settings.tml modes name the five values and nothing else.
+    #[test]
+    fn each_anisotropy_reaches_the_linear_sampler_alone() {
+        use super::{Anisotropy, Filtering, sampler_descriptor};
+        use wgpu::{FilterMode as F, MipmapFilterMode as M};
+        assert_eq!(Anisotropy::ALL.map(Anisotropy::clamp), [1, 2, 4, 8, 16]);
+        for a in Anisotropy::ALL {
+            for clamp in [(false, false), (true, true)] {
+                let linear = sampler_descriptor((clamp, Filtering::Linear), a);
+                assert_eq!(linear.anisotropy_clamp, a.clamp(), "{a:?}");
+                assert_eq!(
+                    (linear.mag_filter, linear.min_filter, linear.mipmap_filter),
+                    (F::Linear, F::Linear, M::Linear),
+                    "{a:?}"
+                );
+                for f in [Filtering::Nearest, Filtering::NearestFar] {
+                    let other = sampler_descriptor((clamp, f), a);
+                    assert_eq!(other.anisotropy_clamp, 1, "{a:?} {f:?}");
+                }
+            }
+        }
+        for mode in [1, 2, 4, 8, 16] {
+            assert_eq!(Anisotropy::from_mode(mode).map(Anisotropy::clamp), Some(mode));
+        }
+        for mode in [0, 3, 5, 10, 12, 32, u16::MAX] {
+            assert_eq!(Anisotropy::from_mode(mode), None, "{mode}");
+        }
+    }
+
+    /// The shader quality left unset is the quality the game's programs
+    /// were always assembled with (the preamble's default, 2), so their
+    /// text is today's; each value reaches the preamble's
+    /// `SHADER_QUALITY_MODE`; the game's settings.tml strings name them.
+    #[test]
+    fn each_shader_quality_reaches_the_preamble_and_unset_is_today_s() {
+        use super::ShaderQuality;
+        use mg_shader::{Preamble, Stage};
+        let today = Preamble { keyholing: false, ..Preamble::default() };
+        assert_eq!(ShaderQuality::default(), ShaderQuality::High);
+        assert_eq!(ShaderQuality::default().mode(), today.quality);
+        assert_eq!(ShaderQuality::ALL.map(ShaderQuality::mode), [0, 1, 2]);
+        for q in ShaderQuality::ALL {
+            let preamble = Preamble { quality: q.mode(), ..today.clone() };
+            for stage in [Stage::Vertex, Stage::Fragment] {
+                let text = preamble.text(stage);
+                let line = format!("#define SHADER_QUALITY_MODE {}\n", q.mode());
+                assert!(text.contains(&line), "{q:?} {stage:?}: {text}");
+                assert_eq!(text == today.text(stage), q == ShaderQuality::High, "{q:?}");
+            }
+        }
+        assert_eq!(ShaderQuality::from_setting("High Quality"), ShaderQuality::High);
+        assert_eq!(ShaderQuality::from_setting(" Performance "), ShaderQuality::Performance);
+        for other in ["Medium", "Minimal", "", "high quality"] {
+            assert_eq!(ShaderQuality::from_setting(other), ShaderQuality::Minimal, "{other:?}");
+        }
+    }
+
     /// The sky and its fade test no depth and write none, and no other pass
     /// is so (what a farther mesh that shows through a nearer one on RADV
     /// came from; a picture can't hold it, needing that driver).
@@ -5791,6 +6330,52 @@ mod tests {
             .to_vec();
         assert!(order.is_sorted_by(|a, b| a < b), "{order:?}");
         assert_eq!(see_through_order(false, Some(1.0)), super::UNORDERED);
+    }
+
+    /// The mean of the image of a name an MTR has too: that image's, read
+    /// without the MTR (a BioWare DDS's header, else a TXI's `alphamean`);
+    /// 1 without one, or without an MTR of the name; what the name reads
+    /// where the MTR names no other image.
+    #[test]
+    fn a_bitmap_s_own_image_s_mean_beside_its_mtr() {
+        use super::own_image_mean;
+        use crate::{Assets, LoadedTexture};
+        use mg_image::{mtr::Mtr, txi::Txi};
+        struct A(Option<&'static str>, bool);
+        fn loaded(mean: f32, header: Option<f32>) -> LoadedTexture {
+            let data = vec![9, 9, 9, 255];
+            let t = mg_image::Rgba { width: 1, height: 1, data }.into_texture(true);
+            LoadedTexture {
+                texture: mg_image::Texture { alpha_mean: header, ..t },
+                txi: Txi::parse(format!("alphamean {mean}").as_bytes()),
+            }
+        }
+        impl Assets for A {
+            fn texture(&self, name: &str) -> Option<LoadedTexture> {
+                // (The image: its header's mean, over its TXI's.)
+                (name == "m!" && self.1).then(|| loaded(0.2, Some(0.6)))
+            }
+            fn material(&self, name: &str) -> Option<Mtr> {
+                name.eq_ignore_ascii_case("m")
+                    .then(|| Mtr::parse(self.0?.as_bytes()).into())
+                    .flatten()
+            }
+        }
+        let read = loaded(0.9, None);
+        let mean = |a: A| own_image_mean(&a, "m", &crate::Palettes::default(), &read);
+        assert_eq!(mean(A(Some("texture0 skin\n"), true)), 0.6);
+        assert_eq!(mean(A(Some("texture0 skin\n"), false)), 1.0);
+        assert_eq!(mean(A(Some(""), true)), 0.9, "what it reads is its image");
+        assert_eq!(mean(A(Some("texture0 M\n"), true)), 0.9, "itself named");
+        let a = A(Some("texture0 m\n"), true);
+        let capital = own_image_mean(&a, "M", &crate::Palettes::default(), &read);
+        assert_eq!(capital, 0.9, "itself named, in capitals");
+        assert_eq!(mean(A(None, true)), 1.0, "no MTR");
+        // (In PLT colors, as our own rule takes it: the client was not seen.)
+        let colored = mg_image::plt::colored_name("m", [1; 10]);
+        let a = A(Some("texture0 skin\n"), true);
+        let mean = own_image_mean(&a, &colored, &crate::Palettes::default(), &read);
+        assert_eq!(mean, 0.5, "in colors");
     }
 
     /// The sky is around the camera at the ground's level (0 here: the

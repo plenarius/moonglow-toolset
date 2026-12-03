@@ -88,6 +88,7 @@ mod outliner;
 mod outside;
 pub mod paint_mode;
 pub mod palette_categories;
+pub mod palette_delete;
 pub mod palette_view;
 pub mod param_sets;
 pub mod plugin_events;
@@ -105,6 +106,7 @@ mod report_table;
 mod ro_gff;
 pub mod row_copy;
 pub mod saved;
+pub mod script_field;
 mod script_layout;
 pub mod script_nav;
 mod script_panels;
@@ -627,6 +629,9 @@ pub enum Action {
     DeleteResource(ResKey),
     /// Deletes resources of the module, as one step.
     DeleteResources(Vec<ResKey>),
+    /// Deletes resources of the module and the objects placed from the
+    /// blueprints among them (but in areas read-only here), as one step.
+    DeleteResourcesAndInstances(Vec<ResKey>),
     /// Renames a blueprint (and points its editor at the new name).
     RenameBlueprint {
         from: ResKey,
@@ -924,10 +929,10 @@ pub struct Moonglow {
     /// F6 came to a conversation's panel: its first field takes the
     /// keyboard's focus as it is drawn (M4's U14).
     pub(crate) dialog_panel_focus: Option<palette_view::Keys>,
-    /// The height a conversation's Conversation panel's rows took as it
-    /// was drawn last in a section of its own: its section's least height
+    /// The heights each conversation's Conversation panel's rows took as
+    /// they were drawn last in a section of their own: its section's least height
     /// (`dialog_view::conversation_least`, M4's U14 review).
-    pub(crate) dialog_conversation_height: f32,
+    pub(crate) dialog_conversation_heights: HashMap<ResKey, f32>,
     /// The New Conversation window's name.
     pub new_dialog: Option<String>,
     /// Where the New Conversation window's conversation goes when made from
@@ -1006,6 +1011,11 @@ pub struct Moonglow {
     /// The 2DAs open in the table editor.
     pub tables: Vec<table_view::TableDoc>,
     pub(crate) next_table: u32,
+    /// The 2DA tables' bookmarked rows, kept for the session alone (never
+    /// in the settings): by what each table is kept by
+    /// (`table_view::bookmarks_key`), so a table closed and opened again
+    /// in the same run has them again.
+    pub(crate) table_bookmarks: std::collections::HashMap<String, Vec<usize>>,
     /// The Open 2DA window.
     pub open_table: Option<table_view::OpenTable>,
     pub(crate) next_hak: u32,
@@ -1321,6 +1331,10 @@ pub struct Moonglow {
     pub area_focus: Option<(mg_core::ResRef, mg_area::ObjectKind, usize)>,
     /// The area whose view goes to the start location when next drawn.
     pub(crate) start_focus: Option<mg_core::ResRef>,
+    /// The area whose view selects the start location when next drawn
+    /// (the module tree's Start Location row, its tab not open), and
+    /// whether Adjust Location opens for it then.
+    pub(crate) start_pick: Option<(mg_core::ResRef, bool)>,
     /// The References tab.
     pub references: references::References,
     /// The text field typed in since it got the keyboard: Undo and Redo
@@ -1401,6 +1415,12 @@ pub struct Moonglow {
     pub model_export: Option<model_view::ModelExport>,
     /// The Update Instances window.
     pub update_draft: Option<bulk::UpdateDraft>,
+    /// The palette's Delete Blueprint window (objects are placed from
+    /// the blueprints).
+    pub palette_delete: Option<palette_delete::DeleteDraft>,
+    /// The objects placed from the blueprints a Delete window asks about,
+    /// for those blueprints and the module as it was (identity, revision).
+    pub(crate) delete_found: Option<(Vec<ResKey>, (u64, u64), palette_delete::Found)>,
     /// The Edit Areas Together window: the areas being chosen.
     pub(crate) area_chooser: Option<area_props::AreaChooser>,
     /// Find and Replace Text's form and the strings it found (Search
@@ -1468,6 +1488,16 @@ pub struct Moonglow {
     pub var_preview: Vec<(ResKey, mg_edit::GffPath, Vec<mg_gff::Struct>)>,
     pub(crate) var_preview_next: Vec<(ResKey, mg_edit::GffPath, Vec<mg_gff::Struct>)>,
     pub picker: Option<widgets::Picker>,
+    /// Select Resource for a script field, or Save Resource for an
+    /// untitled script, while it is open (`script_field`).
+    pub script_picker: Option<script_field::ScriptPicker>,
+    /// The script drop lists' names, and what they were made from.
+    pub(crate) script_names: Option<script_field::NamesKept>,
+    /// The untitled scripts being edited: what each one's Save fills.
+    pub(crate) untitled: HashMap<ResKey, script_field::Untitled>,
+    /// A game's or a hak's script Edit was clicked for, while its
+    /// warning is asked (`script_field`).
+    pub game_script_ask: Option<ResKey>,
     /// Resources chosen in the picker, by the field that asked.
     pub(crate) picked: HashMap<egui::Id, mg_core::ResRef>,
     /// Resources open in read-only viewers, parsed once.
@@ -1613,6 +1643,9 @@ pub struct Moonglow {
     pub(crate) tree_objects_anchor: Option<tree::Anchor>,
     /// The area view's selection as the module tree last saw it.
     pub(crate) tree_seen_selection: Option<(mg_core::ResRef, Vec<tree::Placed>)>,
+    /// The area whose view had the start location selected, as the module
+    /// tree last saw it (`tree::follow_selection`).
+    pub(crate) tree_seen_start: Option<mg_core::ResRef>,
     /// Objects to select in an area's view once it is open (the module
     /// tree's Go To on several).
     pub(crate) area_select: Option<(mg_core::ResRef, Vec<tree::Placed>)>,
@@ -1908,7 +1941,7 @@ impl Moonglow {
             dialog_clip: None,
             dialog_search_forward: None,
             dialog_panel_focus: None,
-            dialog_conversation_height: 0.0,
+            dialog_conversation_heights: HashMap::new(),
             new_dialog: None,
             new_dialog_for: None,
             script_tools: script_tools::ScriptTools::default(),
@@ -1919,6 +1952,10 @@ impl Moonglow {
             nui_checks_forward: Vec::new(),
             nui_widened: HashMap::new(),
             script_save_as: None,
+            script_picker: None,
+            script_names: None,
+            untitled: HashMap::new(),
+            game_script_ask: None,
             new_script: None,
             script_wizard: None,
             viewport: None,
@@ -1940,6 +1977,7 @@ impl Moonglow {
             next_hak: 0,
             tables: Vec::new(),
             next_table: 0,
+            table_bookmarks: Default::default(),
             open_table: None,
             hak_list: Default::default(),
             suggested_hak: None,
@@ -2021,6 +2059,7 @@ impl Moonglow {
             find_instance: None,
             area_focus: None,
             start_focus: None,
+            start_pick: None,
             references: Default::default(),
             text_typed: None,
             command_after_text: None,
@@ -2043,6 +2082,8 @@ impl Moonglow {
             waypoint_tags: Default::default(),
             lights_kept: Default::default(),
             update_draft: None,
+            palette_delete: None,
+            delete_found: None,
             export_dir: None,
             model_export: None,
             open_models: Vec::new(),
@@ -2144,6 +2185,7 @@ impl Moonglow {
             tree_objects: None,
             tree_objects_anchor: None,
             tree_seen_selection: None,
+            tree_seen_start: None,
             area_select: None,
             area_adjust: None,
             scaling: None,
@@ -2872,6 +2914,7 @@ impl Moonglow {
         prefabs::save_window(self, ui.ctx());
         palette_categories::window(self, ui.ctx());
         bulk::update_window(self, ui.ctx());
+        palette_delete::window(self, ui.ctx());
         side_doc::closing_window(self, ui.ctx());
         table_view::open_table_ui(self, ui.ctx());
         hak_view::adding_window(self, ui.ctx());
@@ -5390,7 +5433,7 @@ impl Moonglow {
     /// new module never saved.
     pub fn has_unsaved_work(&self) -> bool {
         self.ws.as_ref().is_some_and(|ws| ws.is_modified() || ws.module.location.is_none())
-            || self.scripts.values().any(|b| b.is_dirty())
+            || self.scripts.values().any(|b| b.module_dirty())
             || self.talk.as_ref().is_some_and(|t| t.is_dirty() && t.editable())
             || self.side_unsaved()
     }
@@ -5400,7 +5443,7 @@ impl Moonglow {
     fn only_side_unsaved(&self) -> bool {
         let module =
             self.ws.as_ref().is_some_and(|ws| ws.is_modified() || ws.module.location.is_none())
-                || self.scripts.values().any(|b| b.is_dirty())
+                || self.scripts.values().any(|b| b.module_dirty())
                 || self.talk.as_ref().is_some_and(|t| t.is_dirty() && t.editable());
         !module && self.side_unsaved()
     }
@@ -5411,8 +5454,11 @@ impl Moonglow {
     /// (`side_doc::closing_window`; Cancel drops it). With none to ask
     /// of, `then` now.
     fn ask_side_docs(&mut self, then: Action) {
-        let tabs: Vec<Tab> =
+        let mut tabs: Vec<Tab> =
             self.side_docs().filter(|d| d.has_unsaved()).map(|d| d.tab()).collect();
+        // (An untitled script typed in: asked of too, as the module's Save
+        // does not save it.)
+        tabs.extend(self.untitled_unsaved().map(Tab::Script));
         for tab in &tabs {
             self.may_close_side(tab);
         }
@@ -5606,6 +5652,7 @@ impl Moonglow {
         self.scripts.clear();
         // (The module's own 2DAs too: kept, the next module's Save would
         // write them into it, and it would look changed from the start.)
+        table_view::keep_all_bookmarks(self);
         self.tables.retain(|d| d.home != table_view::Home::Module);
         // (`nwscript.nss` too: Options' reload closes the module, and
         // another install has its own.)
@@ -5662,6 +5709,8 @@ impl Moonglow {
         self.new_script = None;
         self.script_save_as = None;
         self.update_draft = None;
+        self.palette_delete = None;
+        self.delete_found = None;
         self.area_chooser = None;
         self.publish = None;
         self.attach = None;
@@ -5690,6 +5739,7 @@ impl Moonglow {
         self.tree_objects = None;
         self.tree_objects_anchor = None;
         self.tree_seen_selection = None;
+        self.tree_seen_start = None;
         self.tree_cursor = None;
         self.tree_cursor_moved = false;
         self.tree_fold = None;
@@ -6542,8 +6592,9 @@ impl Moonglow {
             Action::EditScript { name, condition } => self.edit_script(name, condition),
             Action::DeleteDialog(k) => self.confirm_delete = Some(vec![k]),
             Action::DeleteChosenDialog(keys) => self.confirm_delete = Some(keys),
-            Action::DeleteResource(k) => self.delete_resources(&[k]),
-            Action::DeleteResources(keys) => self.delete_resources(&keys),
+            Action::DeleteResource(k) => self.delete_resources(&[k], false),
+            Action::DeleteResources(keys) => self.delete_resources(&keys, false),
+            Action::DeleteResourcesAndInstances(keys) => self.delete_resources(&keys, true),
             Action::CompileScripts => self.compile_scripts(),
             Action::CompileModels => self.compile_models(),
             Action::Verify => self.verify(),
@@ -6801,7 +6852,7 @@ impl Moonglow {
             return Vec::new();
         }
         let mut edits = Vec::new();
-        for (key, buf) in self.scripts.iter_mut().filter(|(_, b)| b.is_dirty()) {
+        for (key, buf) in self.scripts.iter_mut().filter(|(_, b)| b.module_dirty()) {
             edits.push(mg_edit::Edit::SetResource { key: *key, data: Some(buf.mark_saved()) });
             if let Some(w) = buf.unwritable(*key) {
                 self.log.warn(w);
