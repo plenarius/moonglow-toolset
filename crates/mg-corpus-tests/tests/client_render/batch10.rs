@@ -143,7 +143,7 @@ fn cards_model(name: &str, cards: &[(String, [f32; 3], String, Card)]) -> String
 /// `fswater` laying half green over the framebuffer's copy, opaque: a
 /// card's color behind the water shows through it where the card was drawn
 /// before the water.
-fn water_fs(base: &GameData) -> String {
+pub(super) fn water_fs(base: &GameData) -> String {
     patched(
         &program(base, "fswater"),
         "\tgl_FragColor = FragmentColor;\n}",
@@ -155,12 +155,12 @@ fn water_fs(base: &GameData) -> String {
 /// The slots of the pairs, the nearer card's place: eight columns 2 m
 /// apart, three rows 4 m apart (the farther card 0.5 m east and north of
 /// it), as `batch9`'s.
-fn slot(i: usize) -> [f32; 2] {
+pub(super) fn slot(i: usize) -> [f32; 2] {
     [13.0 + 2.0 * (i % 8) as f32, 23.0 + 4.0 * (i / 8) as f32]
 }
 
 /// Where a pair's farther card stands from its nearer.
-const FAR: [f32; 2] = [0.5, 0.5];
+pub(super) const FAR: [f32; 2] = [0.5, 0.5];
 
 /// The pixels where `a` and `b` (colors) are both seen, over `rect` (the
 /// pair's box on the screen) and `margin` pixels about it: the farther
@@ -193,11 +193,21 @@ fn mixed(img: &Rgba, rect: [f32; 4], margin: f32, a: char, b: char) -> usize {
 /// `near + FAR` was drawn first in `img`: the count of mixed pixels and
 /// the nearer's color or the farther's.
 fn first_drawn(img: &Rgba, near: [f32; 2], colors: (char, char)) -> (usize, char) {
-    let camera = reference_camera();
+    let count = mixed_from(&reference_camera(), img, near, colors);
+    (count, if count > 100 { colors.1 } else { colors.0 })
+}
+
+/// The mixed pixels ([`mixed`]) of a pair whose nearer card stands at `near`,
+/// in a picture from `camera`.
+pub(super) fn mixed_from(
+    camera: &Camera,
+    img: &Rgba,
+    near: [f32; 2],
+    colors: (char, char),
+) -> usize {
     let rect = |at: [f32; 2]| {
-        let pts = [(-0.5, 0.0), (0.5, 0.0), (0.5, 1.0), (-0.5, 1.0)].map(|(dx, z)| {
-            project(&camera, Vec3::new(at[0] + dx, at[1], z), img.width, img.height)
-        });
+        let pts = [(-0.5, 0.0), (0.5, 0.0), (0.5, 1.0), (-0.5, 1.0)]
+            .map(|(dx, z)| project(camera, Vec3::new(at[0] + dx, at[1], z), img.width, img.height));
         let xs = pts.map(|p| p.0);
         let ys = pts.map(|p| p.1);
         [
@@ -209,8 +219,7 @@ fn first_drawn(img: &Rgba, near: [f32; 2], colors: (char, char)) -> (usize, char
     };
     let (n, f) = (rect(near), rect([near[0] + FAR[0], near[1] + FAR[1]]));
     let both = [n[0].min(f[0]), n[1].min(f[1]), n[2].max(f[2]), n[3].max(f[3])];
-    let count = mixed(img, both, 6.0, colors.0, colors.1);
-    (count, if count > 100 { colors.1 } else { colors.0 })
+    mixed(img, both, 6.0, colors.0, colors.1)
 }
 
 /// How many pixels of a card's own color, at least, show it drawn: the
@@ -218,7 +227,7 @@ fn first_drawn(img: &Rgba, near: [f32; 2], colors: (char, char)) -> (usize, char
 /// the 0 of the cards not seen in their color, Moonglow's water with the
 /// Shaders off in `static` 16 (read by the red) and 17, and the fewest of all the others, 42,
 /// the client's `mixed` 23.)
-const DRAWN: usize = 20;
+pub(super) const DRAWN: usize = 20;
 
 /// How many pixels of `color` alone (over both other channels by more than
 /// 25, a margin chosen, not read) there are in `rect`.
@@ -250,12 +259,22 @@ pub(super) fn drawn(
     far: [f32; 2],
     colors: (char, char),
 ) -> (usize, usize) {
-    let (camera, west) = (reference_camera(), near[0] < far[0]);
+    drawn_from(&reference_camera(), img, near, far, colors)
+}
+
+/// [`drawn`] in a picture from `camera`.
+pub(super) fn drawn_from(
+    camera: &Camera,
+    img: &Rgba,
+    near: [f32; 2],
+    far: [f32; 2],
+    colors: (char, char),
+) -> (usize, usize) {
+    let west = near[0] < far[0];
     let half = |at: [f32; 2], west: bool| {
         let (x0, x1) = if west { (-0.5, 0.0) } else { (0.0, 0.5) };
-        let pts = [(x0, 0.0), (x1, 1.0)].map(|(dx, z)| {
-            project(&camera, Vec3::new(at[0] + dx, at[1], z), img.width, img.height)
-        });
+        let pts = [(x0, 0.0), (x1, 1.0)]
+            .map(|(dx, z)| project(camera, Vec3::new(at[0] + dx, at[1], z), img.width, img.height));
         [pts[0].0, pts[1].1, pts[1].0, pts[0].1]
     };
     (alone(img, half(near, west), colors.0), alone(img, half(far, !west), colors.1))
@@ -314,8 +333,8 @@ fn over_the_water(img: &Rgba, near: [f32; 2]) -> char {
 /// shader paths (its replays of the same pictures, 2026-11-29). Before the
 /// rule, Moonglow's `tiles` 12 had 30 mixed pixels (run1.log, line 261),
 /// just inside its gap: such a picture would read "can't tell" now.
-const CLIENT_GAP: std::ops::RangeInclusive<usize> = 1..=253;
-const MOONGLOW_GAP: std::ops::RangeInclusive<usize> = 30..=227;
+pub(super) const CLIENT_GAP: std::ops::RangeInclusive<usize> = 1..=253;
+pub(super) const MOONGLOW_GAP: std::ops::RangeInclusive<usize> = 30..=227;
 
 /// A pair's reading in `side`'s picture: which card was drawn first by the
 /// count of mixed pixels; `?`, can't tell, where a card is not in the
@@ -927,7 +946,8 @@ fn confirmed_pairs() -> Vec<Pair> {
 /// (`std_sort_order` in mg-render), is as the client's record. The rule
 /// was made from the 72 pairs before these (computed: 24 + 24 + 24); of
 /// these 13, 11 were as predicted, and it was then changed for the MTR's
-/// two (pairs 5 and 7), so the rule as it stands has had no fresh test.
+/// two (pairs 5 and 7), so the rule as it stood had no fresh test
+/// (`see_through_fresh` since).
 #[test]
 #[ignore]
 fn batch10_see_through_confirmed() {
@@ -1755,7 +1775,7 @@ fn casting_case(case: &str) -> CastingCase {
 /// before `six_tic` by day (`MG_B10_DAY`) and by day with
 /// `max-casting-lights` 2: one lamp, (20, 14), casts every commoner in
 /// its reach, the setting changing nothing (as `batch6_light_shadow_ring`
-/// by day, 1 and 3 alike). Seen: so, every commoner from (20, 14) alone,
+/// by day, 1 and 3 alike). Seen: so, the commoners read from (20, 14) alone,
 /// within 0.0025 of its fall, with 3 and with 2. By day one light casts,
 /// the nearest the player; by night `max-casting-lights` of them, 3 as it
 /// comes: Moonglow since, by its view's day or night
@@ -1824,23 +1844,24 @@ fn casting_case(case: &str) -> CastingCase {
 /// for placeables: cap", to be followed by the client's rule where it has
 /// one): one lamp post, twelve dynamic armoires 4 m round it, every one
 /// casting within 0.003 of the lamp's fall, as every creature in reach
-/// does (no cap in the client). Seen (2026-11-28): so, every armoire's
-/// shadow within 0.002 of the fall (the second, behind the lamp's
-/// pillar, under 20 pixels); the client casts every placeable in reach,
-/// and Moonglow's cap of six at High (`mg_render::MAX_CAPPED_LIGHT_SHADOWS`)
-/// is the owner's ruling, not the client's.
+/// does (no cap in the client). Seen (2026-11-28): the armoires'
+/// shadows read were within 0.002 of the fall, but the second had under
+/// 20 pixels and the commoner's was not read, over the client's own plane
+/// alone: that every one casts is unsupported, and whether the client caps
+/// them is not settled. Moonglow's cap of six at High
+/// (`mg_render::MAX_CAPPED_LIGHT_SHADOWS`) is the owner's ruling.
 ///
 /// Predicted before `creature_ring` (whether Moonglow Client's creature
 /// cap at High, `mg_render::Renderer::cap_creature_light_shadows`, has a
 /// rule of the client's to follow): twelve commoners 4 m round one lamp
 /// post, every one casting, as the armoires do. Seen (2026-11-29, twice):
-/// ten commoners' shadows within 0.002 of the fall; the one at
-/// (18.54, 20) darker (+0.16 to +0.20; presumed the player's shadow,
-/// 1.5 m off, which Moonglow's picture has none of, there +0.0000); the
-/// one at (24, 25.46) 0 pixels read, the client's and Moonglow's alike
-/// (Moonglow casts every creature: the reading sees nothing there). No
-/// cap at six or near it: eleven cast, and the cap is Moonglow Client's
-/// own, by the owner's ruling.
+/// ten commoners' shadows within 0.002 of the fall, read clean; two
+/// unread: the one at (18.54, 20) lies under something darker (+0.16 to
+/// +0.20; presumed the player's shadow, 1.5 m off), and the one at
+/// (24, 25.46) has no pixel of the client's plane. (Moonglow's counts are
+/// taken over the client's pixels alone, so its 0 there says nothing.) No
+/// cap under ten, then; a client limit of ten or eleven is not excluded.
+/// The cap is Moonglow Client's own, by the owner's ruling.
 #[test]
 #[ignore]
 fn batch10_casting_lights() {

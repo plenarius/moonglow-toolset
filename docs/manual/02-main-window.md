@@ -1,9 +1,9 @@
 ---
 type: Manual Page
 title: The main window
-description: The main window - the Top Bar, the menus, Quick Open (go to a resource or a command by its name; the Command Palette is Quick Open among the commands), keyboard shortcuts, the three docks (what they hold, folding, the Right Dock's sections, the Properties panel and its states, tool sections) and how they yield in narrow and wide windows, the module tree (names, ResRefs, tags and file extensions), the Outliner (an area's placed objects by kind, with the show or hide eyes; folding it to its header), tabs, editor groups, floating windows, dialogs, Escape, undo and redo, the palette and the galleries, the resource browser, the model viewer, the Bottom Dock (Problems, Search Results, the report tabs, the log), the Status Bar (switches, hints, counts and the running job), updates (the check and installing an update from the app), and screen readers and desktop agents.
+description: The main window - the Top Bar, the menus, Quick Open (go to a resource or a command by its name; the Command Palette is Quick Open among the commands), keyboard shortcuts, the three docks (what they hold, folding, the Right Dock's sections, the Properties panel and its states, tool sections) and how they yield in narrow and wide windows, the module tree (names, ResRefs, tags and file extensions), the Outliner (an area's start location and placed objects by kind, with the show or hide eyes; folding it to its header), tabs, editor groups, floating windows, dialogs, Escape, undo and redo, the palette and the galleries, the resource browser, the model viewer, the Bottom Dock (Problems, Search Results, the report tabs, the log), the Status Bar (switches, hints, counts and the running job), updates (the check and installing an update from the app), and screen readers and desktop agents.
 tags: [manual, window, shortcuts]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-11-30T07:53:14Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-02T22:56:45Z }
 ---
 
 # The main window
@@ -204,12 +204,16 @@ keys below; the menus show the current keys.
 | Ctrl+\ | Split Editor: the tab in front to another editor group (a new one at the right where there is one group) |
 | Ctrl+Shift+T | Reopen the tab closed last |
 | Ctrl+Shift+M | Maximize the window of the tab in front, or put it back |
-| F6, Shift+F6 | The arrow keys to the next pane, left to right and then down (the Left Dock's panel shown, the Outliner under it while an area, a conversation, a 2DA, a NUI window, a tileset or the Faction Editor is in front (a conversation's bookmarks, a table's columns, a NUI window's tree, a tileset's parts, the factions; with no module open, a table's columns are the Left Dock's Outliner alone), a floating conversation's, table's or NUI window's window's Outliner at its left, the middle, the Right Dock's panel in front where the dock is drawn (and an open tool section's, each its own stop; and Properties or Tile Properties under it: Properties' page shown on its rail, and Tile Properties' first control, take the keyboard; a table's Cell its Value field and References its button; a talk table's String its Text; a NUI window's Components its Find a control field); a NUI window's Checks, in the Bottom Dock, its first row's control; Problems its first finding's place; a tileset's Textures its first Copy), a floating editor's window's right pane, the log), or the one before: to what the pane has (in the Left Dock the module tree's rows or the resource browser's list, at the row they were at, else the first; in the middle what its tab in front has: a talk table's lines, a 2DA's cells, a tileset's tile table, at its first cell if none is selected, else an area's view; a palette at its first row (the tileset palette's rows and the Prefabs list too, outlined while they have the keys); the Preview's model, which Left and Right then turn about and Up and Down over or under it, as a drag does). In the log (also after a click in it) they scroll it: Up and Down a line, Page Up and Page Down a page, Home and End to its start and end; Escape hands them back. The pointer coming into an area's view, or moving or pressing in it, gives them back to the view (one resting there does not) |
+| F6, Shift+F6 | The arrow keys to the next pane, left to right and then down (the Left Dock's panel shown, the Outliner under it while an area, a conversation, a 2DA, a NUI window, a tileset or the Faction Editor is in front (a conversation's bookmarks, a table's bookmarks and columns, a NUI window's tree, a tileset's parts, the factions; with no module open, a table's columns are the Left Dock's Outliner alone), a floating conversation's, table's or NUI window's window's Outliner at its left, the middle, the Right Dock's panel in front where the dock is drawn (and an open tool section's, each its own stop; and Properties or Tile Properties under it: Properties' page shown on its rail, and Tile Properties' first control, take the keyboard; a table's Cell its Value field and References its button; a talk table's String its Text; a NUI window's Components its Find a control field); a NUI window's Checks, in the Bottom Dock, its first row's control; Problems its first finding's place; a tileset's Textures its first Copy), a floating editor's window's right pane, the log), or the one before: to what the pane has (in the Left Dock the module tree's rows or the resource browser's list, at the row they were at, else the first; in the middle what its tab in front has: a talk table's lines, a 2DA's cells, a tileset's tile table, at its first cell if none is selected, else an area's view; a palette at its first row (the tileset palette's rows and the Prefabs list too, outlined while they have the keys); the Preview's model, which Left and Right then turn about and Up and Down over or under it, as a drag does). In the log (also after a click in it) they scroll it: Up and Down a line, Page Up and Page Down a page, Home and End to its start and end; Escape hands them back. The pointer coming into an area's view, or moving or pressing in it, gives them back to the view (one resting there does not) |
 | Ctrl+Alt+1, Ctrl+Alt+2, Ctrl+Alt+3 | Show or fold away the Left Dock (on whichever panel it shows, Module or Resources; with no module open too, where it shows Resources), the Right Dock (the palettes and the Preview), the log |
 | Ctrl+Alt+0 | Hide all three, or show them all |
 | Ctrl+Plus (or Ctrl+=), Ctrl+Minus, Ctrl+0 | Zoom In, Zoom Out, Reset Zoom: the whole interface a size larger, a size smaller, or back to 100% (View › Interface Size) |
 | Ctrl+P | Quick Open: go to a resource or a command |
 | Ctrl+Shift+P | Command Palette (Quick Open among the commands) |
+| Delete | With an inventory's contents reached by Tab or a click: remove the items selected, in one step (on a creature's equipment: unequip the slot at the cursor) ([Blueprints](05-blueprints.md#creatures)) |
+| Space | With a store's page of items reached by Tab or a click: turn the selected items' Infinite on or off; in a list of check boxes (feats, spells): tick the row at its cursor |
+| Shift+F10 | The right-click menu of the row or field with the keyboard (an inventory's row: under it) |
+| Tab, Shift+Tab | The next or previous control; a list is one stop, its rows reached with the arrows. In a dialog or a wizard on top (tool windows too) Tab goes round: after the last control to the first, and Shift+Tab the other way; with nothing chosen, Tab goes to its first control |
 
 **Copy, cut and paste** have two keys each, the usual ones and the
 classic ones Aurora and Windows programs also take:
@@ -487,62 +491,65 @@ tree's top and bottom with the pointer over it (over the Areas group's
 well, to the well's: below). Cleared, the tree and the well are where
 they were before anything was typed.
 
-**Every area is listed in the tree**, which scrolls as a whole, the other
-groups under the last area (**Open Out**, the default). With **Fit**
-(below) the Areas group scrolls by itself: its rows (and the objects of
-the areas opened out) are in a well of their own, with a scroll bar of its
-own, so the groups under it stay in sight and where they are however
-many areas the module has. The well is as high as the tree's view less
-a row for each of the tree's other rows (Module Properties, each
-group's row and the line under them), in whole rows, however many of
-the other groups are open: never fewer than five rows in a low window
-(the groups under it are then scrolled to), and no more rows than the
-module has areas (three areas, three rows, the next group right under
-them). In a window 800 pixels high, with the groups closed, all of them
-are in sight under the Areas group. The mouse wheel over the well
-scrolls it (at its top or foot, the tree around it), and Home and End
-over it go to its top and foot; elsewhere over the tree, the Areas
-group closed too, to the tree's. An area or an object the tree goes to (a tab
-chosen, an object selected in an area's view, the keys) is scrolled to
-in the well, and the well into the tree's view.
+**The Areas group scrolls by itself**: its rows (and the objects of the
+areas opened out) are in a well of their own, with a scroll bar of its
+own, and the groups under it stay where they are however many areas the
+module has. The mouse wheel over the well scrolls it (at its top or
+foot, the tree around it), and Home and End over it go to its top and
+foot; elsewhere over the tree, the Areas group closed too, to the
+tree's. An area or an object the tree goes to (a tab chosen, an object
+selected in an area's view, the keys) is scrolled to in the well, and
+the well into the tree's view.
 
-**The Areas group's height is yours to choose.** A line with a grip in
-its middle runs along the well's foot, over the next group's row: drag
-it up to make the well shorter, in whole rows, down to five rows, or
-down again to make it taller, as far as leaves every group under it in
-sight and no farther (the grip stops there however far you drag, and
-the well's is the one scroll bar). A height dragged to in a taller
-window is held so in a shorter one. **A double click on the line hides
-the groups under the areas**, for when you want only the areas and the
-Outliner: the areas take the room down to the panel's foot, and the
-line stays there as a bar (not dragged then), with one scroll bar, the
-areas'. A double click on the bar shows the groups again, the areas
-as high as before, or opened out as before. While the Filter has something typed the groups are
-shown, for what it finds in them. The choice is kept from run to run;
-the Areas group's right-click menu has it too (**Hide Other Groups**),
-and **View › Reset Layout** shows the groups again. Opened out
-(**Open Out**, the default), the areas are rows of the tree, as they
-were before Moonglow 5.1, and the tree alone scrolls (one scroll bar;
-the mouse wheel, Home and End, the keys, typing a name and the tree
-going to an area are the tree's). Where the Module panel is too short for the
-well's least five rows and every group's row under it (a short window,
-or the Outliner tall under it), the well keeps five rows and the tree
-scrolls to the groups under it. The Areas group's right-click menu has the
-choices under **Areas Group Height**: **Fit** (the well as high as
-leaves every group in sight), **As Dragged (N Rows)** (shown while the
-well has a height you dragged it to) and **Open Out** (the default). A
-right click on the line has them too, with **Hide Other Groups**.
-Opened out, the line is under the last area and is not dragged (its
-double click and right click work as ever): to go back to the well,
-choose **Fit** on the line's menu or, from anywhere in the list, on the
-Areas group's. With Fit or a height dragged to, it is dragged. The choice is kept from run to run, for every module, and
-**View › Reset Layout** opens the areas out again. (Before 5.11, Fit was
-the default: a Moonglow updated from then, where Fit was not kept as a
-choice, opens the areas out, and a height you had dragged the line to
-stays.) It is not drawn while the
-areas fit as they are or the group is closed (its row's arrow folds the
-whole group, and **Collapse All** every group). While the Filter has
-something typed, the well keeps its height.
+**Opened out** (**Open Out**, the default), the areas take the panel
+down to its foot, where a line with a grip in its middle stays as a bar,
+and the groups under the areas (Conversations, Scripts and the rest)
+are hidden, for when you want only the areas and the Outliner. Where
+every area fits with the groups shown (a module of few areas), they are
+shown, as with **Fit**, until the areas no longer fit (areas added, or
+the window made lower): then they are hidden, the areas staying where
+they are, and back when the areas fit again. Hidden by you (a double
+click, or **Open Out** on the menu), they stay hidden however few the
+areas are. **Drag
+the bar up** to bring the groups back, the areas as high as where you
+leave it, or **double-click** it: the groups are back with the areas as
+high as before, fitted where they were opened out before. Only you undo
+it: the groups stay hidden while the Filter has something typed (what
+it finds in them is listed when you show them again), and the bar stays
+at the panel's foot while the Areas group is closed. **Show in Module
+Tree** on a tab of something in one of them shows them again.
+
+**With the groups shown, the line runs along the well's foot**, over
+the next group's row. **Fit** makes the well as high as leaves every
+group in sight: as high as the tree's view less a row for each of its
+other rows (Module Properties, each group's row and the line), in whole
+rows, never fewer than five in a low window (the groups under it are
+then scrolled to), and no more rows than the module has areas (three
+areas, three rows, the next group right under them). Drag the line up
+to make the well shorter, in whole rows, down to five, or down to make
+it taller, as far down as you like: the groups under it are pushed
+down, and where they no longer all fit, they scroll by themselves under
+the line (the wheel over them, Home and End, the keys). **Dragged to the
+panel's foot** (its last row), **or double-clicked**, the line opens the
+areas out, the groups hidden, and the height before is kept for the way
+back. A height dragged to in a taller window is held to the window in a
+shorter one, and where every area fits, the line stops under the last.
+
+The Areas group's right-click menu has the choices under **Areas Group
+Height**: **Fit**, **As Dragged (N Rows)** (shown while the well has a
+height you dragged it to) and **Open Out**; a right click on the line or
+the bar has them too. The choice is kept from run to run, for every
+module, and **View › Reset Layout** opens the areas out again. (Moonglow
+5.11 laid the areas opened out in the tree, the groups under the last
+area: updated from it, opened out is the bar at the foot, and a height
+you chose stays as it was. Before 5.11, Fit was the default, and was not
+kept as a choice: updated from then, the areas are opened out.) With the
+groups shown, the line is not drawn while the areas fit as they are or
+the group is closed (its row's arrow folds the whole group, and
+**Collapse All** every group). While the Filter has something typed,
+the well keeps its height, and where what it finds fits, the line under
+it is for its double click alone (a well so tall that the groups under
+it scroll keeps its line, dragged as ever).
 
 A row too long for the
 pane is cut short with an ellipsis at its edge (its name, and what is
@@ -597,7 +604,8 @@ menu's **Add to the Module's Area List** lists it (one Undo takes it
 away again); `mg areas` and `mg info` say the same of it.
 
 **What is placed in an area:** the arrow before an area opens it out to
-its objects, kind by kind as Aurora lists them (Creatures, Doors,
+its **Start Location** (in the area the module starts in: see [The
+Outliner](#the-outliner)) and its objects, kind by kind as Aurora lists them (Creatures, Doors,
 Encounters…; a kind with nothing placed, and a group of the tree with
 nothing in it, are left out with Tools › Options › General › **Hide
 empty groups in the module tree**), sorted by name (its tag, without one). Waypoints are listed
@@ -715,7 +723,12 @@ door's conversation, an object placed from a blueprint, the module's
 events), strings in scripts that spell its name, and for an area the
 doors and triggers of other areas that lead to its objects (by a tag no
 other area's object has); **Find References** there opens the whole
-list. Of several chosen, the window lists them and deletes them as one
+list. Where objects are placed from a blueprint among them, the window
+lists those objects and offers the palette's choice
+([Blueprints](05-blueprints.md#the-right-click-menu)): **Delete,
+Keep Instances** deletes what is chosen and leaves them, **Delete with N Instances** removes them
+from every area in the same step (not those in an area read-only here,
+nor items held in inventories and stores), and **Cancel**. Of several chosen, the window lists them and deletes them as one
 step; the start area, and a protected area of a project (delete it
 alone, to be asked), stay out of it, said so.
 
@@ -790,7 +803,8 @@ Under the Left Dock's tabs, while an area's tab is in front of the
 middle, the **Outliner** lists what the area holds: its placed objects
 by kind, in the order of the area view's Show toggles (Creatures,
 Doors, Encounters, Items, Placeables, Sounds, Stores, Triggers,
-Waypoints), each with how many there are and an **eye** at its right.
+Waypoints), each with how many there are and an **eye** at its right,
+after a **Start Location** row in the area the module starts in.
 Its header names the area, and has **Expand All** and **Collapse All**,
 which open and close every kind at once (their keys, Options ›
 Keyboard's Expand All and Collapse All, work there while the Outliner
@@ -801,6 +815,26 @@ Click a kind's eye to hide its objects in the view (the eye is struck
 through, the kind's row turns gray, and its toggle on the area's header goes off), and again to show them; a toggle on
 the header changes the eye with it. What is hidden is hidden in every
 area view, and a hidden object can't stay selected.
+
+**The start location** (where players start the module) has a row of
+its own, first, above the kinds, in the area the module starts in (no
+other area has it): it stays in sight however long the kinds opened
+under it are. Click it to select the start location in the view, as a
+click on its marker there does (Ctrl or Shift with the click leave the
+selection as it is, as on the marker; the camera stays where it is; its
+Properties and [Adjust Location](04-areas.md#show) follow as they do
+for the marker); double-click it, or press Enter at it, to go to it, as
+**Go to Start Location** does. Its right-click menu has **Go To** and
+**Adjust Location…** (left out in an area another builder holds, where
+the start location can't be moved, as the view's own menu leaves it
+out). Its eye is the area header's **Show Start** toggle, the marker
+shown or hidden in every area view; selecting the start location from
+its row shows a hidden marker. The row is marked while the view has the
+start location selected, and the arrow keys go through it as through a
+kind's row. The module tree lists it too, first under its area opened
+out, with the same click, double click and menu (with the area's tab
+closed, a click opens it, the start location selected); the Filter
+leaves it out there, as it lists only the objects it finds.
 
 **A kind** opens with a click on its row (or its arrow) and lists its
 objects, each with its name and, gray after it, its tag; both are cut
@@ -1180,7 +1214,8 @@ the tab, and a row in view stays where it is; one out of sight comes to
 the middle of the pane, the rows after it in sight too. A tab that
 comes to the front because the one before it was closed (an area, a
 Properties window opened from the tree) was not chosen: the tree stays
-where it is. Nor is the first click in a tab the tree has gone to
+where it is. The row in hand stays marked while a tab of its resource
+is open; its last tab closed, the row is no longer marked. Nor is the first click in a tab the tree has gone to
 already (one just opened): rows chosen in the tree since, several to
 delete or export together, stay chosen. A tab whose row the Filter
 hides, chosen while the Filter has something typed, is listed under it

@@ -3,7 +3,7 @@ type: Backlog
 title: 'Deferred: what was left out, for a decision later'
 description: What finished work left undone or unchecked, filed by area of the program (an entry's last words say which report, issue or review it came from), each awaiting a verdict - fix, add or drop; what is settled by decision or design is gathered at the end.
 tags: [backlog, deferred, after-parity]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-01T02:28:28Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-02T23:27:13Z }
 ---
 
 # Deferred: what was left out, for a decision later
@@ -79,6 +79,17 @@ Size: S (an hour or two), M (a day or so), L (several days).
   commit, the load and what else ran. No limit or assertion was changed.
   Deferred: waiting on a second failure, as there is nothing left to tell
   its causes apart by.
+- **GPU slot inheritance (`mg lock hold gpu`):** half built. A test's
+  GPU hold now tells a child it waits on that its slot is held
+  (`Hold::tell`: `gpu` in that command's `MOONGLOW_LOCKS_HELD`), and a
+  process told `gpu` takes no slot of the machine and one device at a
+  time (`slots::take`, `gpu::places`): the slot is the waiting parent's,
+  so no descriptor need pass. Still deferred, by the ruling that kept
+  it out of this release (Q3): `mg lock hold gpu`, a slot for any
+  command, which the paper keeps the how of. It would take one slot,
+  export `gpu` and exec the command with the slot's descriptor
+  inherited (the variable alone would free the slot when `mg` exec'd
+  away). (M, the lock paper, December 2026)
 
 ## nasher projects
 
@@ -159,6 +170,42 @@ its number, what is out of sight left out, tiles of one model posed
 once, meshes of one model drawn as instances of one draw), the
 galleries' pictures made for 2 ms a frame and kept while in sight.
 
+- **Phase 1 of the renderer plan: seven items dropped, one held** (the
+  owner's word, 2026-11-30). Nine changes were built on the branch
+  `render-p1`, which is kept whole; one, the bones a skinned draw
+  writes, is taken here: the frame's time fell, and High's GPU time rose
+  beside it, in both timings, its cause unknown; the owner took it with
+  that cost after the figure missed its limit by one step of the median
+  (one scene, one machine). The rest were timed in pairs on one scene, a
+  game client's frame (`frame_perf`'s `client_frames_at_144`), and none
+  showed a gain, or a loss, by the rule used, whose floor could miss a
+  small step of the GPU's time. Each may come back as an item of its
+  own, with a scene that reaches what it changes and the rule it is
+  judged by fixed first:
+  - the lights chosen anew only by the meshes a changed light reaches
+    (fewer meshes choose; the frame's time was not shown to change);
+  - the lights' shadow maps kept by caster and light, and maps no square
+    reads left undrawn;
+  - the game's bind groups and the sort's room kept between frames;
+  - renames numbered by their address and kept;
+  - particles kept for 10 seconds by an emitter that leaves the nearest
+    ranks;
+  - a mesh's replaced vertices bound once for a run of draws, and their
+    see-through draws bounded;
+  - an area's scene settled by counts as objects come and go;
+  - held, not dropped: the framebuffer's copy filling the depth alone
+    where no program reads the color. Its scene, the water, was not
+    timed (next).
+
+  Deferred because their gain was not shown, and the owner dropped them
+  as they were. (M each) (Phase 1, November 2026)
+- **`game_shaders_frames_at_144` on the water area stops at 288 frames**
+  (`FRAME_AREA=water`, `FRAME_COUNT=288`): the check that a dragged
+  selection's camera rests fails, before any figure is printed, with and
+  without the held item above alike; at 12 frames it passed. Cause
+  unknown, not chased: the timing's rule, fixed beforehand, knew only
+  the frame budget's exit and did not foresee it. Waiting: the cause, and
+  then the held item's timing. (S, Phase 1, November 2026)
 - **The largest areas in full view:** Tyrants of the Moonsea's area084
   (676 tiles, 16,000 meshes) with the wheel zooming over all of it: 7.5
   to 9.6 ms a frame since 2 November (9.1 to 10.8 before;
@@ -235,6 +282,39 @@ galleries' pictures made for 2 ms a frame and kept while in sight.
   28 November) Kept open (the owner's word, 2026-11-29). (L) (After
   3.0.0, the owner's word, 2026-11-01: 10th by complexity.)
 
+- **CPU time per frame (Moonglow Client's request 11): four ideas not
+  worth doing** (the paper "CPU time per frame: Client's request 11, a
+  plan", 2 December 2026, reading only; its figures are its estimates,
+  not timings). Client's frame takes 0.446 ms of CPU in the inn and
+  0.820 ms in the marsh, 6.4% and 11.8% of the 6.94 ms budget at 144 a
+  second; nothing here is near the budget. Deferred as not worth the
+  work (over-implementing for the gain):
+  - **A kept thread pool for the sun's shadow plan:** a parked worker
+    cannot borrow `&Scene` without `'static` data, unsafe code or a new
+    dependency, and it would save about 10 to 20 µs a frame, only with
+    shadows on.
+  - **No threads at all:** it gives up the overlap the comment in
+    `draw_scene` credits with a twentieth of a large area's frame; fine
+    at Client's sizes, wrong for the toolset's large areas.
+  - **Merging the area view's submissions:** Client's own step from three
+    submissions to two took 0.008 ms in the inn and 0.009 ms in the
+    marsh; the next would take about 0.01 ms (1 to 3%), and the area view
+    shows `Targets` as an egui image, egui-wgpu owning that submission.
+  - **Caching particle batches:** the particles move each frame and
+    their quads face the camera, so `sim.update` and `sim.batches` cannot
+    be kept; only the scans around them (perhaps 0.02 to 0.04 ms of the
+    marsh's 0.123 ms for particles) could, and those need a finer profile
+    first.
+
+  The paper's item 1 (no thread for the plan at a shadow opacity of 0)
+  is corrected and dropped: it gains Client nothing, as their rig's
+  path gives no shadows at all (`View::shadows_of` is `None` with the
+  environment's and the creatures' shadows off, and never gives an
+  opacity of 0), so the plan's thread was never spawned there. The 4
+  to 6% their profile shows in `thread::scope` is the mesh loop
+  running inside the scope's closure, or the sort thread (2,048 solid
+  draws or more), which a count of the marsh's draws settles.
+
 ## Palettes
 
 - **A custom palette's names in the game, issue 13's other half** (a
@@ -250,6 +330,17 @@ galleries' pictures made for 2 ms a frame and kept while in sight.
   the editing language, its names seen right and one saved. (S)
   (from builders' reports after 1.19.1)
 
+- **The palette's Delete says nothing of what names the blueprint.**
+  The module tree's Delete reads what names what it deletes
+  (`references.rs`'s `named_ui` over `Named`: encounters, stores,
+  scripts, strings in scripts that spell its name) and says it, or
+  "Nothing else in the module names them."; the palette's Delete,
+  with instances or without, never asks, so it neither warns nor says
+  that line. Doing it means running the same `Named` read in the
+  palette's Delete window. Deferred as going beyond what was asked
+  (the request was the placed instances). (S) (Interface's second look
+  at the palette's Delete with instances, 2026-12-02)
+
 ## Custom content data (2DAs and talk tables)
 
 Nothing open.
@@ -259,6 +350,14 @@ Nothing open.
 Nothing open.
 
 ## Editing in the area view
+
+- **Q and E turn an unseen start marker, and Adjust Location still
+  works on it:** with the marker hidden (Show Start off), the start
+  location selected is still turned by Q and E and moved by Adjust
+  Location…. It has been so since 5.12. Deferred as going beyond what
+  was asked (the Outliner's Start Location row left it as it was); what
+  Aurora does with its start marker hidden is unchecked. Size: S.
+  (Interface's review of the Outliner's Start Location row, 2026-12-02.)
 
 ## Rendering: creatures, particles, water and shaders
 
@@ -390,9 +489,10 @@ Nothing open.
   "See-through meshes of every kind go in one list"; made from 72 pairs,
   computed 24 + 24 + 24; of 13 predicted from it 11 were right and it
   was changed for the two others, so the final rule has had no fresh
-  test; only test cards of ours were read): a soft texture's soft part
+  test until 2026-12-01's, the findings; only test cards of ours were read): a soft texture's soft part
   and a mesh of `alpha` under 1 alike, static ones by their means (a
-  bitmap naming an MTR of mean 1), then the dynamic objects by their
+  bitmap naming an MTR by the mean of its own name's image, 1 without
+  one), then the dynamic objects by their
   origins, an object's meshes in its model's order with those of
   `transparencyhint` after the others, more than 16 of those in
   libstdc++'s `std::sort` order (textures of one mean among the static
@@ -402,6 +502,19 @@ Nothing open.
   On macOS the solid part's discarded fragments wrote their depth (the
   plant's edge hid the ground again) until the shader stopped at each
   discard: seen and mended on the CI's Mac, a virtual one. (S)
+- **A static MTR mesh's mean, the cases no run covers** (`see_through_fresh`
+  and `see_through_mtr`, 2026-12-01; [the findings](findings.md),
+  "See-through meshes of every kind go in one list"): the mesh goes by the
+  mean of the image of its bitmap's own name, as the client's. Not seen in
+  the client: a TXI's `alphamean`, an own image of TGA, PLT or DXT1,
+  shiny water (`iwd01_water01`, of its own kind), a renamed bitmap,
+  `materialname` and a dynamic holder.
+  Waiting on a client run. (S)
+- **A dynamic see-through mesh and static water, unsettled**
+  (`see_through_fresh`, test 11): neither rule came out by the test's own
+  measure, which the area's fog breaks in Moonglow's picture too
+  (`see_through_fresh_fog`). A run of the same scene with the fog off would
+  read it by the measure; it waits on a word. (S)
 - **Static water and a static card** (`batch10_static_against_soft`,
   pair 17, Shaders off): the red card behind the water is not seen through
   it, where the client shows it: Moonglow's own water is opaque, whatever
@@ -431,18 +544,18 @@ Nothing open.
   TGA (`placeables_look`: a `bitmap` of 20 characters drawn with the TGA
   of its first 16; [the log](log.md), the entry "Compile Models and
   `mg pack --compile-models` compile a mesh of more than 21,845
-  faces..."). Two are not yet compared with the client: a body part
-  drawn only where the base has its node (`mg_preview`'s `Composed`,
-  `hangs`), and a blank line among ASCII skin weights read as a vertex
-  without any (its faces not drawn since 2026-10-29, as the game draws
-  none of a vertex no bone weighs), and since 2026-10-30 as spacing only
-  in a list that has all its rows without it. The reporter's "stopped
+  faces..."). A third, the blank lines among ASCII skin weights, is
+  settled by the client and read as it reads them
+  ([the findings](findings.md#blank-lines-among-a-text-skins-weights)).
+  A body part drawn only where the base has its node (`mg_preview`'s
+  `Composed`, `hangs`) is the client's too (2026-12-01,
+  [the findings](findings.md#custom-creatures-rules-read-in-the-client-2026-12-01)).
+  The reporter's "stopped
   animating" (Mindwitness) wasn't seen as such: here it animated, with
   its skin torn by the shifted weights. A mesh with `bitmap NULL` drawn
   in the part's own PLT is the client's (2026-11-10,
   `part_textures_look`, row F). Waiting: the model viewer's own check of
-  names over 16 characters (the Moonglow Viewer session's); and the two
-  rules above that are not yet compared (a client run). The Mindwitness's
+  names over 16 characters (the Moonglow Viewer session's). The Mindwitness's
   pose is dropped (the owner's word, 2026-11-29). (S)
 
 - **With the game's shaders, pictures of some areas differ from renderer to
@@ -550,16 +663,77 @@ Nothing open.
   Deferred as going beyond what was asked (a custom creature's card test,
   whose run the camera made void; no card was read from it). (November 2026)
 
+- **The player's race sets the height its camera looks at.** Moonglow's views
+  and the client tests take 1.25 m over the feet (`Camera::GAME_FOCUS`), the
+  first pregenerated character's, an elf's; a human's is about 0.25 higher, a
+  dwarf's 0.25 lower ([findings](findings.md#the-skyboxs-height-and-a-scripts-camera)).
+  Deferred as going beyond what was asked: no view of Moonglow's has a player,
+  and it stands with the fitted camera's own entry above. (December 2026)
+
+- **The scene is resolved twice in a frame that copies the framebuffer.** The
+  pass is ended, the copy made and the pass begun again, and both ends pass
+  the resolve target (`renderer.rs`'s `scene_pass`, `copy_framebuffer`). Read
+  in the code; nothing seen reads the resolved picture between. To be checked
+  first (every user of the target), then timed. Deferred as going beyond what
+  was asked (the cost of Moonglow's own shiny water). The work on that water
+  stopped: see "Moonglow's own water, made cheaper: stopped" below. (December 2026)
+
+- **A stock tile's buckets at night: which alpha a keyed mesh takes.**
+  - The day is settled. The client keeps Moonglow's order (A1): each tile model's
+    meshes of one texture take its first mesh's alpha. Design 5's run read it on
+    2026-12-02 ([findings](findings.md#stock-tiles-buckets-in-an-area-by-day)), and
+    that half of the question is closed.
+  - The night is open. When a tile's night animation keys a mesh's alpha, the mesh
+    might keep its bucket (B1, Moonglow's), take its own animated alpha (B0), or
+    take the file's alpha (B2; B3 is the animation not played). This is not read.
+  - The run had one spot, the only place the occlusion search allowed: the player
+    at (13, 12), `tcm02_c04_21` at tile 0, `tcm02_f07_04` at 6. Its telling tiles
+    kept only 507 and 520 px at the least, against the 400 a pair is decided on.
+  - At that spot the run failed its doctored control. In B2's doctored picture,
+    `c04_21`'s B1/B2 pair had 51 of 507 px unlike the winner (10.06 %). In B1's,
+    the third tile had 465 of 4,493 px unlike B1 (10.35 %). The judge allows 10 %,
+    and that limit stays as chosen.
+  - Waiting on a design of its own for the night. (M, the tile run, December 2026)
+
+- **Moonglow's own water, made cheaper: stopped.**
+  - The work was in two steps: first WGSL override constants `CLEAR` and `LINEAR`,
+    then a Clear for each effect.
+  - The owner stopped it after two timings came out void by the clock rule.
+  - The branch own-water-merge (9bc588ce) and the figures are kept outside the
+    repository.
+  - Stopped by the owner, 2026-12-02. (December 2026)
+
+- **The client's own dangly step rate under a steady 60:** whether its
+  springs step once a frame isn't known. The client's pictures changed
+  about 15 times a second under the limiter at 30, and about 31 at 60,
+  inferred from its clock's steps there of 65, 97, 162 and 227 ms (2, 3,
+  5 and 7 times 32.4); the runs' own frame counts are unread. A factor of
+  about two hangs on it: the speed of `mg_render::dangly` is near what
+  the strips give under the limiter at 60 (how it was chosen isn't
+  recorded), and if the springs stepped
+  at about 31 a second there, a client at a steady 60 would swing up to
+  1.95 times as fast (inferred). (S, waits on a client run) (from
+  [the dangly rule](animated-objects-proposal.md#moonglows-rule-mg_renderdangly))
+- **Whether dangly meshes under-swing where a vertex meets its limit
+  isn't settled:** one west picture decides it (four east ones don't).
+  `limits30`, constraint 127: 0.208 m past the anchor seen west in one
+  picture (the same picture as 128's reading), 0.157 east in four;
+  Moonglow draws 0.174 averaged over phase at 60 updates a second. 192:
+  0.129 west, 0.106 east, 0.123 (recomputed by the pipeline). A run of
+  the limits with the limiter at 60 would be needed, and none has been
+  run. (S, waits on a client run) (from
+  [the dangly rule](animated-objects-proposal.md#moonglows-rule-mg_renderdangly))
+
 ## Models and textures
 
-- **How the game draws `c_quiver`'s malformed lines:** the game's own
-  `c_quiver` has `node pos=[...]` lines with no `parent` line, which
-  Moonglow leaves out with the nodes under them, as the model-format
-  notes give the spec's rule MDL-ASCII-031
-  ([the notes](research/notes_mdl_spec.md), "A node with no `parent`
-  line"); how the client draws the model with those lines hasn't been looked at. Waiting
-  on a client run: a card of ours with such lines, drawn by the client
-  beside Moonglow's, needs the game client. (S)
+- **A skin's vertex that no bone weighs, in a face.** Moonglow draws the face
+  without the vertex's weight (a custom creature's rule). A card of it was
+  drawn in the client on 2026-12-01 and not judged: by calculation its
+  triangle is 302 px there, outside the limits set before (180 to 300), and
+  no limit was made anew. The reading stands unproved and unrefuted. Waiting
+  on a client run: limits for that camera, fixed before any picture, or a
+  card with more room between the three readings. (December 2026)
+
 - **A material's parameters without a render hint:** Moonglow keeps an
   MTR's parameters (Specularity, Roughness, Metallicness and the rest)
   when it clears the maps of a mesh with no render hint: `Renderer::slots`
@@ -568,6 +742,11 @@ Nothing open.
   the client's `fslit` takes them is not compared. Waiting on a client
   run: cards of ours with a material of parameters alone and no hint,
   beside Moonglow's, need the game client. (S)
+
+- **The own image of a texture whose MTR names another image is decoded
+  beside it** (`own_image_mean` in `mg-render`'s `renderer.rs`, for the
+  mean a static mesh goes by; READ, not measured): load, not frame;
+  measured when something says it costs. (S, December 2026)
 
 ## The main window and its panes
 
@@ -623,6 +802,38 @@ Nothing open.
   interface size. The other dropdowns (no Filter field, no list of
   their own inside) keep egui's sizing, which can grow by the scroll
   bar's width once. (S) (Troubletcat's report, October 2026)
+
+- **The forms' Interface nits left after 5.13.0** (Interface's review of
+  the forms work, 2026-12-02; deferred for time: the owner's release that
+  night, by the orchestrator's word):
+  - `mg_uikit::scrolling::keep_wheel` ignores a disabled `Ui` and a
+    scroll area whose `scroll_source` leaves the mouse wheel off. Latent:
+    no such list today.
+  - A store's and a placeable's Inventory side by side have no inner
+    scroll of the column itself: in a view about 330 tall or less, the
+    wrapped tabs, the header and the list's 120 floor exceed the column's
+    200 floor, and the list's foot is cut. Not seen at 1000×600.
+  - The nested-scroll sweep (`form_pages.rs`,
+    `every_scroll_inside_a_form_s_pages_keeps_the_wheel`) pairs a
+    `ScrollArea::` with the next show call by text, and leaves out the
+    wizards, `tile_select.rs` and `script_wizard.rs`.
+  - Before the forms work: the creature's equipment label "Selected
+    Item: none (click an item; Ctrl+click…)" (`creature_lists.rs`) has a
+    semicolon and a title-case "Item" in a label, against the style
+    guide.
+  - Space on a list's cursor row scrolled out of view does nothing: the
+    creature's lists act on it only inside the range `show_rows` draws
+    (`creature_lists.rs`, the classes, skills, special abilities and
+    spells lists; Feats is fine).
+  - Space on several of a store's rows makes one Undo step a row
+    (`store.rs`, the Infinite toggle); Delete is rightly one.
+  - The Tab wrap (`widgets.rs`, the dialog on top) is untested in two
+    cases: with nothing focused in the main window and a tool window
+    open, Tab goes into the tool window; and a focusable widget made
+    after the top dialog in the same frame can take the forward wrap.
+    The item's icon grid (`item.rs`) has no Tab stop where the icon
+    chosen is not among the base item's numbers and cell 0 is out of
+    view.
 
 ## Remappable keys
 
@@ -996,6 +1207,21 @@ commits, with a test for all but one of the bugs it fixed) is in the
 history; what it left is done, the last of it (typing in a very large
 script) after 3.0.0, on 2026-11-02 (the [log](log.md)).
 
+- **Recordings don't note the talk tables:** `GameData::record` notes
+  what is read from the resources (`ResMan::record`), not `string()`'s
+  lines. GameData holds its talk tables without their files (the
+  callers read and set them), so noting them would take every loader
+  passing the file along. Moonglow Viewer's pictures read no strings:
+  its crates call `table()` alone. Deferred as beyond what was asked.
+  (S, the read recorder, December 2026)
+- **Recordings don't note a container read directly:** code that reads
+  a layer's `container` itself (mg-module's Verify, palettes, baking
+  and search, a few mg-ui views) goes around `ResMan::record`. None is
+  on a picture's way: mg-render's gray-texture check reads a copy
+  `texture_layer` has noted. Deferred as beyond what was asked (each is
+  a change to a reader no recording needs). (S, the read recorder,
+  December 2026)
+
 ## Written more than once (the review of 2026-10-21)
 
 Five reviewers read the workspace for logic written more than once, a
@@ -1111,6 +1337,13 @@ own entry ("The graphics backend").
 
 Nothing is left to do on these; they are kept so that a report of one
 is not taken for a new gap.
+
+- **The area view swings no dangly mesh** (the owner's ruling of
+  2026-11-29, "no for now"): hair, capes, robes' panels and tails swing
+  in the model and blueprint previews alone, the area view drawing
+  without `mg_area::Live`. Deferred for that ruling, to be taken up if
+  the game is read swinging a garment ([the
+  proposal](animated-objects-proposal.md#dangly-meshes-in-composed-2026-11-28)).
 
 - **Alt + drag in Paint, Select Tiles and with a tile brush: moves the
   view, always** (the owner's word, 2026-11-29): there Alt + drag always
@@ -1382,11 +1615,12 @@ is not taken for a new gap.
   made apart from the frames and kept by the renderer, let go of with
   their models, since 2026-11-25 ([the frames
   note](research/notes_frames.md)). Every creature in a lamp's reach
-  casts at once, as the client's, since 2026-11-26 (24 round one lamp
-  post, `batch6_light_shadow_ring`; Moonglow cast 16: a tile each of an
-  atlas that grows now, up to 4,096 creatures; [the
-  findings](findings.md), "Every creature in a casting light's reach
-  casts; one light by day, three by night"). A lamp's shadow is as dark in a bright area as in a
+  casts at once since 2026-11-26 (Moonglow cast 16: a tile each of an
+  atlas that grows now, up to 4,096 creatures; how many the client
+  casts is not settled: 24 round one lamp post by eye,
+  `batch6_light_shadow_ring`, the picture not kept; [the
+  findings](findings.md), "Which lights cast the creatures' shadows:
+  one by day, three by night"). A lamp's shadow is as dark in a bright area as in a
   dim one, as the client's, since 2026-11-28 (seen 2026-11-27 beside
   `batch6_player_light_shadows`: Moonglow darkened by the lamp's share
   of the light, 0.48 in a dim field and 0.11 in a bright one where the
@@ -1444,16 +1678,17 @@ is not taken for a new gap.
   - at High each chosen light casts only the six placeables and doors
     nearest it, every creature still (the owner's ruling of 2026-11-28,
     "high cost for placeables: cap"; `mg_render::MAX_CAPPED_LIGHT_SHADOWS`):
-    the client casts every one in reach (`ring`, twelve armoires round
-    one lamp, each within 0.002), and Fast does here; with three lamps
+    whether the client casts every one in reach is not settled (`ring`,
+    twelve armoires round one lamp, one under 20 pixels and the
+    commoner's unread), and Fast does here; with three lamps
     chosen and 100 armoires by each, their shadows at High take 0.7 to
     1.1 ms close up, 11 uncapped ([the findings](findings.md)); Moonglow
     Client caps the creatures too, six of their own nearest each light
     (`mg_render::Renderer::cap_creature_light_shadows`, off in the
-    toolset; the owner's ruling of 2026-11-29), though the client casts
-    every one it was read casting (`creature_ring`, twelve commoners
-    round one lamp: eleven seen casting, the twelfth's place unread by
-    either renderer);
+    toolset; the owner's ruling of 2026-11-29), where of the
+    client's (`creature_ring`, twelve commoners round one lamp) ten
+    were read casting and two could not be read, so a limit of ten or
+    eleven is not excluded;
   - the lights that cast are the client's (the owner's ruling of
     2026-11-28, "several lamps: read and match", which replaced that of
     2026-11-26, "each creature casts from its own nearest lamp"): by
@@ -1467,8 +1702,8 @@ is not taken for a new gap.
     day; whatever the room, the lamps' height, the creature or the
     camera; Moonglow within 0.0025 of the client on each shadow; the six
     lamp posts' one lamp, `batch6_light_shadow_ring`, was by day; [the
-    findings](findings.md), "Every creature in a casting light's reach
-    casts; one light by day, three by night"). (A light's
+    findings](findings.md), "Which lights cast the creatures' shadows:
+    one by day, three by night"). (A light's
     shadow fades with the floor's distance from the light, as the
     client's, since 2026-11-28: [the findings](findings.md), "A light's
     shadow fades with the distance along the ground".);

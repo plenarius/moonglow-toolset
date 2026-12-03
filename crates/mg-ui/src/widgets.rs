@@ -12,6 +12,7 @@ use mg_module::var_desc::{
 };
 use mg_module::vars::VarType;
 use mg_resman::ResKey;
+use mg_uikit::scrolling::NestedScroll as _;
 
 use crate::text::{decode, encode, to_editor, with_line_ends, with_loc_line_ends};
 use crate::{Action, FileKind, Moonglow};
@@ -1571,6 +1572,18 @@ fn resref_width(ui: &Ui) -> Option<f32> {
     ui.data(|d| d.get_temp::<f32>(egui::Id::unique(RESREF_WIDTH_ID)))
 }
 
+/// How wide a resref field's box is drawn in `ui`: as
+/// [`with_resref_width`] says, else 160, never past its room in a narrow
+/// form (its button kept beside it).
+pub(crate) fn resref_box_width(ui: &Ui) -> f32 {
+    let button = ui.spacing().interact_size.y + 2.0 * ui.spacing().item_spacing.x + 8.0;
+    match (resref_width(ui), crate::blueprint::narrow(ui)) {
+        (Some(width), _) => width,
+        (None, true) => 160f32.min(ui.available_width() - button).max(60.0),
+        (None, false) => 160.0,
+    }
+}
+
 pub(crate) fn resref_field(
     app: &mut Moonglow,
     ui: &mut Ui,
@@ -1584,13 +1597,7 @@ pub(crate) fn resref_field(
         // (A name typed is set when a click takes the field away, another
         // page's tab or its window's close button: it was lost.)
         let shown = current.to_string();
-        // (Never past its room, its button kept beside it.)
-        let button = ui.spacing().interact_size.y + 2.0 * ui.spacing().item_spacing.x + 8.0;
-        let width = match (resref_width(ui), crate::blueprint::narrow(ui)) {
-            (Some(width), _) => width,
-            (None, true) => 160f32.min(ui.available_width() - button).max(60.0),
-            (None, false) => 160.0,
-        };
+        let width = resref_box_width(ui);
         let typed = commit_resref_in(&mut app.buffers, ui, id, &shown, width);
         if let Some(text) = typed {
             match ResRef::from_str(text.trim()) {
@@ -1676,9 +1683,10 @@ fn var_body(
         (VAR_NAME_WIDTH * part, VAR_VALUE_WIDTH * part)
     };
     let mut editing = false;
-    egui::ScrollArea::vertical().max_height(tall).auto_shrink([false, in_panel_scroll]).show(
-        ui,
-        |ui| {
+    egui::ScrollArea::vertical()
+        .max_height(tall)
+        .auto_shrink([false, in_panel_scroll])
+        .show_nested(ui, |ui| {
             // (A table of fields: rows 22 apart, a line between.)
             mg_uikit::table_rows(ui);
             let rule = mg_uikit::metrics::TABLE_RULE;
@@ -1834,8 +1842,7 @@ fn var_body(
                     help.names = edit.rows.iter().map(|r| r.name.clone()).collect();
                 }
             });
-        },
-    );
+        });
     let mut add_file = false;
     let mut save_file = false;
     // (Wrapping where the page is narrow: the Properties panel's, or the
@@ -2332,7 +2339,7 @@ pub(crate) fn commit_text_hinted(
     hint: &str,
 ) -> Option<String> {
     let shown = to_editor(current).0;
-    let typed = commit_field(buffers, ui, id, &shown, rows, width, limit, hint, false);
+    let typed = commit_field(buffers, ui, id, &shown, rows, width, limit, hint, false).0;
     typed.map(|text| with_line_ends(&text, current))
 }
 
@@ -2345,6 +2352,18 @@ pub(crate) fn commit_resref_in(
     current: &str,
     width: f32,
 ) -> Option<String> {
+    commit_field(buffers, ui, id, current, None, width, None, "", true).0
+}
+
+/// [`commit_resref_in`], with the field's response (a script field hangs
+/// its drop list under it: `script_field`).
+pub(crate) fn commit_resref_field(
+    buffers: &mut std::collections::HashMap<egui::Id, String>,
+    ui: &mut Ui,
+    id: egui::Id,
+    current: &str,
+    width: f32,
+) -> (Option<String>, egui::Response) {
     commit_field(buffers, ui, id, current, None, width, None, "", true)
 }
 
@@ -2360,7 +2379,7 @@ pub(crate) fn commit_loc_text_in(
     limit: Option<usize>,
 ) -> Option<String> {
     let shown = to_editor(current).0;
-    let typed = commit_field(buffers, ui, id, &shown, rows, width, limit, "", false);
+    let typed = commit_field(buffers, ui, id, &shown, rows, width, limit, "", false).0;
     typed.map(|text| with_loc_line_ends(&text, current))
 }
 
@@ -2379,7 +2398,7 @@ fn commit_field(
     limit: Option<usize>,
     hint: &str,
     resref: bool,
-) -> Option<String> {
+) -> (Option<String>, egui::Response) {
     let buf = buffers.entry(id).or_insert_with(|| shown.to_owned());
     let mut name = ResRefText(&mut *buf);
     let edit = match rows {
@@ -2418,7 +2437,7 @@ fn commit_field(
         *buf = shown.to_owned();
         ui.ctx().request_repaint();
     }
-    (r.lost_focus() && *buf != shown).then(|| buf.clone())
+    ((r.lost_focus() && *buf != shown).then(|| buf.clone()), r)
 }
 
 /// A text field of several lines (`edit`, given the id `id`) drawn, with
@@ -2487,6 +2506,41 @@ fn press_leaves_id() -> egui::Id {
 /// names.
 pub(crate) fn name_node(ui: &Ui, id: egui::Id, name: &str) {
     ui.ctx().accesskit_node_builder(id, |n| n.set_label(name));
+}
+
+/// The bookmark Next Bookmark (`forward`) or Previous Bookmark goes to
+/// from `at` (a line, a row, a place in a list), among `marked`: the first
+/// after it, or the last before it, round from the end; `None` with none.
+/// The script's, the conversation's and the 2DA editor's alike.
+pub(crate) fn next_mark(
+    marked: &std::collections::BTreeSet<usize>,
+    at: usize,
+    forward: bool,
+) -> Option<usize> {
+    match forward {
+        true => marked.range(at + 1..).next().or(marked.first()).copied(),
+        false => marked.range(..at).next_back().or(marked.last()).copied(),
+    }
+}
+
+#[cfg(test)]
+mod next_mark_tests {
+    /// Next and Previous Bookmark go to the next one and the one before,
+    /// round from either end, from a marked place or between.
+    #[test]
+    fn bookmarks_are_stepped_round() {
+        let marked: std::collections::BTreeSet<usize> = [3, 7, 12].into();
+        let step = |at, forward| super::next_mark(&marked, at, forward);
+        assert_eq!(
+            [step(0, true), step(3, true), step(5, true), step(12, true)],
+            [Some(3), Some(7), Some(7), Some(3)]
+        );
+        assert_eq!(
+            [step(20, false), step(12, false), step(3, false)],
+            [Some(12), Some(7), Some(12)]
+        );
+        assert_eq!(super::next_mark(&Default::default(), 4, true), None);
+    }
 }
 
 /// Says of a text field that sets its text when the keyboard leaves it
@@ -3190,6 +3244,30 @@ struct Dialogs {
     /// this frame's Enter or Escape is the field's, which egui has let go
     /// of before anything is drawn ([`field_had_keyboard`]).
     field: bool,
+    /// The widget with the keyboard as this frame began, for Tab to go
+    /// round the dialog on top ([`dialogs_end`]).
+    focus_before: Option<egui::Id>,
+    /// Shift+Tab was pressed on the first control of the dialog on this
+    /// layer last frame: the keyboard goes round to its last.
+    wrap_back: Option<egui::LayerId>,
+}
+
+/// The controls of `layer` that Tab stops at, in their order, as the
+/// frame before drew them (`this`: this frame's, so far).
+fn tab_stops(ctx: &egui::Context, layer: egui::LayerId, this: bool) -> Vec<egui::Id> {
+    ctx.viewport(|v| {
+        let pass = if this { &v.this_pass } else { &v.prev_pass };
+        (pass.widgets.get_layer(layer))
+            .filter(|w| w.enabled && w.sense.is_focusable())
+            .map(|w| w.id)
+            .collect()
+    })
+}
+
+/// The dialog on top, where it is a window of its own (not a docked
+/// window, which is on the main window's layer).
+fn top_dialog(d: &Dialogs) -> Option<egui::LayerId> {
+    d.open.last().copied().filter(|l| l.order != egui::Order::Background)
 }
 
 fn dialogs_id() -> egui::Id {
@@ -3220,10 +3298,23 @@ pub(crate) fn dialogs_begin(ctx: &egui::Context) {
     // (Nor a kit popover's, which egui's popups do not count: the
     // header's Lighting, its More. The Escape closes it, and nothing
     // else.)
-    d.popup = egui::Popup::is_any_open(ctx) || mg_uikit::popover::Popover::any_open(ctx);
+    d.popup = egui::Popup::is_any_open(ctx)
+        || mg_uikit::popover::Popover::any_open(ctx)
+        || crate::script_field::drop_open_now(ctx);
     d.escape = ctx.input(|i| i.key_pressed(egui::Key::Escape) && i.modifiers.is_none()) && !d.popup;
     d.leaves_search = d.escape && d.searching;
     d.clears_search = d.escape && d.searching_text;
+    // Shift+Tab from the dialog's first control went to the window under
+    // it: round to the dialog's last instead.
+    let focused = ctx.memory(|m| m.focused());
+    if let Some(layer) = d.wrap_back.take()
+        && top_dialog(&d) == Some(layer)
+        && let Some(last) = tab_stops(ctx, layer, false).last().copied()
+        && focused.is_none_or(|f| ctx.read_response(f).is_none_or(|r| r.layer_id != layer))
+    {
+        ctx.memory_mut(|m| m.request_focus(last));
+    }
+    d.focus_before = ctx.memory(|m| m.focused());
     ctx.data_mut(|x| x.insert_temp(dialogs_id(), d));
 }
 
@@ -3253,6 +3344,52 @@ pub(crate) fn dialogs_end(ctx: &egui::Context) {
     });
     let field = focused.is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
     ctx.data_mut(|x| x.get_temp_mut_or_default::<Dialogs>(dialogs_id()).field = field);
+    tab_round_the_dialog(ctx);
+}
+
+/// The keyboard stays in the dialog on top (the owner's ruling, "wizard
+/// focus: stays inside"): Tab on its last control goes round to its
+/// first, Shift+Tab on its first to its last, never to the menu bar or
+/// the window under it. (For Tab, the dialog's layer is held as egui's
+/// modal one for a frame: the control that takes the keyboard next is
+/// then the first of it. For Shift+Tab, egui has already chosen the
+/// control before, out of the dialog: [`dialogs_begin`] takes it back
+/// next frame.)
+fn tab_round_the_dialog(ctx: &egui::Context) {
+    let Some(d) = ctx.data(|x| x.get_temp::<Dialogs>(dialogs_id())) else { return };
+    let Some(layer) = top_dialog(&d) else { return };
+    let (tab, back) = ctx.input(|i| {
+        let pressed = |shift: bool| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. }
+                    if if shift { modifiers.shift_only() } else { modifiers.is_none() })
+            })
+        };
+        (pressed(false), pressed(true))
+    });
+    if !tab && !back {
+        return;
+    }
+    let stops = tab_stops(ctx, layer, true);
+    // (With nothing focused, egui gives Tab to the first stop of all, the
+    // menu bar's: the dialog's first is given instead, Shift+Tab its last.)
+    let Some(before) = d.focus_before else {
+        let to = if tab { stops.first() } else { stops.last() };
+        if let Some(&to) = to
+            && !ctx.memory(|m| m.focused()).is_some_and(|f| stops.contains(&f))
+        {
+            ctx.memory_mut(|m| m.request_focus(to));
+        }
+        return;
+    };
+    if tab && stops.last() == Some(&before) && stops.len() > 1 {
+        ctx.memory_mut(|m| m.set_modal_layer(layer));
+    }
+    if back && stops.first() == Some(&before) && stops.len() > 1 {
+        ctx.data_mut(|x| {
+            x.get_temp_mut_or_default::<Dialogs>(dialogs_id()).wrap_back = Some(layer)
+        });
+    }
 }
 
 /// Whether a text field had the keyboard as the last frame ended (M4's
@@ -7186,14 +7323,28 @@ pub(crate) fn cell_picture(made: Option<Option<egui::TextureId>>) -> mg_uikit::g
     }
 }
 
-/// A PLT color (0 to 175) chosen among a palette's swatches (a TGA of
-/// `pal_*`, its rows the colours): its swatch, then a list showing
-/// `current` (or `text` in place of its number) that opens on all 176,
-/// sixteen to a row, each named "`what` N". `None` for the palette (no
-/// game data) leaves the list without swatches. The colour chosen.
+/// A PLT color chosen among a palette's swatches (a TGA of `pal_*`, its
+/// rows the colours, 176 in the game's and up to 256 in a builder's own):
+/// its swatch, then a list showing `current` (or `text` in place of its
+/// number) that opens on all of them, sixteen to a row, each named
+/// "`what` N". `None` for the palette (no game data) leaves the list
+/// without swatches. The colour chosen.
 pub fn palette_color(
     ui: &mut egui::Ui,
     id_salt: impl egui::AsIdSalt,
+    palette: Option<&mg_image::Rgba>,
+    what: &str,
+    current: u8,
+    text: Option<&str>,
+) -> Option<u8> {
+    palette_color_to(ui, id_salt, u8::MAX, palette, what, current, text)
+}
+
+/// [`palette_color`] of no color past `last`, whatever the palette has.
+pub(crate) fn palette_color_to(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    last: u8,
     palette: Option<&mg_image::Rgba>,
     what: &str,
     current: u8,
@@ -7205,7 +7356,8 @@ pub fn palette_color(
             let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 16.0), egui::Sense::hover());
             swatch(ui, rect, &tones(p, current));
         }
-        // (The arrow keys step through the colors in their order.)
+        // (The arrow keys step through the colors in their order; one the
+        // list lacks is after its last.)
         let mut chosen = current;
         dropdown(id_salt)
             .selected_text(text.map_or_else(|| current.to_string(), str::to_string))
@@ -7214,15 +7366,24 @@ pub fn palette_color(
             .show_with(
                 ui,
                 &mut chosen,
-                || (0..176).collect(),
+                || palette_steps(palette.map(|p| p.height), last, current),
                 |ui, chosen| {
                     let Some(p) = palette else {
                         ui.weak("No palette");
                         return;
                     };
                     let outline = text.is_none();
+                    let last = last_color(p.height).min(last);
+                    // (A list of few rows whole: egui first lays a popup out
+                    // with its rows as low as they get, and keeps that height.)
+                    let pitch = ui.spacing().interact_size.y + 2.0;
+                    let rows = last / 16 + 1;
+                    if rows < 9 {
+                        ui.set_min_height(f32::from(rows) * pitch - 2.0);
+                    }
+                    let tones = |i| tones(p, i);
                     if let Some(i) =
-                        mg_uikit::palette_swatches(ui, |i| tones(p, i), what, current, outline)
+                        mg_uikit::palette_swatches_to(ui, last, tones, what, current, outline)
                     {
                         *chosen = i;
                         pick = Some(i);
@@ -7237,13 +7398,32 @@ pub fn palette_color(
     pick
 }
 
+/// The last color of a palette of `rows` rows: its last row, as far as a
+/// color, a byte, goes.
+fn last_color(rows: u32) -> u8 {
+    (rows.max(1) - 1).min(255) as u8
+}
+
+/// The colors the keys step through in a palette of `rows` rows (none: no
+/// palette, the game's 176) listed to `last`: those, then `current` where
+/// it is none of them. So such a color stays, but for a key that goes to
+/// one that shows.
+fn palette_steps(rows: Option<u32>, last: u8, current: u8) -> Vec<u8> {
+    let last = rows.map_or(175, last_color).min(last);
+    (0..=last).chain((current > last).then_some(current)).collect()
+}
+
 /// A palette colour's tones (its row, `index` counted from the top, at four
-/// grey levels), as the colour chooser shows them.
+/// grey levels), as the colour chooser shows them; grey past its last row,
+/// as a texture is drawn in it (`mg_image::plt::Plt::colorize`).
 pub fn tones(palette: &mg_image::Rgba, index: u8) -> [egui::Color32; 4] {
     let rows = palette.height.max(1);
-    let y = rows - 1 - u32::from(index).min(rows - 1);
+    let y = (rows - 1).checked_sub(u32::from(index));
     [64u32, 128, 192, 250].map(|x| {
-        let [r, g, b, _] = palette.pixel(x.min(palette.width.saturating_sub(1)), y);
+        let [r, g, b, _] = match y {
+            Some(y) => palette.pixel(x.min(palette.width.saturating_sub(1)), y),
+            None => [x as u8; 4],
+        };
         egui::Color32::from_rgb(r, g, b)
     })
 }
@@ -7280,31 +7460,6 @@ pub(crate) fn language_tokens(app: &Moonglow, language: Language) -> Vec<String>
         .map(String::from),
     );
     tokens
-}
-
-/// Edit beside a script's name, the field `field` ([`resref_field`]):
-/// the name to give [`Action::EditScript`](crate::Action::EditScript) when
-/// it is clicked. There for any name, as soon as one is typed (the field
-/// takes it when the click leaves it), saying what it will do with one
-/// that is nowhere.
-pub(crate) fn edit_script_button(
-    app: &Moonglow,
-    ui: &mut Ui,
-    field: egui::Id,
-    current: ResRef,
-) -> Option<ResRef> {
-    let typed = app.buffers.get(&field).and_then(|b| ResRef::from_str(b.trim()).ok());
-    let name = typed.unwrap_or(current);
-    let key = ResKey::new(name, ResType::NSS);
-    let found = app.ws.as_ref().is_some_and(|w| w.module.contains(&key))
-        || app.game.as_deref().is_some_and(|g| g.resman.contains(&key));
-    let r = ui.add_enabled(!name.is_empty(), egui::Button::new("Edit").small());
-    let r = if found || name.is_empty() {
-        r
-    } else {
-        r.on_hover_text(format!("There is no script '{name}': Edit creates it in the module"))
-    };
-    r.clicked().then_some(name)
 }
 
 /// Width required for a row of header trailing [`KitButton`](mg_uikit::KitButton)s
@@ -7363,6 +7518,38 @@ mod tests {
         assert_eq!(state.unclamped_offset(), egui::Vec2::ZERO);
     }
     use super::*;
+
+    /// The keys step through a palette's rows, as far as the list goes, and
+    /// a color past its last is a step of its own after it, so a key leaves
+    /// it or goes to one that shows.
+    #[test]
+    fn the_keys_step_from_a_color_past_the_palette() {
+        for (rows, last, current, to, own) in [
+            (Some(176), 255, 175, 175, None),
+            (Some(176), 255, 176, 175, Some(176)),
+            (Some(176), 254, 200, 175, Some(200)),
+            (Some(40), 255, 39, 39, None),
+            (Some(40), 254, 60, 39, Some(60)),
+            (Some(255), 255, 255, 254, Some(255)),
+            (Some(256), 255, 200, 255, None),
+            (Some(256), 255, 255, 255, None),
+            (Some(256), 254, 254, 254, None),
+            (Some(256), 254, 255, 254, Some(255)),
+            (Some(257), 255, 0, 255, None),
+            (Some(512), 255, 0, 255, None),
+            (Some(0), 255, 200, 0, Some(200)),
+            (None, 255, 255, 175, Some(255)),
+        ] {
+            let mut all: Vec<u8> = (0..=to).collect();
+            all.extend(own);
+            assert_eq!(palette_steps(rows, last, current), all, "{rows:?} {last} {current}");
+        }
+        // Drawn gray, as a texture is, and not as the last color.
+        let pal = mg_image::Rgba { width: 256, height: 2, data: [9, 9, 9, 255].repeat(512) };
+        assert_eq!(tones(&pal, 1)[0].to_array(), [9, 9, 9, 255]);
+        assert_eq!(tones(&pal, 2)[0].to_array(), [64, 64, 64, 255]);
+        assert_eq!(tones(&pal, 200)[3].to_array(), [250, 250, 250, 255]);
+    }
 
     /// A long column's parts out of sight are given the room they took and
     /// not laid out, from the second frame: the column is as long, and the
