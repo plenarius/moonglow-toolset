@@ -4,6 +4,7 @@
 //! type they are stored with, and fields the editor does not show are kept.
 
 use mg_uikit::Controls as _;
+use mg_uikit::scrolling::NestedScroll as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -23,6 +24,7 @@ use crate::{Action, Moonglow, Tab};
 
 mod creature;
 pub(crate) use creature::{with_a_body, with_its_portrait};
+pub use inventory::{COLUMN_STRIP, CONTENTS_LEAST, PALETTE_COLUMN, STACKS_UNDER};
 mod creature_lists;
 mod door;
 pub(crate) mod encounter;
@@ -766,7 +768,13 @@ pub(super) fn item_part_picture(
         app.loader().map(|mut l| l.item_icon_on(ui.ctx(), item, wearer.female)).unwrap_or_default();
     ui.horizontal_top(|ui| {
         if !icon.is_empty() {
-            crate::images::stacked_drawn(ui, &icon, (1.5, PICTURE_SIDE), "Icon");
+            crate::images::stacked_drawn(
+                ui,
+                &icon,
+                (1.5, PICTURE_SIDE),
+                "Icon",
+                egui::Sense::click(),
+            );
         }
         picture(ui, made);
         if let Some(alone) = alone {
@@ -874,14 +882,26 @@ pub(crate) struct Together {
 /// The right-hand side of a page beside a palette: it scrolls (sideways
 /// too, in a narrow window) and keeps a gutter on its right, clear of the
 /// scroll bar, so its last column is never cut off.
-pub(crate) fn side_panel<R>(ui: &mut Ui, id: egui::Id, add: impl FnOnce(&mut Ui) -> R) -> R {
+/// `height`: the scroll's height (inside another, a scroll would take the
+/// room left under it, down to egui's 64), else the room it is given.
+pub(crate) fn side_panel<R>(
+    ui: &mut Ui,
+    id: egui::Id,
+    height: Option<f32>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let mut area = egui::ScrollArea::both().id_salt(id);
+    if let Some(height) = height {
+        area = area.max_height(height).min_scrolled_height(height);
+    }
+    area.show_nested_both(ui, |ui| side_gutter(ui, add)).inner
+}
+
+/// `add` with [`side_panel`]'s gutter on its right, clear of the scroll
+/// bar of a scroll it is in.
+pub(crate) fn side_gutter<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let gutter = egui::Margin { right: 14, ..Default::default() };
-    egui::ScrollArea::both()
-        .id_salt(id)
-        .show(ui, |ui| {
-            egui::Frame::NONE.inner_margin(gutter).show(ui, |ui| ui.vertical(add).inner).inner
-        })
-        .inner
+    egui::Frame::NONE.inner_margin(gutter).show(ui, |ui| ui.vertical(add).inner).inner
 }
 
 /// A value of an integer field, of the type the field has (else `default`).
@@ -2220,9 +2240,10 @@ impl Form<'_> {
         }
     }
 
-    /// A PLT colour (0–175) picked from a palette's swatches (Aurora's
-    /// colour chooser; `palette` as `pal_cloth01`); the game is given, as
-    /// the pages that show one have lent it out.
+    /// A PLT colour picked from a palette's swatches (Aurora's colour
+    /// chooser; `palette` as `pal_cloth01`), one the list lacks (past the
+    /// palette's last row) shown as its number and kept; the game is
+    /// given, as the pages that show one have lent it out.
     pub(crate) fn palette_color(
         &mut self,
         ui: &mut Ui,
@@ -2232,15 +2253,16 @@ impl Form<'_> {
         palette: &'static str,
     ) {
         self.mark_mixed(ui, label);
-        let current = self.int(label).clamp(0, 175) as u8;
-        let pick = self.palette_pick(ui, game, what, label, palette, current, None);
+        let current = self.int(label).clamp(0, 255) as u8;
+        let pick = self.palette_pick(ui, game, what, label, (palette, 255), current, None);
         if let Some(v) = pick.filter(|&v| v != current) {
             self.set_int(what, label, i64::from(v), FieldType::Byte);
         }
     }
 
     /// [`Form::palette_color`]'s chooser alone, showing colour `current`
-    /// (with `text` in place of its number): the colour picked.
+    /// (with `text` in place of its number) among a palette's, none past
+    /// the number beside it: the colour picked.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn palette_pick(
         &mut self,
@@ -2248,7 +2270,7 @@ impl Form<'_> {
         game: &mg_rules::GameData,
         what: &str,
         label: &str,
-        palette: &'static str,
+        (palette, last): (&'static str, u8),
         current: u8,
         text: Option<&str>,
     ) -> Option<u8> {
@@ -2263,7 +2285,7 @@ impl Form<'_> {
             l.palette(palette)
         };
         let id = ("palette-color", self.id(label));
-        crate::widgets::palette_color(ui, id, pal.as_deref(), what, current, text)
+        crate::widgets::palette_color_to(ui, id, last, pal.as_deref(), what, current, text)
     }
 
     /// A choice among 2DA rows (the field holds the row; `default` is its
@@ -2361,27 +2383,36 @@ impl Form<'_> {
         }
     }
 
-    /// A script field: name, picker and Edit.
+    /// A script field ([`crate::script_field`]): the name with its drop
+    /// list, Select Resource and Edit (with the field empty, an untitled
+    /// script whose Save fills it, on every object edited together).
     pub(crate) fn script(&mut self, ui: &mut Ui, what: &str, label: &str) {
         self.mark_mixed(ui, label);
-        let types = [ResType::NSS, ResType::NCS];
         let what = format!("{what} script");
         let current = self.root.resref(label).unwrap_or(ResRef::EMPTY);
         let yield_to = resref_beside_buttons(ui);
-        ui.horizontal(|ui| {
-            let id = self.id(label);
-            let picked = crate::widgets::with_resref_width(ui, yield_to, |ui| {
-                resref_field(self.app, ui, id, current, &what, &types)
-            });
-            if let Some(v) = picked {
-                self.set(&what, label, Value::resref(v));
+        let id = self.id(label);
+        let field = ui
+            .horizontal(|ui| {
+                let field = crate::widgets::with_resref_width(ui, yield_to, |ui| {
+                    crate::script_field::script_field(self.app, ui, id, current)
+                });
+                if let Some(v) = field.picked {
+                    self.set(&what, label, Value::resref(v));
+                }
+                self.hold_resref(ui, &what, label, current);
+                field
+            })
+            .inner;
+        match field.edit {
+            Some(name) if name.is_empty() => {
+                let targets = self.targets().map(|(k, p)| (k, p.clone())).collect();
+                let fill = crate::script_field::Fill::new(self.app, &what, label, targets);
+                self.app.open_untitled_script(Some(fill), false);
             }
-            self.hold_resref(ui, &what, label, current);
-            let field = self.id(label);
-            if let Some(name) = crate::widgets::edit_script_button(self.app, ui, field, current) {
-                self.app.actions.push(Action::EditScript { name, condition: false });
-            }
-        });
+            Some(name) => self.app.actions.push(Action::EditScript { name, condition: false }),
+            None => {}
+        }
     }
 
     /// Load Script Set and Save Script Set (`.ini`, `mg_module::script_set`)

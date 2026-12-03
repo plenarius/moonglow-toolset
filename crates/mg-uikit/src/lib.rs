@@ -67,14 +67,14 @@ mod svg;
 pub use button::{ButtonLook, KitButton};
 pub use controls::{
     Checkbox, Controls, RadioButton, code_frame, collapsing_icon, combo_icon, combo_style,
-    is_read_only, list_rows, menu_bar_style, menu_rows, menu_style, read_only, row_height,
-    row_metrics, row_pitch, row_style, segmented, segmented_fill, show_rows, slider, table_rows,
-    text_field, with_rows, with_table_rows,
+    is_read_only, list_row, list_row_drag, list_rows, menu_bar_style, menu_rows, menu_style,
+    read_only, row_height, row_metrics, row_pitch, row_style, segmented, segmented_fill, show_rows,
+    show_rows_nested, slider, table_rows, text_field, with_rows, with_table_rows,
 };
 pub use fonts::install_fonts;
 pub use form::{
     SWATCH_PADDING, SwatchLook, field_label, paint_swatch_button, palette_swatches,
-    section_heading, swatch, table_heading,
+    palette_swatches_to, section_heading, swatch, table_heading,
 };
 pub use icons::{
     Icon, IconButton, Join, Label, form_menu_button, front_lines_drawn, icon, icon_button,
