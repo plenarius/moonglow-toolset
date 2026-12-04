@@ -306,10 +306,15 @@ select = ["crypt.are"]
 signed_in = "alice"
 log = ["crypt: its fgcrypt tiles aren't on dev, and its tile hak fgcrypt.hak isn't in your hak folder: bring it with Plugins › Layonara › From the Forge… (or press Try on dev in the Forge)"]
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
 status = 400
 json = { detail = "crypt: Not publishable.", items = [{ kind = "area", key = "crypt", status = 400, detail = "Not publishable.", problems = ["The live haks have no tileset fgcrypt (a new tileset waits for its hak release)."] }] }
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
 [[test.request]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
@@ -323,6 +328,9 @@ signed_in = "alice"
 yes = true
 answers = { area = "crypt" }
 log = ["crypt: replaced with live's revision 4"]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
 [[test.reply]]
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 file = "replies/areas.json"
