@@ -4147,6 +4147,10 @@ impl<'a> HintKeys<'a> {
     }
 }
 
+/// The most characters of a plugin's Status Bar line shown, its name
+/// included (`ctx.ui:status`): the rest is in its tip.
+const PLUGIN_STATUS_SHOWN: usize = 60;
+
 /// What the Status Bar shows from the next frame on ([`shown`]), made
 /// once a frame after the editor area is drawn, from the state it left
 /// (the Escape a docked tab would take, none where the pointer is over a
@@ -4186,8 +4190,22 @@ pub(crate) fn update_shown(app: &mut Moonglow, ctx: &egui::Context) {
         escape = Some(w.clone());
     }
     let named = escape.as_ref().map(|t| (t.clone(), crate::tabs::name(app, t)));
-    let next =
+    let mut next =
         shown(app, ctx, named.as_ref().map(|(t, n)| (t, n.as_str())), hovered, window.as_ref());
+    // (The plugins' own lines, `ctx.ui:status`, after the editor's
+    // counts: they give way first where the bar is narrow.)
+    let statuses = app.plugins.statuses.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // (A count is shown whole or not at all: a long line is cut to
+    // `PLUGIN_STATUS_SHOWN` characters, whole in its tip.)
+    for (name, line) in statuses.into_values() {
+        let whole = format!("{name}: {line}");
+        let text = match whole.chars().count() > PLUGIN_STATUS_SHOWN {
+            true => format!("{}…", whole.chars().take(PLUGIN_STATUS_SHOWN - 1).collect::<String>()),
+            false => whole.clone(),
+        };
+        let tip = Some(format!("{whole}\nSet by the plugin {name}."));
+        next.counts.push(Count { text, tip, warn: false });
+    }
     if next.said() != app.bar_shown.said() {
         ctx.request_repaint();
     }

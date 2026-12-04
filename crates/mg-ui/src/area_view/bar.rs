@@ -58,6 +58,13 @@ fn door_where(door: Option<DoorAt>, k: &HintKeys) -> Vec<Hint> {
     }
 }
 
+/// "Page Up / Page Down: Other door hooks here", where the door hook a
+/// door goes on has others stacked above or below it.
+fn stacked_hooks(view: &AreaView, k: &HintKeys) -> Option<Hint> {
+    let hint = k.either(Cmd::SurfaceAbove, Cmd::SurfaceBelow, "Other door hooks here");
+    hint.filter(|_| view.hooks_stacked())
+}
+
 /// "Esc: Stop", for a tool a right click does not drop.
 fn esc_stop() -> Hint {
     Hint::keys(["Esc"], "Stop")
@@ -163,9 +170,26 @@ fn hints(
             Hint::keys([k.alt(), "Click"], "Rectangle from the first corner"),
             stop(),
         ]);
+    } else if view.ruler_on {
+        out.push(Hint::note("Ruler"));
+        let second = view.ruler.is_some_and(|r| r.to.is_none());
+        out.push(Hint::keys(["Click"], if second { "Second point" } else { "First point" }));
+        if view.ruler.is_some_and(|r| r.to.is_some()) {
+            out.push(Hint::keys([k.ctrl(), "C"], "Copy the measure"));
+        }
+        out.push(Hint::keys(["Esc"], if view.ruler.is_some() { "Clear" } else { "Stop" }));
     } else if view.pasting {
         out.push(Hint::note("Pasting"));
         out.push(Hint::keys(["Click"], "Place the copies"));
+        let doors = app
+            .object_clip
+            .as_ref()
+            .is_some_and(|c| c.objects.iter().any(|(o, _, _)| o.kind == ObjectKind::Door));
+        if doors {
+            out.push(Hint::note("Doors go on the door hooks in reach"));
+            out.push(Hint::keys([k.alt(), "Click"], "Place doors freely"));
+            out.extend(stacked_hooks(view, k));
+        }
         out.extend(turn());
         out.push(stop());
     } else if app.palette.placing_start {
@@ -202,6 +226,7 @@ fn hints(
             ]),
             Some(ObjectKind::Door) => {
                 out.extend(door_where(view.ghost_door, k));
+                out.extend(stacked_hooks(view, k));
                 out.extend([
                     Hint::keys(["Click"], "Place"),
                     Hint::keys(["Shift", "Click"], "Place more"),
@@ -284,12 +309,46 @@ fn hints(
         out.extend(readout(view));
         // A door moved alone: onto a hook in reach, or free.
         match view.door_drag_hooked() {
-            Some(true) => out.extend([
-                Hint::note("On a door hook: it faces as the hook does"),
-                Hint::new("Hold to move it freely").key(k.alt()),
-            ]),
+            Some(true) => {
+                out.extend([
+                    Hint::note("On a door hook: it faces as the hook does"),
+                    Hint::new("Hold to move it freely").key(k.alt()),
+                ]);
+                out.extend(stacked_hooks(view, k));
+            }
             Some(false) => out.push(Hint::new("Hold to keep it off door hooks").key(k.alt())),
             None => {}
+        }
+        let (grid, angle) = view.snap;
+        // (Each drag that snaps says how: the turns and the tilt by the
+        // Turn snap's angle, the start location's turn too; a scale in
+        // steps of 0.05 while the grid snaps; up and down, the up arrow's
+        // and Alt + drag's, take no snap.)
+        let snaps = match drag {
+            Drag::Turn { .. }
+            | Drag::Spin { .. }
+            | Drag::FaceSpawn { .. }
+            | Drag::Tilt { .. }
+            | Drag::Start { turn: true, .. } => {
+                Some((true, angle.map(|a| (format!("Turn {a}°"), mg_uikit::Icon::Rotate))))
+            }
+            Drag::Scale { .. } => {
+                Some((false, grid.map(|_| ("Snap 0.05".to_string(), mg_uikit::Icon::Magnet))))
+            }
+            Drag::Slide { axis: 2, .. } | Drag::Lift { .. } => None,
+            _ => Some((false, grid.map(|m| (format!("Snap {m} m"), mg_uikit::Icon::Magnet)))),
+        };
+        if let Some((turns, snap)) = snaps {
+            let now = snap.is_some();
+            if let Some((text, icon)) = snap {
+                out.push(Hint::new(text).part(HintPart::Icon(icon)));
+            }
+            let verb = match drag {
+                _ if turns => "Turn",
+                Drag::Scale { .. } => "Scale",
+                _ => "Move",
+            };
+            out.push(flip_hint(view, ctrl, now, verb));
         }
         out.push(Hint::keys(["Esc"], "Cancel"));
         out.push(if app.settings.middle_drag_moves {
@@ -297,36 +356,6 @@ fn hints(
         } else {
             Hint::keys(["Middle Drag"], "Turn view")
         });
-        let (grid, angle) = view.snap;
-        match drag {
-            // (Each drag that snaps says how: the turns and the tilt by
-            // the Turn snap's angle, the start location's turn too.)
-            Drag::Turn { .. }
-            | Drag::Spin { .. }
-            | Drag::FaceSpawn { .. }
-            | Drag::Tilt { .. }
-            | Drag::Start { turn: true, .. } => {
-                if let Some(a) = angle {
-                    let at = Hint::new(format!("Turn {a}°"));
-                    out.push(at.part(HintPart::Icon(mg_uikit::Icon::Rotate)));
-                }
-            }
-            // (A scale goes in steps of 0.05 while the grid snaps.)
-            Drag::Scale { .. } => {
-                if grid.is_some() {
-                    let at = Hint::new("Snap 0.05");
-                    out.push(at.part(HintPart::Icon(mg_uikit::Icon::Magnet)));
-                }
-            }
-            // (Up and down take no snap: the up arrow and Alt + drag.)
-            Drag::Slide { axis: 2, .. } | Drag::Lift { .. } => {}
-            _ => {
-                if let Some(m) = grid {
-                    let at = Hint::new(format!("Snap {m} m"));
-                    out.push(at.part(HintPart::Icon(mg_uikit::Icon::Magnet)));
-                }
-            }
-        }
     } else if let Some(Drag::Box { .. }) = view.drag {
         out.push(Hint::keys(["Esc"], "Cancel"));
     } else if view.read_only.is_some() || view.selection.is_empty() {
@@ -380,10 +409,30 @@ fn hints(
         }
         out.extend(k.hint(Cmd::DropToGround, "Drop to ground"));
     }
+    // A drag that is no handle's (a paint stroke, a blueprint dragged in
+    // from the palette): Ctrl's flip of the grid, after the first hint
+    // (what is being placed).
+    if view.drag.is_none() && view.ctrl_at_drag.is_some() {
+        let now = view.snap.0.is_some() || (view.paint.painting && view.snap.1.is_some());
+        let flip = flip_hint(view, ctrl, now, "Place");
+        out.insert(out.len().min(1), flip);
+    }
     // (The tileset palette's rows or the Prefabs list with the keys: theirs
     // after the area's own.)
     out.extend(crate::palette_view::list_hints(app, ctx));
     out
+}
+
+/// What Ctrl does during a drag that snaps (`now`: it snaps as it is,
+/// `verb` what it does freely): held after the drag began, it flips the
+/// snapping for the drag.
+fn flip_hint(view: &AreaView, ctrl: &str, now: bool, verb: &str) -> Hint {
+    match (view.snap_flipped, now) {
+        (true, true) => Hint::new("Snapping").held(ctrl),
+        (true, false) => Hint::new("Free").held(ctrl),
+        (false, true) => Hint::new(format!("{verb} freely")).key(ctrl),
+        (false, false) => Hint::new("Snap").key(ctrl),
+    }
 }
 
 /// The one object selected as it stands now, while it is moved or turned

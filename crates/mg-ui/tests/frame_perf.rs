@@ -38,6 +38,8 @@
 //! or its marsh (`client_scene_counts` counts what each goes through a
 //! frame, untimed), and `FRAME_SAMPLES=1` (or `2`, `8`,
 //! `16`) is Options › Area › Anti-aliasing Off (or 2×, 8×, 16×), and
+//! `FRAME_NO_GUIDES=1` turns the area header's Alignment guides off (a
+//! selection dragged, timed without them), and
 //! `FRAME_PARTS_SAMPLES=8,16` times the areas taken apart at those counts too, and
 //! `FRAME_ANISOTROPY=1` (or `2`, `4`, `16`) draws the textures at that
 //! anisotropy (`Renderer::set_anisotropy`; 8 unless given). (With another program drawing, the game say,
@@ -825,12 +827,12 @@ fn drag_selection(h: &mut App<'_>, r: &mut Report, what: &str, area: ResRef) {
         ))
     });
     if let Some(((ring_from, ring_to), (arrow_from, arrow_to))) = handles {
-        let snap = h.state().settings.snap_angle;
-        h.state_mut().settings.snap_angle = Some(15);
+        let snap = h.state().settings.snapping;
+        h.state_mut().settings.snapping.set_angle(Some(15));
         h.run_steps(2);
         let f = frames(h, rect, Pointer::Drags(ring_from, ring_to), r.count, |_, _| {});
         said(r, &what, "its turning ring dragged", &f);
-        h.state_mut().settings.snap_angle = snap;
+        h.state_mut().settings.snapping = snap;
         h.run_steps(2);
         assert_eq!(undo(h).as_deref(), Some("Rotate"), "{what}: the ring turned it");
         h.state_mut().actions.push(Action::Undo);
@@ -1152,6 +1154,9 @@ fn harness<'a>(mut app: Moonglow, rs: egui_wgpu::RenderState) -> App<'a> {
     // volumes, Options › Area's High.)
     // (`FRAME_SAMPLES=1`, `2`, `8` or `16`: Options › Area › Anti-aliasing.)
     app.settings.anti_aliasing = std::env::var("FRAME_SAMPLES").ok().and_then(|n| n.parse().ok());
+    // (`FRAME_NO_GUIDES=1`: the area header's Alignment guides off, to
+    // time a drag without them.)
+    app.settings.no_alignment_guides = std::env::var_os("FRAME_NO_GUIDES").is_some();
     if std::env::var("FRAME_SHADOW_QUALITY").is_ok_and(|q| q.eq_ignore_ascii_case("high")) {
         app.settings.shadow_quality = mg_ui::settings::ShadowQuality::High;
     }
@@ -5027,6 +5032,8 @@ fn area_editor_at_scale() {
     );
     app.set_render_state(rs.clone());
     app.settings.open_editors = mg_ui::OpenEditors::Tabs;
+    // (`FRAME_NO_GUIDES=1`: without the alignment guides, as above.)
+    app.settings.no_alignment_guides = std::env::var_os("FRAME_NO_GUIDES").is_some();
     app.open_module(&scale.path);
     let mut h = harness(app, rs);
     h.run_steps(3);

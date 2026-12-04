@@ -3,7 +3,7 @@ type: Changelog
 title: Plugin API changes
 description: What changed in each version of the plugin API, and what a plugin written for the version before has to change.
 tags: [plugins, api, changelog]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-11-30T18:36:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-03T12:10:41Z }
 ---
 
 # Plugin API changes
@@ -13,6 +13,62 @@ Moonglow runs a plugin only if it has that API; while the API is at 0.x,
 each version may change what the one before had. This file lists each
 version's changes and what a plugin written for the version before has
 to change.
+
+## 0.14
+
+Only an addition: a plugin written for 0.13 or before runs as it is,
+and has nothing to change. A plugin that uses it says `api = "0.14"`.
+The Domains of Dread asked for it.
+
+- **`ctx.project:set_claim(area, column, value)`**: sets one cell of
+  the project's claims table, in the row of `area`, as Claim This
+  Area writes it. Text or a number is written as text; nil writes
+  `****`. It gives true, or nil and the reason. Only a command can
+  call it (anywhere else it is an error), so `mg verify` cannot write
+  the table; `mg plugin run` writes it with `--yes`. The first call
+  of a job asks the user. It does not add rows, and does not set the
+  `Area` column. Undo does not take it back.
+
+  ```lua
+  local ok, why = ctx.project:set_claim("kz_square", "World", "barovia")
+  ```
+
+## 0.13
+
+In Moonglow 5.14.0. Only additions: a plugin written for 0.12 or
+before runs as it is, and has nothing to change. A plugin that uses
+what is new says `api = "0.13"`. The Domains of Dread asked for them.
+
+- **`ctx.project:claims()`** and **`ctx.project:claim(area)`**: the
+  project's claims table (`[claims] file`), as the Claims Table window
+  reads it. `claims()` is nil where the project names no table, or
+  where the table cannot be read (a table with git conflict markers
+  cannot be read); else its `file`, its `columns` in order, and its
+  `rows`. Each row has every cell by column name (a team's own
+  columns too; `****` is nil), `merged`, and `holder` (the code of the
+  builder that holds the area). `claim(area)` is one area's row. A check, a command, and an
+  event can read them, in the window, under `mg plugin run`, and
+  under `mg verify`.
+
+  ```lua
+  local row = ctx.project:claim("kz_square")
+  if row and row.merged then ctx.log:warn("kz_square is merged") end
+  ```
+
+- **`ctx.module:haks()`**: the module's haks in its order, each with
+  where Moonglow finds it (`from`: `"user"`, `"workshop"`,
+  `"game"`, or `"nwsync"`) and, for a hak file, its `path`,
+  `size`, and `modified`. A hak found nowhere has `found = false`.
+  `"nwsync"` is only for a hak that the origins file of the NWSync
+  manifest names. Without an origins file, a hak that is not on disk
+  has `found = false`.
+- **`ctx.ui:status(text)`**: the plugin's own line in the status bar,
+  marked with its name, until it is set again or `ctx.ui:status(nil)`
+  removes it. `mg` logs it. It does nothing in a panel or a layer.
+- The `module-opened` event is unchanged. The manual now names it as
+  the hook for a project's opening. A project's `[commands] on_open`
+  (a Moonglow feature, not an API one) runs one of its commands after
+  it.
 
 ## 0.12
 

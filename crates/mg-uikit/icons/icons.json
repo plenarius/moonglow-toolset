@@ -1,6 +1,7 @@
 {
 "ability": "<path d=\"M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z\"/>",
 "advanced": "<path d=\"M4 21v-7\"/><path d=\"M4 10V3\"/><path d=\"M12 21v-9\"/><path d=\"M12 8V3\"/><path d=\"M20 21v-5\"/><path d=\"M20 12V3\"/><path d=\"M2 14h4\"/><path d=\"M10 8h4\"/><path d=\"M18 16h4\"/>",
+"align-guides": "<rect x=\"4\" y=\"6\" width=\"6\" height=\"14\" rx=\"2\"/><rect x=\"14\" y=\"6\" width=\"6\" height=\"9\" rx=\"2\"/><path d=\"M2 2h20\"/>",
 "ambient": "<path d=\"M2 10v4\"/><path d=\"M6 7v10\"/><path d=\"M10 4v16\"/><path d=\"M14 8v8\"/><path d=\"M18 6v12\"/><path d=\"M22 10v4\"/>",
 "animations": "<rect x=\"2\" y=\"3\" width=\"20\" height=\"18\" rx=\"2\"/><path d=\"M7 3v18\"/><path d=\"M17 3v18\"/><path d=\"M2 8h5\"/><path d=\"M2 16h5\"/><path d=\"M17 8h5\"/><path d=\"M17 16h5\"/><path d=\"M2 12h20\"/>",
 "appearance": "<circle cx=\"12\" cy=\"8\" r=\"4\"/><path d=\"M6 21v-2a6 6 0 0 1 12 0v2\"/><path d=\"M9 8h.01\"/><path d=\"M15 8h.01\"/>",
@@ -139,6 +140,7 @@
 "restore": "<path d=\"M8 3v3a2 2 0 0 1-2 2H3\"/><path d=\"M21 8h-3a2 2 0 0 1-2-2V3\"/><path d=\"M3 16h3a2 2 0 0 1 2 2v3\"/><path d=\"M16 21v-3a2 2 0 0 1 2-2h3\"/>",
 "rotate": "<path d=\"M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8\"/><path d=\"M21 3v5h-5\"/>",
 "row": "<path d=\"M4 3h16\"/><path d=\"M4 21h16\"/><rect x=\"3\" y=\"8.5\" width=\"18\" height=\"7\" rx=\"1.5\"/>",
+"ruler": "<path d=\"M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z\"/><path d=\"m14.5 12.5 2-2\"/><path d=\"m11.5 9.5 2-2\"/><path d=\"m8.5 6.5 2-2\"/><path d=\"m17.5 15.5 2-2\"/>",
 "save": "<path d=\"M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z\"/><path d=\"M17 21v-8H7v8\"/><path d=\"M7 3v5h8\"/>",
 "save-as": "<path d=\"M11 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v3\"/><path d=\"M7 3v5h8\"/><path d=\"M7 21v-7h5\"/><path d=\"M19.4 13.6a1.9 1.9 0 0 1 2.7 2.7L16.5 22l-3.5.9.9-3.5z\"/>",
 "scatter": "<circle cx=\"5\" cy=\"6\" r=\"1.5\"/><circle cx=\"13\" cy=\"4\" r=\"1.5\"/><circle cx=\"19.5\" cy=\"8.5\" r=\"1.5\"/><circle cx=\"10\" cy=\"12\" r=\"1.5\"/><circle cx=\"18\" cy=\"15.5\" r=\"1.5\"/><circle cx=\"4.5\" cy=\"17\" r=\"1.5\"/><circle cx=\"12\" cy=\"20\" r=\"1.5\"/>",

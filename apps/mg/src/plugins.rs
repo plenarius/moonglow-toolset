@@ -61,6 +61,17 @@ pub(crate) fn game_for(
     }
 }
 
+/// Where the module's haks are found, as a plugin's `ctx.module:haks()`
+/// tells it (API 0.13): the hak folders of the install, then the NWSync
+/// content as `game_for` put it in. None without a game install.
+pub(crate) fn haks_for(
+    gi: Option<&GameInstall>,
+    m: &Module,
+    nwsync: &NwSyncState,
+) -> Option<Vec<mg_module::game_data::HakPlace>> {
+    Some(m.hak_places(gi?, nwsync.as_ref()))
+}
+
 /// The user folder `mg` was given or found (none with `--no-user-dir`),
 /// set once from the command line: where the game's NWSync storage is
 /// read without a game install.
@@ -1151,6 +1162,7 @@ pub(crate) fn run(
     let input = Input {
         selection: what.selection.clone(),
         settings: Some(settings),
+        haks: haks_for(gi, &m, &nwsync),
         nwsync,
         ..Input::new(m.clone(), game)
     };
@@ -1294,6 +1306,26 @@ pub(crate) fn run(
         Ok(out) => out,
         Err(e) => return Err(take_back(&mut written, e)),
     };
+    // The claims table's cells it set (`ctx.project:set_claim`), once its
+    // edits are in: each rewrites its row in the project's table.
+    let claims_path = module.project_file.claims_path();
+    for c in &outcome.claims {
+        let value = c.value.as_deref().unwrap_or("****");
+        let Some(path) = &claims_path else {
+            bail!("the plugin sets {} of {}: the project names no claims table", c.column, c.area);
+        };
+        if dry_run {
+            notes.note(format!(
+                "would set {} of {} to {value} in {}",
+                c.column,
+                c.area,
+                path.display()
+            ));
+            continue;
+        }
+        c.write(path).map_err(|e| anyhow!("{}: {e}", path.display()))?;
+        notes.note(format!("{}: {} of {} set to {value}", path.display(), c.column, c.area));
+    }
     let kept = keep_settings(&plugin, &module, &outcome.settings, dry_run, &mut notes)?;
     if let serde_json::Value::Object(o) = &mut out.json {
         if !kept.is_empty() {
@@ -1477,8 +1509,9 @@ pub(crate) fn export(
         }
     }
     let settings = settings_for(&plugin, &m, &job.setting, &mut notes)?;
+    let haks = haks_for(gi, &m, &nwsync);
     let input =
-        Input { selection, settings: Some(settings), nwsync, ..Input::new(m.clone(), game) };
+        Input { selection, settings: Some(settings), nwsync, haks, ..Input::new(m.clone(), game) };
     if decl.folder && !job.dry_run {
         std::fs::create_dir_all(to).with_context(|| format!("{}", to.display()))?;
     }
@@ -1616,6 +1649,7 @@ pub(crate) fn findings(
         return Ok(all);
     }
     let (game, nwsync) = game_for(Some(gi), m, &mut Output::default());
+    let haks = haks_for(Some(gi), m, &nwsync);
     {
         for plugin in plugins {
             let settings = settings_for(&plugin, m, &[], out)?;
@@ -1627,6 +1661,7 @@ pub(crate) fn findings(
                 let input = Input {
                     settings: Some(settings.clone()),
                     nwsync: nwsync.clone(),
+                    haks: haks.clone(),
                     ..Input::new(m.clone(), game.clone())
                 };
                 match mg_plugin::run_check(&plugin, &check.id, input, host.clone()) {
@@ -1650,6 +1685,9 @@ pub(crate) struct SaveGuard {
     plugins: Vec<(Plugin, mg_plugin::Settings)>,
     game: Option<Arc<GameData>>,
     nwsync: NwSyncState,
+    /// Where the haks are looked for (`ctx.module:haks()`), of the module
+    /// as edited: an edit of its hak list is what the handlers see.
+    install: Option<GameInstall>,
     /// A warning stops the save too (`--strict`).
     strict: bool,
 }
@@ -1679,7 +1717,8 @@ pub(crate) fn save_guard(
         with.push((p, settings));
     }
     let (game, nwsync) = game_for(gi, m, &mut Output::default());
-    Ok(Some(SaveGuard { plugins: with, game, nwsync, strict: false }))
+    let install = gi.cloned();
+    Ok(Some(SaveGuard { plugins: with, game, nwsync, install, strict: false }))
 }
 
 impl SaveGuard {
@@ -1706,6 +1745,7 @@ impl SaveGuard {
         if event.resources.is_empty() {
             return said;
         }
+        let haks = haks_for(self.install.as_ref(), now, &self.nwsync);
         for (plugin, settings) in &self.plugins {
             let name = &plugin.manifest.name;
             for e in plugin.manifest.events.iter().filter(|e| e.on == kind) {
@@ -1714,6 +1754,7 @@ impl SaveGuard {
                     settings: Some(settings.clone()),
                     budget: kind.at_once().then_some(mg_plugin::EVENT_BUDGET),
                     nwsync: self.nwsync.clone(),
+                    haks: haks.clone(),
                     ..Input::new(now.clone(), self.game.clone())
                 };
                 match mg_plugin::run_event(plugin, &e.id, &event, input, host.clone()) {

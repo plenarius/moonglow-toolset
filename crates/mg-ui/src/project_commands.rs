@@ -3,7 +3,9 @@
 //! Domains of Dread's builder proposal, C8), run from the window in place
 //! of "close Moonglow, run the script".
 //!
-//! A command runs only when chosen, never when a module opens. Before it
+//! A command runs when chosen, and one the project names `[commands]
+//! on_open` when its module has opened ([`on_open_frame`]: after the
+//! plugins' `module-opened` jobs, asked about as any other). Before it
 //! runs, the module is saved (asked as on closing, and about others'
 //! areas as any save is) and its files let go: the look at the project's
 //! files changed outside stops, and the module's haks are closed, so that
@@ -43,6 +45,14 @@ use mg_module::project_file::{ProjectCommand, ProjectFile};
 /// path (the same folder reached another way is the same project).
 fn project_key(root: &Path) -> String {
     std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()).display().to_string()
+}
+
+/// The name a command is allowed by to run as its module opens
+/// (`[commands] on_open`), apart from the menu's: a command allowed from
+/// the menu does not run by itself because a checkout later names it in
+/// `on_open`. (A command's own name is letters, digits, `_` and `-`.)
+fn on_open_key(name: &str) -> String {
+    format!("on_open:{name}")
 }
 
 /// Whether the builder allowed a project's command, as it reads now.
@@ -109,6 +119,9 @@ pub(crate) struct CommandsState {
     /// Lines in the command's window not yet in the log (taken as an
     /// answer was typed).
     unlogged: Vec<(Said, String)>,
+    /// The project's `[commands] on_open`, to run once the module that
+    /// was opened with it has finished opening.
+    pub(crate) on_open: Option<String>,
 }
 
 /// What a line of a command's output is.
@@ -166,6 +179,8 @@ pub(crate) struct Ask {
     /// The project's NWSync upload (`[nwsync] upload`), not one of its
     /// `[commands]`.
     pub upload: Option<UploadAsk>,
+    /// Asked as the module opens (`[commands] on_open`).
+    pub on_open: bool,
 }
 
 /// The project's NWSync upload, waiting to be allowed.
@@ -238,12 +253,67 @@ pub(crate) fn run(app: &mut Moonglow, name: &str) {
     };
     if !allowed(app, &root, &c.name, &text) {
         let (writes, input) = (c.writes, c.input);
-        let ask =
-            Ask { name: c.name, label: c.label, run: text, root, writes, input, upload: None };
+        let ask = Ask {
+            name: c.name,
+            label: c.label,
+            run: text,
+            root,
+            writes,
+            input,
+            upload: None,
+            on_open: false,
+        };
         app.project_commands.ask = Some(ask);
         return;
     }
     start(app, &c.label, &text, &root, (c.writes, c.input));
+}
+
+/// The project's `[commands] on_open`, once its module has finished
+/// opening: no job running (the plugins' `module-opened` ones done), no
+/// event waiting, and nothing asked (the project's plugins, a command).
+/// As chosen from the menu, then: the builder is asked to allow it the
+/// first time, and whenever its text changes, and may refuse (the next
+/// opening asks again); allowed, it runs as File › Project runs it (the
+/// module saved first, where a plugin changed it). It never stops the
+/// opening, which is done.
+pub(crate) fn on_open_frame(app: &mut Moonglow) {
+    if app.project_commands.on_open.is_none()
+        || app.busy()
+        || app.ws.is_none()
+        || app.held_for_protected()
+        || app.plugin_events_waiting()
+        || !app.plugins.project_asking.is_empty()
+        || app.project_commands.ask.is_some()
+    {
+        return;
+    }
+    let Some(name) = app.project_commands.on_open.take() else { return };
+    let Some((root, commands)) = commands(app) else { return };
+    let Some(c) = commands.into_iter().find(|c| c.name == name) else { return };
+    let Some(text) = c.run.clone() else {
+        app.log.warn(format!(
+            "{}: moonglow.toml's [commands] gives it no command for this system (on_open)",
+            c.label
+        ));
+        return;
+    };
+    app.log.info(format!("The project runs {} as its module opens ([commands] on_open)", c.label));
+    if allowed(app, &root, &c.name, &text) && allowed(app, &root, &on_open_key(&c.name), &text) {
+        app.actions.push(crate::Action::ProjectCommand(c.name));
+        return;
+    }
+    let (writes, input) = (c.writes, c.input);
+    app.project_commands.ask = Some(Ask {
+        name: c.name,
+        label: c.label,
+        run: text,
+        root,
+        writes,
+        input,
+        upload: None,
+        on_open: true,
+    });
 }
 
 /// Whether the project's NWSync upload, as it reads now, was allowed.
@@ -260,8 +330,14 @@ pub(crate) fn upload_allowed(app: &Moonglow, root: &Path, run: &str) -> bool {
 fn allow_and_run(app: &mut Moonglow, ask: &Ask) {
     let project = project_key(&ask.root);
     // (One text a command: the one allowed before is forgotten.)
-    app.settings.allowed_commands.retain(|(p, n, _)| !(*p == project && *n == ask.name));
-    app.settings.allowed_commands.push((project, ask.name.clone(), ask.run.clone()));
+    let mut names = vec![ask.name.clone()];
+    if ask.on_open {
+        names.push(on_open_key(&ask.name));
+    }
+    for name in names {
+        app.settings.allowed_commands.retain(|(p, n, _)| !(*p == project && *n == name));
+        app.settings.allowed_commands.push((project.clone(), name, ask.run.clone()));
+    }
     match &ask.upload {
         Some(u) => crate::nwsync_view::upload(app, &u.folder, &u.parts),
         None => app.actions.push(crate::Action::ProjectCommand(ask.name.clone())),
@@ -955,8 +1031,9 @@ pub(crate) fn window(app: &mut Moonglow, ctx: &egui::Context) {
                 Some(u) if u.own => ".moonglow/user.toml",
                 _ => "moonglow.toml",
             };
+            let when = if ask.on_open { " as its module opens (on_open)" } else { "" };
             ui.label(format!(
-                "The project's {file} asks to run {}, in {}:",
+                "The project's {file} asks to run {}{when}, in {}:",
                 ask.label,
                 at.display()
             ));
@@ -991,12 +1068,99 @@ pub(crate) fn window(app: &mut Moonglow, ctx: &egui::Context) {
         allow_and_run(app, &ask);
     } else if cancel || !open {
         app.project_commands.ask = None;
+        if ask.on_open {
+            app.log.info(format!(
+                "{} was not run (the project asks again the next time its module opens)",
+                ask.label
+            ));
+        }
     }
 }
 
 #[cfg(test)]
 mod mg_tests {
     use super::*;
+
+    /// `[commands] on_open` waits for the plugins' `module-opened` jobs
+    /// (an event waiting, or a job running), then is asked about once, as
+    /// it opens; a module closed first takes it with it.
+    #[test]
+    fn on_open_comes_after_the_module_opened_jobs() {
+        let dir = mg_testkit::scratch_dir("project-on-open-order").join("project");
+        let mut m = mg_module::Module::new();
+        m.set_info(&mg_gff::Gff::new(*b"IFO ")).unwrap();
+        m.save_as(&mg_module::ModuleLocation::Folder(dir.clone())).unwrap();
+        let rules = "[commands]\non_open = \"update\"\nupdate = \"true\"\n";
+        std::fs::write(dir.join("moonglow.toml"), rules).unwrap();
+        let mut app = Moonglow::new(None, Box::new(crate::NoDialogs::default()));
+        app.open_module(&dir);
+        assert_eq!(app.project_commands.on_open.as_deref(), Some("update"));
+        let opened = mg_plugin::Event::new(mg_plugin::EventKind::ModuleOpened, vec![]);
+        app.queue_event_of("probe", "opened", opened);
+        on_open_frame(&mut app);
+        assert!(app.project_commands.ask.is_none(), "after the module-opened jobs");
+        assert!(app.project_commands.on_open.is_some());
+        // (No such plugin enabled: the event is let go.)
+        app.next_plugin_event();
+        on_open_frame(&mut app);
+        let ask = app.project_commands.ask.clone().expect("asked");
+        assert!(ask.on_open && ask.name == "update" && ask.run == "true");
+        assert!(app.project_commands.on_open.is_none(), "once");
+        // Opened again, and closed before it ran: nothing is run.
+        app.project_commands.ask = None;
+        app.open_module(&dir);
+        assert!(app.project_commands.on_open.is_some());
+        app.close();
+        assert!(app.project_commands.on_open.is_none());
+        // Opened again by Options (another game folder): not run for that.
+        app.open_module(&dir);
+        let mut draft = crate::options::OptionsDraft::from_settings(&app.settings);
+        draft.game_root = dir.join("another-game").display().to_string();
+        app.apply_options(draft);
+        assert!(app.ws.is_some(), "opened again");
+        assert!(app.project_commands.on_open.is_none());
+    }
+
+    /// A command allowed from the menu is asked about again before it
+    /// runs as its module opens: a checkout that adds `on_open` for it
+    /// does not make it run by itself. Allowed for the opening, it runs
+    /// from then on (and from the menu) until its text changes.
+    #[test]
+    fn on_open_is_allowed_apart_from_the_menu() {
+        let dir = mg_testkit::scratch_dir("project-on-open-trust").join("project");
+        let mut m = mg_module::Module::new();
+        m.set_info(&mg_gff::Gff::new(*b"IFO ")).unwrap();
+        m.save_as(&mg_module::ModuleLocation::Folder(dir.clone())).unwrap();
+        let rules = "[commands]\non_open = \"update\"\nupdate = \"true\"\n";
+        std::fs::write(dir.join("moonglow.toml"), rules).unwrap();
+        let mut app = Moonglow::new(None, Box::new(crate::NoDialogs::default()));
+        let key = project_key(&dir);
+        app.settings.allowed_commands.push((key.clone(), "update".into(), "true".into()));
+        app.open_module(&dir);
+        app.next_plugin_event();
+        on_open_frame(&mut app);
+        let ask = app.project_commands.ask.clone().expect("asked, though the menu's is allowed");
+        assert!(ask.on_open);
+        app.project_commands.ask = None;
+        allow_and_run(&mut app, &ask);
+        let has = |app: &Moonglow, n: &str| {
+            (app.settings.allowed_commands.iter())
+                .filter(|(p, m, t)| *p == key && m == n && t == "true")
+                .count()
+        };
+        assert_eq!((has(&app, "update"), has(&app, "on_open:update")), (1, 1));
+        // Opened again: it runs without asking.
+        app.actions.clear();
+        app.open_module(&dir);
+        app.next_plugin_event();
+        on_open_frame(&mut app);
+        assert!(app.project_commands.ask.is_none());
+        assert!(
+            app.actions
+                .iter()
+                .any(|a| matches!(a, crate::Action::ProjectCommand(n) if n == "update"))
+        );
+    }
 
     /// A command's output as it comes: lines as they end, the line begun
     /// as it stands, progress written over itself with carriage returns

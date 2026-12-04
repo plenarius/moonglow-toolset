@@ -208,6 +208,9 @@ pub(crate) struct Shared {
     /// What the host knows of the module's NWSync content
     /// (`mg.nwsync.status()`; API 0.11).
     nwsync: Option<mg_module::nwsync_content::State>,
+    /// Where the host found the module's haks (`ctx.module:haks()`; API
+    /// 0.13).
+    hak_places: Option<Vec<mg_module::game_data::HakPlace>>,
     /// The plugin's settings, their values as the job goes (what it set
     /// read back), and what it set.
     decls: RefCell<Vec<crate::SettingDecl>>,
@@ -218,6 +221,12 @@ pub(crate) struct Shared {
     /// Whether `ctx.ui:copy` is for this job: a command's, and the
     /// console's.
     may_copy: std::cell::Cell<bool>,
+    /// Whether `ctx.project:set_claim` is for this job: a command's.
+    may_claim: std::cell::Cell<bool>,
+    /// The cells of the claims table the job set, and the table's text
+    /// with them (read at the first, the user asked then).
+    pub(crate) claims: RefCell<Vec<crate::ClaimWrite>>,
+    claims_text: RefCell<Option<String>>,
     /// How long the job may run ([`Input::budget`]), and when it must
     /// have ended: none until [`start`] has the plugin's code run.
     budget: Option<std::time::Duration>,
@@ -236,6 +245,18 @@ pub(crate) struct Shared {
 
 /// The most text `ctx.ui:copy` puts on the clipboard, bytes.
 const MAX_COPY: usize = 1 << 20;
+
+/// The most characters of a plugin's status line (`ctx.ui:status`): the
+/// rest is cut.
+pub(crate) const MAX_STATUS: usize = 200;
+
+/// A status line as the bar shows it: one line, at most [`MAX_STATUS`]
+/// characters, its ends trimmed.
+pub(crate) fn status_line(text: &str) -> String {
+    let one: String =
+        text.split(['\r', '\n']).filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join(" ");
+    one.trim().chars().take(MAX_STATUS).collect()
+}
 
 pub(crate) fn fail<T>(message: impl std::fmt::Display) -> mlua::Result<T> {
     Err(mlua::Error::runtime(message))
@@ -626,6 +647,9 @@ pub(crate) type This = LuaValue;
 /// `ctx.module` or `ctx.game`: resources to read.
 fn reader(lua: &Lua, sh: &Rc<Shared>, game: bool) -> mlua::Result<Table> {
     let t = lua.create_table()?;
+    if !game {
+        t.set("haks", haks_api(lua, sh)?)?;
+    }
     let s = sh.clone();
     t.set(
         "resources",
@@ -1385,6 +1409,7 @@ pub(crate) fn context(lua: &Lua, sh: &Rc<Shared>, about: [&str; 3]) -> mlua::Res
     ctx.set("terrain", crate::terrain::terrain(lua, sh)?)?;
     ctx.set("net", crate::net::net_api(lua, sh)?)?;
     ctx.set("signin", crate::signin::signin_api(lua, sh)?)?;
+    ctx.set("project", project_api(lua, sh)?)?;
     let plugin = lua.create_table()?;
     plugin.set("id", about[0])?;
     plugin.set("name", about[1])?;
@@ -1478,6 +1503,16 @@ pub(crate) fn context(lua: &Lua, sh: &Rc<Shared>, about: [&str; 3]) -> mlua::Res
                 return fail("ctx.ui:copy takes at most 1 MB of text");
             }
             s.host.copy(&text);
+            Ok(())
+        })?,
+    )?;
+    let s = sh.clone();
+    let (id, name) = (about[0].to_string(), about[1].to_string());
+    ui.set(
+        "status",
+        lua.create_function(move |_, (_, text): (This, Option<String>)| {
+            let line = text.as_deref().map(status_line).filter(|l| !l.is_empty());
+            s.host.status(&id, &name, line.as_deref());
             Ok(())
         })?,
     )?;
@@ -1614,6 +1649,167 @@ fn api(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
         })?,
     )?;
     Ok(mg)
+}
+
+/// `ctx.module:haks()` (API 0.13): the module's haks in its order, from
+/// 1, each with where the host found it (`from`: `user`, `workshop`,
+/// `game`, `nwsync`) and, for a file on disk, its path, size and time
+/// (Unix seconds); one found nowhere has `found = false` and its name
+/// alone. Nil where the host has no game install to look in.
+fn haks_api(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Function> {
+    let s = sh.clone();
+    lua.create_function(move |lua, _: This| {
+        let Some(places) = &s.hak_places else { return Ok(None) };
+        let list = lua.create_table()?;
+        for p in places {
+            let t = lua.create_table()?;
+            t.set("name", p.name.as_str())?;
+            t.set("found", p.from.is_some())?;
+            t.set("from", p.from.map(|f| f.word()))?;
+            t.set("path", p.path.as_ref().map(|p| p.display().to_string()))?;
+            t.set("size", p.size.map(|n| n as f64))?;
+            t.set("modified", p.modified.map(|n| n as f64))?;
+            list.push(t)?;
+        }
+        Ok(Some(list))
+    })
+}
+
+/// `ctx.project` (API 0.13): what the module's project says, read as the
+/// window read it. `claims()`: the claims table (`[claims] file`), its
+/// file, its columns in order and its rows, each a table of every cell by
+/// column name (`****` nil), with `merged` and `holder` (the builder's
+/// code); nil where the project names no table, or its table can't be
+/// read. `claim(area)`: one area's row, or nil.
+fn project_api(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
+    fn row(lua: &Lua, columns: &[String], c: &mg_module::claims::Claim) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        for (i, (name, cell)) in columns.iter().zip(&c.cells).enumerate() {
+            // (Of two columns of one name, the first, as `claim` reads Area.)
+            let again = columns[..i].iter().any(|n| n.eq_ignore_ascii_case(name));
+            if !name.is_empty() && !again {
+                t.set(name.as_str(), cell.as_deref())?;
+            }
+        }
+        // (Moonglow's own two, over a column of the same name.)
+        t.set("merged", c.merged())?;
+        t.set("holder", c.builder.as_deref())?;
+        Ok(t)
+    }
+    let api = lua.create_table()?;
+    let s = sh.clone();
+    api.set(
+        "claims",
+        lua.create_function(move |lua, _: This| {
+            let ws = s.ws.borrow();
+            let project = &ws.module.project_file;
+            let (Some(file), Some(table)) = (&project.claims.file, &project.claim_table) else {
+                return Ok(None);
+            };
+            let t = lua.create_table()?;
+            t.set("file", file.as_str())?;
+            t.set("columns", lua.create_sequence_from(table.columns.iter().map(String::as_str))?)?;
+            let rows = lua.create_table()?;
+            for c in &table.rows {
+                rows.push(row(lua, &table.columns, c)?)?;
+            }
+            t.set("rows", rows)?;
+            Ok(Some(t))
+        })?,
+    )?;
+    let s = sh.clone();
+    api.set(
+        "claim",
+        lua.create_function(move |lua, (_, area): (This, String)| {
+            let area = area
+                .parse::<ResRef>()
+                .map_err(|e| mlua::Error::runtime(format!("ctx.project:claim: {e}")))?;
+            let ws = s.ws.borrow();
+            let project = &ws.module.project_file;
+            let Some(table) =
+                project.claim_table.as_ref().filter(|_| project.claims.file.is_some())
+            else {
+                return Ok(None);
+            };
+            table.of(area).map(|c| row(lua, &table.columns, c)).transpose()
+        })?,
+    )?;
+    let s = sh.clone();
+    api.set(
+        "set_claim",
+        lua.create_function(
+            move |_, (_, area, column, value): (This, String, String, LuaValue)| {
+                set_claim(&s, &area, &column, value)
+            },
+        )?,
+    )?;
+    Ok(api)
+}
+
+/// `ctx.project:set_claim(area, column, value)` (API 0.14): sets a cell
+/// of an area's row of the claims table, written when the command's
+/// handler has returned ([`crate::ClaimWrite`]). A string or a number is
+/// written as text, nil as `****`. True, or nil and why it was refused
+/// (no table, a merge conflict in it, no row, no such column, the Area
+/// column). Only a command may call it, and the user is asked first, once
+/// a job; a no ends the job.
+fn set_claim(
+    s: &Shared,
+    area: &str,
+    column: &str,
+    value: LuaValue,
+) -> mlua::Result<(Option<bool>, Option<String>)> {
+    if !s.may_claim.get() {
+        return fail("ctx.project:set_claim writes the claims table: only a command may call it");
+    }
+    let area = area.parse::<ResRef>().or_else(|e| fail(format!("ctx.project:set_claim: {e}")))?;
+    let value = match value {
+        LuaValue::Nil => None,
+        LuaValue::String(t) => Some(t.to_str()?.to_string()),
+        LuaValue::Integer(n) => Some(n.to_string()),
+        LuaValue::Number(n) => Some(n.to_string()),
+        _ => return fail("ctx.project:set_claim: the value is a string, a number, or nil"),
+    };
+    let refused = |why: String| Ok((None, Some(why)));
+    let (file, path) = {
+        let ws = s.ws.borrow();
+        let p = &ws.module.project_file;
+        (p.claims.file.clone(), p.claims_path())
+    };
+    let (Some(file), Some(path)) = (file, path) else {
+        return refused("the project names no claims table ([claims] file)".into());
+    };
+    let mut text = s.claims_text.borrow_mut();
+    let first = text.is_none();
+    let now = match text.as_deref() {
+        Some(now) => now.to_string(),
+        None => match std::fs::read(&path) {
+            Ok(bytes) => mg_module::claims::decode(&bytes).0.into_owned(),
+            Err(e) => return refused(format!("{file}: {e}")),
+        },
+    };
+    // (A cell it cannot set is refused before the user is asked.)
+    let changed = match mg_module::claims::set_cell(&now, area, column, value.as_deref()) {
+        Ok(changed) => changed,
+        Err(why) => return refused(format!("{file}: {why}")),
+    };
+    if first {
+        let asked = format!(
+            "{} wants to set cells of the claims table {file}. Undo does not take them back. Allow it?",
+            s.who
+        );
+        if s.host.ask(&Question::Confirm(asked)) != Some(Answer::Yes) {
+            return fail(format!("writing the claims table {file} was not allowed"));
+        }
+    }
+    // (Read back as the table will be: `claim` and `claims` see it.)
+    let mut warnings = Vec::new();
+    if let Ok(table) = mg_module::claims::Claims::parse(&file, &changed, &mut warnings) {
+        s.ws.borrow_mut().module.project_file.claim_table = Some(table);
+    }
+    *text = Some(changed);
+    s.claims.borrow_mut().push(crate::ClaimWrite { area, column: column.to_string(), value });
+    Ok((Some(true), None))
 }
 
 /// `mg.vars`: the variables the module's project describes
@@ -1957,6 +2153,7 @@ fn shared_holding(
         selection: input.selection,
         values: input.values,
         nwsync: input.nwsync,
+        hak_places: input.haks,
         decls: RefCell::default(),
         settings: RefCell::new(input.settings.unwrap_or_default()),
         settings_set: RefCell::default(),
@@ -1966,6 +2163,9 @@ fn shared_holding(
         above_nwsync: RefCell::default(),
         open: RefCell::default(),
         may_copy: std::cell::Cell::new(false),
+        may_claim: std::cell::Cell::new(false),
+        claims: RefCell::default(),
+        claims_text: RefCell::default(),
     })
 }
 
@@ -1988,6 +2188,7 @@ pub(crate) fn run_command(
     let sh = shared(plugin, input, &host);
     sh.net.open.set(true);
     sh.may_copy.set(true);
+    sh.may_claim.set(true);
     let run = || -> mlua::Result<String> {
         let lua = start(Some(&plugin.manifest.entry), &sh)?;
         let f = handler(&lua, "mg.commands", "command", &decl.id)?;
@@ -2019,6 +2220,7 @@ pub(crate) fn run_command(
         haks: sh.haks.take(),
         folders: sh.folders.take(),
         settings: sh.settings_set.take(),
+        claims: sh.claims.take(),
         said: Vec::new(),
         above_nwsync: sh.above_nwsync.take(),
         open: sh.open.take(),
@@ -2209,6 +2411,7 @@ pub(crate) fn run_event(
         haks: Vec::new(),
         folders: Vec::new(),
         settings: Vec::new(),
+        claims: Vec::new(),
         said: Vec::new(),
         above_nwsync: Vec::new(),
         open: None,
@@ -2282,6 +2485,7 @@ pub(crate) fn run_event(
         haks: sh.haks.take(),
         folders: sh.folders.take(),
         settings: sh.settings_set.take(),
+        claims: sh.claims.take(),
         said: said.take(),
         above_nwsync: sh.above_nwsync.take(),
         open: sh.open.take(),
@@ -2670,6 +2874,7 @@ pub(crate) fn run_console(
         haks: sh.haks.take(),
         folders: sh.folders.take(),
         settings: Vec::new(),
+        claims: Vec::new(),
         said: Vec::new(),
         above_nwsync: sh.above_nwsync.take(),
         open: sh.open.take(),
