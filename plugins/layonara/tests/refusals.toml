@@ -10,6 +10,9 @@ answers = { area = "well" }
 log = ["well: The area can't be published as it is.", "• area crypt: The GIT does not survive nwn_gff's round trip unchanged.", "Fix these in your copy, then try again."]
 edits = 0
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "GET"
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 file = "replies/areas.json"
@@ -26,6 +29,9 @@ signed_in = "alice"
 answers = { area = "well" }
 log = ["well: The area well is not live."]
 edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
 [[test.reply]]
 method = "GET"
 url = "https://builders.layonara.com/api/v1/builder/res/area"
@@ -44,6 +50,9 @@ answers = { area = "well" }
 log = ["well: Layonara's builder service answered 502", "Try again in a few minutes"]
 edits = 0
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "GET"
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 file = "replies/areas.json"
@@ -61,6 +70,9 @@ answers = { area = "well" }
 log = ["Moonglow couldn't reach Layonara's builder service (the host was not found (not connected?)).", "Check your internet connection"]
 edits = 0
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "GET"
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 file = "replies/areas.json"
@@ -77,6 +89,9 @@ select = ["crypt.are"]
 log = ["Try on Dev: The area can't be published as it is.", "• area crypt: The GIT does not survive nwn_gff's round trip unchanged.", "Fix these in your copy, then try again."]
 edits = 0
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
 status = 400
@@ -89,6 +104,9 @@ signed_in = "alice"
 select = ["crypt.are"]
 log = ["Try on Dev: An area is held by another builder.", "• The area crypt is held by bob (their trial on dev).", "Wait until that trial is released"]
 edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
 [[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
@@ -103,6 +121,9 @@ select = ["crypt.are"]
 log = ["Try on Dev: Layonara's builder service answered 502", "Try again in a few minutes"]
 edits = 0
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
 status = 502
@@ -115,6 +136,9 @@ signed_in = "alice"
 select = ["crypt.are"]
 log = ["Moonglow couldn't reach Layonara's builder service (the host was not found (not connected?)).", "Check your internet connection"]
 edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
 [[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"

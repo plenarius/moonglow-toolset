@@ -10,11 +10,16 @@ answers = { area = "well" }
 log = ["well: fetched, live's revision 5"]
 resources = ["well.are", "well.git", "module.ifo"]
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 file = "replies/areas.json"
 [[test.reply]]
 url = "https://builders.layonara.com/api/v1/builder/res/area/well"
 file = "replies/well.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
 [[test.request]]
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 signin = true
@@ -45,6 +50,9 @@ module = "bare"
 signed_in = "alice"
 answers = { area = "WELL" }
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 file = "replies/areas.json"
 [[test.reply]]
@@ -70,6 +78,9 @@ signed_in = "alice"
 answers = { area = "wel" }
 log = ["well: fetched"]
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 file = "replies/areas.json"
 [[test.reply]]
@@ -83,6 +94,9 @@ signed_in = "alice"
 answers = { area = "nowhere" }
 log = ["No live area has nowhere"]
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 file = "replies/areas.json"
 
@@ -93,6 +107,9 @@ signed_in = "alice"
 answers = { area = "crypt" }
 log = ["crypt: 1 object added by live", "crypt: your copy (from revision 3) merged with live's revision 4"]
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 file = "replies/areas.json"
 [[test.reply]]
@@ -102,6 +119,8 @@ file = "replies/crypt-live.json"
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/res/area/crypt/merge"
 file = "replies/crypt-merged.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
 [[test.request]]
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 [[test.request]]
@@ -127,6 +146,9 @@ signed_in = "alice"
 answers = { area = "crypt", c1 = "Take mine" }
 log = ["crypt: 1 conflicts, 1 taken from your copy"]
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 file = "replies/areas.json"
 [[test.reply]]
@@ -140,6 +162,8 @@ file = "replies/crypt-conflict.json"
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/res/area/crypt/merge"
 file = "replies/crypt-mine.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
 [[test.request]]
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 [[test.request]]
@@ -159,6 +183,9 @@ name = "a conflict left as live's has it: no second merge"
 command = "fetch"
 signed_in = "alice"
 answers = { area = "crypt" }
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
 [[test.reply]]
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 file = "replies/areas.json"
@@ -181,6 +208,9 @@ signed_in = "alice"
 answers = { area = "crypt" }
 log = ["crypt: your copy is live's revision 3 already"]
 edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
 [[test.reply]]
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 file = "replies/areas.json"

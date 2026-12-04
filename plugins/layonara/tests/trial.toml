@@ -10,9 +10,14 @@ signed_in = "alice"
 log = ["crypt: on dev as revision 1000000007 (applied)", "type ;forge for your areas", "Your trial ends after 60 minutes"]
 edits = 0
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
 file = "replies/tried.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
 [[test.request]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
@@ -25,6 +30,9 @@ command = "try"
 open = "crypt.are"
 signed_in = "alice"
 log = ["crypt: on dev"]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
 [[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
@@ -45,6 +53,9 @@ signed_in = "alice"
 log = ["crypt is from revision 3, live's is 4 (published by Bob", "crypt: merged with live's revision 4", "crypt: on dev"]
 resources = ["crypt.are", "crypt.git", "crypt.gic", "module.ifo"]
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
 status = 409
@@ -57,6 +68,8 @@ file = "replies/crypt-merged.json"
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
 file = "replies/tried.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
 [[test.request]]
 url = "https://builders.layonara.com/api/v1/builder/trial"
 has = ['"base_rev":3']
@@ -84,6 +97,9 @@ answers = { next = "Try anyway, on dev only" }
 log = ["crypt: tried over live's revision 4"]
 edits = 0
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
 status = 409
@@ -92,6 +108,8 @@ file = "replies/behind.json"
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
 file = "replies/tried.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
 [[test.request]]
 url = "https://builders.layonara.com/api/v1/builder/trial"
 has = ['"base_rev":3']
@@ -108,10 +126,15 @@ answers = { next = "Cancel" }
 log = ["Try on Dev: canceled"]
 edits = 0
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
 status = 409
 file = "replies/behind.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
 [[test.request]]
 url = "https://builders.layonara.com/api/v1/builder/trial"
 
@@ -122,12 +145,17 @@ select = ["myplace.are"]
 signed_in = "alice"
 answers = { folder = "deep" }
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 file = "replies/areas.json"
 [[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
 file = "replies/tried.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
 [[test.request]]
 url = "https://builders.layonara.com/api/v1/builder/res/area"
 [[test.request]]
@@ -141,6 +169,9 @@ select = ["crypt.are"]
 signed_in = "alice"
 log = ["area crypt: The tileset tzz01 is not in the live haks.", "Try on Dev: crisp refusal"]
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
 status = 400
@@ -152,6 +183,9 @@ command = "try"
 select = ["crypt.are"]
 signed_in = "alice"
 log = ["Too many trials. (try again in 120 s)"]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
 [[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
