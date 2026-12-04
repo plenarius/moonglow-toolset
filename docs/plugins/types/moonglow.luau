@@ -200,6 +200,11 @@ export type Hak = {
     -- A whole hak streamed into the hak folder from a declared host,
     -- checked by its size and SHA-256 (Layonara API 1).
     download: (self: Hak, hak: string, spec: HakDownload) -> HakDownloaded,
+    -- The tile files of haks in the hak folder, sent to a service that
+    -- keeps what it lacks: plan, batches, commit (Layonara API 2).
+    upload: (self: Hak, spec: HakUpload) -> HakUploaded,
+    -- Whether the hak is in the hak folder (Layonara API 2).
+    has: (self: Hak, hak: string) -> boolean,
     attach: (self: Hak, hak: string) -> (),
 }
 
@@ -215,6 +220,25 @@ export type HakDownloaded = {
     downloaded: boolean,
     bytes: number,
     resumed: number,
+}
+
+export type HakUpload = {
+    name: string,
+    haks: { [string]: string },
+    plan: string,
+    blobs: string,
+    commit: string,
+    signin: string?,
+}
+
+export type HakUploaded = {
+    present: boolean,
+    files: number,
+    uploaded: number,
+    skipped: number,
+    bytes: number,
+    warnings: { string },
+    commit: any?,
 }
 
 -- A picture decoded. Pixels count from 0, from the top left.
@@ -451,7 +475,7 @@ local mg = {}
 
 mg.api = "0.12"
 -- The Layonara build's own API (nil elsewhere).
-mg.layonara_api = "1"
+mg.layonara_api = "2"
 
 -- A command's handler may return what Undo calls the change:
 -- { label = "..." }, or the text alone.

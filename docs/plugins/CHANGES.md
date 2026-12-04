@@ -577,6 +577,30 @@ The first version, in Moonglow 1.0.0. Experimental.
   `ctx.plugin`.
 - `require` for the plugin's own files.
 
+## Layonara API 2
+
+In Moonglow's Layonara build, with all of Layonara API 1: a manifest
+that uses it says `layonara_api = "2"` (`mg.layonara_api` is `"2"`);
+in one that says `"1"` or nothing, these fail, naming the key.
+
+- **Sending a hak's tile files.** `ctx.hak:upload{ name, haks, plan,
+  blobs, commit, signin }` reads the tile files of haks in the hak
+  folder (`haks = { files = "mytiles", library = "ls_textures" }`), never
+  into the plugin's memory, and sends what a service lacks: a plan of
+  each file's name, SHA-256, git blob id and size, the files it answers
+  `missing` in batches of at most 44 MB (`<name length><name><SHA-256>
+  <length, u64 big-endian><bytes>`), then a commit. A file over 32 MB
+  stops it before anything is sent. Progress in the status bar, Cancel,
+  60 seconds without a byte ends it, a batch tried 3 times on a network
+  error; its own 200 requests. The next upload after one cut short sends
+  only what is still missing. The user's leave is asked once a job for
+  each hak. Commands and wizards only. Returns `{ present, files,
+  uploaded, skipped, bytes, warnings, commit }`.
+- **Whether a hak is there.** `ctx.hak:has(hak)`: the hak in the hak
+  folder (or downloaded by the job).
+- **Tests.** `hak_folder` haks are read by `ctx.hak:upload`; its
+  requests are answered by `[[test.reply]]` as any.
+
 ## Layonara API 1
 
 In Moonglow's Layonara build (the fork's `layonara` branch), not in

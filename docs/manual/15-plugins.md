@@ -89,7 +89,13 @@ A plugin's code runs in a sandbox. It can:
   `.moonglow/user.toml` (`[haks] above_nwsync`), so that Moonglow shows
   it over the project's NWSync content (a reworked tileset over its
   released copy); take it out of that list to read the released copy
-  again.
+  again;
+- send the tile files of haks in your hak folder to one of those hosts
+  (since Layonara API 2): it asks first ("*Plugin* wants to send the
+  tile files of *name*.hak from your hak folder to *host* (those it
+  doesn't have yet)…"), and sends only those the service lacks, with
+  the progress in the status bar and **Cancel**; one cut short goes on
+  from where it stopped the next time.
 
 A command that makes a module (since Layonara API 1, in Moonglow's
 Layonara build only) is offered with no module open too: in **File** after

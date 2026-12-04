@@ -3109,6 +3109,7 @@ dependencies = [
  "mg-2da",
  "mg-core",
  "mg-edit",
+ "mg-erf",
  "mg-gff",
  "mg-image",
  "mg-module",

@@ -12,7 +12,7 @@ page, with no module open.
 | **New Layonara Module…** | Downloads Layonara's module for builders (nwn-module's nasher target `bare`: its blueprints, palettes and bare areas, `module.ifo`, `nasher.cfg` and `moonglow.toml`, which names the NWSync server) into a folder you choose, and opens it as target `bare`. A folder with files in it is asked about first. Areas then come with Fetch Area…. |
 | **Fetch Area…** | Brings an area from Layonara's database into the open module (by its resref, tag or part of its name). An area you have already is merged with live's changes since your copy; where both changed the same thing, you choose. |
 | **From the Forge…** | Lists your own exports in the Forge (the area each becomes, when exported, the tile hak's size, and whether it was sent for review or its tiles published), and brings the one you pick into the open module: its area files, the new blueprints it uses, its tile hak and your Forge texture library (`ls_textures.hak`) into your hak folder (skipped where yours is the Forge's already), listed in the module's haks. Moonglow shows those haks over the server's NWSync content. If the module has the area already, it asks first and names what you would lose, then replaces the whole area. |
-| **Try on Dev** | Puts the selected (or open) areas on the dev server, unsaved edits included, then says how to get there (`;forge`). If live's copy changed since yours, it asks: update first (the merge), try anyway on dev, or cancel. |
+| **Try on Dev** | Puts the selected (or open) areas on the dev server, unsaved edits included, then says how to get there (`;forge`). An area on your own tileset (its tile hak, `<tileset>.hak`, in your hak folder) has its tile files sent first, only those dev lacks (with your Forge texture library `ls_textures.hak`, and the Landscaper skies `ls_skies.hak` for a Landscaper sky, where they are in the hak folder); if dev's files changed, it says to reconnect from the main menu. If live's copy changed since yours, it asks: update first (the merge), try anyway on dev, or cancel. |
 | **Send for Review…** | Sends the selected (or open) areas to the staff's review queue with a note of what you changed. |
 | **Trial Status** | What of yours is on the dev server, and when the trial ends (1 hour without activity, 4 in all). |
 | **Release…** | Puts your trial areas on dev back to live's. |
@@ -25,8 +25,18 @@ and merge. An area from the Forge also has its Forge export kept, in
 the local `LAYO_FORGE` (`{area: {name, export}}`): **Send for Review**
 sends it, so the review pairs your area with the Forge's Publish of its
 tiles (either order). If you exported it again in the Forge since, the
-review is refused: fetch it again. **Try on Dev** of a Forge area needs
-its tiles on dev: press **Try on dev** in the Forge first.
+review is refused: fetch it again.
+
+**Try on Dev** reads each area's tileset: where its tile hak is in your
+hak folder (the Landscaper exports it there; **From the Forge…** brings
+a Forge export's), Moonglow sends its tile files to dev before the area,
+in batches, only those dev doesn't have already (a tileset the live haks
+have sends nothing); the status bar shows the progress, Cancel stops it,
+and the next Try on Dev goes on from where one stopped. An area whose
+tile hak isn't in your hak folder goes alone, as before: if dev has no
+tiles for it, the refusal says to export it from the Landscaper or bring
+it with **From the Forge…** (or, for a Forge area, to press **Try on
+dev** in the Forge).
 
 It talks to `builders.layonara.com` only (Moonglow asks you before its
 first request) and to `auth.layonara.com` to sign in. Publishing stays
