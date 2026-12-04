@@ -427,6 +427,16 @@ pub trait Host {
         self.log(Level::Info, &format!("copied:\n{text}"));
     }
 
+    /// Sets the plugin's line in the status bar (`ctx.ui:status`; API
+    /// 0.13): `plugin` its id, `name` its name, `text` the line, or
+    /// none to take it away. Without a status bar, the log has each line
+    /// set.
+    fn status(&self, _plugin: &str, _name: &str, text: Option<&str>) {
+        if let Some(t) = text {
+            self.log(Level::Info, &format!("status: {t}"));
+        }
+    }
+
     /// A resource the plugin read from the game's data (`ctx.game`) that
     /// is not there (`parts_chest.2da`), or there is no game data at all:
     /// a plugin's test says which it lacked (a note, when it passes).
@@ -479,6 +489,11 @@ pub struct Input {
     /// alone (its source, turned off, a sign-in), which the job reads from
     /// its own copy of the module.
     pub nwsync: Option<mg_module::nwsync_content::State>,
+    /// Where the module's haks are found (`ctx.module:haks()`; API 0.13),
+    /// as the host found them for its game data
+    /// ([`mg_module::Module::hak_places`]). None where the host has no
+    /// game install: `haks()` is then nil.
+    pub haks: Option<Vec<mg_module::game_data::HakPlace>>,
 }
 
 impl Input {
@@ -493,6 +508,7 @@ impl Input {
             budget: None,
             values: BTreeMap::new(),
             nwsync: None,
+            haks: None,
         }
     }
 }
@@ -679,6 +695,10 @@ pub struct Outcome {
     pub folders: Vec<FolderWrite>,
     /// The settings it set (`ctx.settings:set`), for the host to keep.
     pub settings: Vec<SettingWrite>,
+    /// The cells of the project's claims table it set
+    /// (`ctx.project:set_claim`; API 0.14), in order, which the user
+    /// agreed to: written when the handler has returned.
+    pub claims: Vec<ClaimWrite>,
     /// What a `resource-saving` handler said of the resources it was
     /// called for: warnings, and refusals.
     pub said: Vec<Said>,
@@ -709,6 +729,27 @@ pub struct Said {
     pub text: String,
     pub refused: bool,
     pub fix: Option<Fix>,
+}
+
+/// A cell of the project's claims table a command set
+/// (`ctx.project:set_claim`): area `area`'s row, column `column`, to
+/// `value` (`None`: `****`). Not part of the command's undoable step,
+/// as a claim made with Claim This Area is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimWrite {
+    pub area: ResRef,
+    pub column: String,
+    pub value: Option<String>,
+}
+
+impl ClaimWrite {
+    /// Writes the cell into the table at `path` (the project's
+    /// `[claims] file`), as Claim This Area writes a claim: only the
+    /// row's line laid out again. Refused as `set_claim` refuses it, the
+    /// table as it is now (changed since the job read it).
+    pub fn write(&self, path: &std::path::Path) -> Result<(), String> {
+        mg_module::claims::write_cell(path, self.area, &self.column, self.value.as_deref())
+    }
 }
 
 /// Files a command wants in a folder the user chose: new ones, or in

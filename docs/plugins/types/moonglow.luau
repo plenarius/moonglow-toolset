@@ -1,5 +1,5 @@
 --!strict
--- The types of Moonglow's plugin API, version 0.12, for editors that check
+-- The types of Moonglow's plugin API, version 0.14, for editors that check
 -- Luau (luau-lsp): point the alias "moonglow" at this file in a `.luaurc`
 -- in or above your plugin's folder, and `require("@moonglow")` is typed
 -- and completed:
@@ -85,6 +85,45 @@ export type Module = Reader & {
     -- A GFF as `mg gff` writes its JSON (Layonara API 1).
     json: (self: Module, name: string) -> string,
     new_name: (self: Module, name: string, kind: string) -> string,
+    -- The module's haks in its order, each where it is found (API 0.13);
+    -- nil without a game install.
+    haks: (self: Module) -> { ModuleHak }?,
+}
+
+-- One of the module's haks (API 0.13): where it is found ("user",
+-- "workshop", "game" or "nwsync", which the manifest's origins file
+-- names), and its file on disk.
+export type ModuleHak = {
+    name: string,
+    found: boolean,
+    from: string?,
+    path: string?,
+    size: number?,
+    modified: number?,
+}
+
+-- A row of the claims table (API 0.13): every cell by column name
+-- (`****` is nil), whether the area is merged, and the builder's code
+-- that holds it.
+export type ClaimRow = { [string]: any } & {
+    merged: boolean,
+    holder: string?,
+}
+
+-- The claims table (API 0.13).
+export type Claims = {
+    file: string,
+    columns: { string },
+    rows: { ClaimRow },
+}
+
+-- What the module's project says (API 0.13).
+export type Project = {
+    claims: (self: Project) -> Claims?,
+    claim: (self: Project, area: string) -> ClaimRow?,
+    -- Sets one cell of the claims table, in a command only (API 0.14):
+    -- true, or nil and the reason it was not set.
+    set_claim: (self: Project, area: string, column: string, value: (string | number)?) -> (boolean?, string?),
 }
 
 export type Game = Reader & {
@@ -191,6 +230,9 @@ export type Ui = {
     open_folder: (self: Ui, options: { title: string? }?) -> Folder?,
     -- Text to the clipboard, at most 1 MB, in a command (API 0.12).
     copy: (self: Ui, text: string) -> (),
+    -- The plugin's line in the status bar, until set again; nil takes it
+    -- away (API 0.13).
+    status: (self: Ui, text: string?) -> (),
 }
 
 -- Resources for a hak of the user's hak folder (they are asked once for
@@ -383,6 +425,8 @@ export type Context = {
     -- The declared hosts, and signing in to them (Layonara API 1).
     net: Net,
     signin: SignIn,
+    -- What the module's project says (API 0.13).
+    project: Project,
     log: Log,
     ui: Ui,
     progress: (done: number, total: number, note: string?) -> (),
@@ -473,7 +517,7 @@ export type LayerEntry = {
 
 local mg = {}
 
-mg.api = "0.12"
+mg.api = "0.14"
 -- The Layonara build's own API (nil elsewhere).
 mg.layonara_api = "2"
 

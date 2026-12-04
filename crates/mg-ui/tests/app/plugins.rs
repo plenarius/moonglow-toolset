@@ -3405,3 +3405,195 @@ fn a_plugin_reads_the_nwsync_status_in_the_window() {
     let said = line(&mut h, LINE);
     assert_eq!(said, format!("\"{NWSYNC_URL} {sha} 2 missing=0 syncing=false signed_in=true\""));
 }
+
+/// `ctx.ui:status(text)` (API 0.13): a plugin's command sets its line in
+/// the Status Bar, marked with its name, which stays after the job until
+/// it is set again or taken away (`nil`); disabling the plugin, or closing
+/// the module, takes it away too.
+#[test]
+fn a_plugin_s_status_line_shows_in_the_status_bar() {
+    let scratch = mg_testkit::scratch_dir("ui-plugin-status");
+    let plugins = scratch.join("plugins");
+    let dir = plugins.join("status");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("plugin.cfg"),
+        "[plugin]\nid = \"test.status\"\nname = \"Sync Watch\"\nversion = \"1\"\napi = \"0.13\"\n\
+         license = \"MIT\"\n[command]\nid = \"say\"\ntitle = \"Say\"\n\
+         [command]\nid = \"clear\"\ntitle = \"Clear\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.luau"),
+        "local mg = require(\"@moonglow\")\n\
+         mg.command(\"say\", function(ctx) ctx.ui:status(\"Synced 3 areas\") end)\n\
+         mg.command(\"clear\", function(ctx) ctx.ui:status(nil) end)\n",
+    )
+    .unwrap();
+    let path = sample_module(&scratch);
+    let mut app = app_with(Vec::new());
+    app.open_module(&path);
+    app.plugin_dir = Some(plugins);
+    app.load_plugins();
+    app.enable_plugin("test.status", true);
+    let mut h = harness(app, 1400.0, 900.0);
+    settle(&mut h);
+    let run = |h: &mut Harness<'_, Moonglow>, command: &str| {
+        h.state_mut().actions.push(mg_ui::Action::RunPluginCommand {
+            plugin: "test.status".into(),
+            command: command.into(),
+            selected: Vec::new(),
+            values: Default::default(),
+        });
+        settle(h);
+    };
+    let line = "Sync Watch: Synced 3 areas";
+    run(&mut h, "say");
+    h.get_by_label(line);
+    run(&mut h, "clear");
+    assert!(h.query_by_label(line).is_none());
+    // Disabled: its line goes.
+    run(&mut h, "say");
+    h.get_by_label(line);
+    h.state_mut().enable_plugin("test.status", false);
+    settle(&mut h);
+    assert!(h.query_by_label(line).is_none());
+    // The module closed: its line goes.
+    h.state_mut().enable_plugin("test.status", true);
+    run(&mut h, "say");
+    h.get_by_label(line);
+    h.state_mut().actions.push(mg_ui::Action::Close);
+    settle(&mut h);
+    assert!(h.query_by_label(line).is_none());
+}
+
+/// `ctx.project:set_claim` (API 0.14, TDoD's request): a command sets a
+/// cell of the claims table once the user allows it; the window reads the
+/// table again; the log says what was set, and Undo takes back the
+/// command's edits but not the cell. A cell it cannot set is the plugin's
+/// to say, and a no ends the job with the table as it was.
+#[test]
+fn a_plugin_command_sets_a_cell_of_the_claims_table() {
+    let (dir, app) = claimed_project(
+        "ui-plugin-set-claim",
+        "[claims]\nfile = \"claims.2da\"\n",
+        &claims_table("cd", "claimed"),
+    );
+    let plugins = setter_plugin("ui-plugin-set-claim-plugins");
+    let mut h = setter_harness(app, plugins);
+    let table = dir.join("claims.2da");
+    let was = std::fs::read_to_string(&table).unwrap();
+    let run = run_setter;
+    let holder = |h: &Harness<'_, Moonglow>| {
+        let pf = &h.state().ws.as_ref().unwrap().module.project_file;
+        pf.claim_table.as_ref().unwrap().of("start".parse().unwrap()).unwrap().holder()
+    };
+    let logged = |h: &Harness<'_, Moonglow>, text: &str| {
+        h.state().log.entries.iter().any(|(_, m)| m.contains(text))
+    };
+
+    // A no: the job ends, nothing is written or edited.
+    run(&mut h, "take", Some(mg_plugin::Answer::No));
+    assert_eq!(std::fs::read_to_string(&table).unwrap(), was);
+    assert!(logged(&h, "writing the claims table claims.2da was not allowed"));
+    assert_eq!(h.state().ws.as_ref().unwrap().can_undo(), None);
+
+    // A yes: the edit goes in, then the cells are written and read back.
+    run(&mut h, "take", Some(mg_plugin::Answer::Yes));
+    let now = std::fs::read_to_string(&table).unwrap();
+    let row = now.lines().nth(3).unwrap();
+    assert!(row.contains(" ab ") && !row.contains("2026-10-20"), "{now}");
+    assert_eq!(now.lines().take(3).collect::<Vec<_>>(), was.lines().take(3).collect::<Vec<_>>());
+    assert_eq!(holder(&h).as_deref(), Some("ab"), "the window read the table again");
+    assert!(logged(&h, "Setter: Take set Builder of start to ab in claims.2da"));
+    assert!(logged(&h, "Setter: Take set Date of start to **** in claims.2da"));
+    assert_eq!(h.state().ws.as_ref().unwrap().can_undo(), Some("Take start"));
+    h.state_mut().actions.push(mg_ui::Action::Undo);
+    settle(&mut h);
+    assert_eq!(std::fs::read_to_string(&table).unwrap(), now, "Undo leaves the table");
+
+    // An area with no row: the plugin is told why, and nothing changes.
+    run(&mut h, "wrong", Some(mg_plugin::Answer::Yes));
+    assert!(logged(&h, "claims.2da: cellar has no row in the table"));
+    assert_eq!(std::fs::read_to_string(&table).unwrap(), now);
+}
+
+/// A plugins folder with `test.setter`: its command `take` edits the
+/// area `start` and sets its Builder and Date cells; `wrong` sets a cell
+/// of an area with no row.
+fn setter_plugin(name: &str) -> std::path::PathBuf {
+    let plugins = mg_testkit::scratch_dir(name);
+    let code = plugins.join("setter");
+    std::fs::create_dir_all(&code).unwrap();
+    std::fs::write(
+        code.join("plugin.cfg"),
+        "[plugin]\nid = \"test.setter\"\nname = \"Setter\"\nversion = \"1\"\napi = \"0.14\"\n\
+         license = \"MIT\"\n[command]\nid = \"take\"\ntitle = \"Take\"\n\
+         [command]\nid = \"wrong\"\ntitle = \"Wrong\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        code.join("main.luau"),
+        r#"local mg = require("@moonglow")
+        mg.command("take", function(ctx)
+          ctx.edit:set("start.are", "Tag", "START_AB")
+          assert(ctx.project:set_claim("start", "Builder", "ab"))
+          assert(ctx.project:set_claim("start", "Date", nil))
+          return "Take start"
+        end)
+        mg.command("wrong", function(ctx)
+          local ok, why = ctx.project:set_claim("cellar", "Builder", "ab")
+          ctx.log:warn(why)
+        end)"#,
+    )
+    .unwrap();
+    plugins
+}
+
+/// The window on `app` with `test.setter` from `plugins` enabled.
+fn setter_harness(mut app: Moonglow, plugins: std::path::PathBuf) -> Harness<'static, Moonglow> {
+    app.plugin_dir = Some(plugins);
+    app.load_plugins();
+    app.enable_plugin("test.setter", true);
+    let mut h = harness(app, 1200.0, 800.0);
+    settle(&mut h);
+    h
+}
+
+/// Runs `test.setter`'s `command`, answering its question with `answer`.
+fn run_setter(h: &mut Harness<'_, Moonglow>, command: &str, answer: Option<mg_plugin::Answer>) {
+    h.state_mut().plugins.answers.push_back(answer);
+    h.state_mut().actions.push(mg_ui::Action::RunPluginCommand {
+        plugin: "test.setter".into(),
+        command: command.into(),
+        selected: Vec::new(),
+        values: Default::default(),
+    });
+    settle(h);
+}
+
+/// A command whose edit is held for the Protected Area question writes
+/// its cells only once the builder changes the area anyway: Cancel drops
+/// them with the edit.
+#[test]
+fn a_plugin_s_claims_wait_for_the_protected_area_question() {
+    let (dir, app) = claimed_project(
+        "ui-plugin-set-claim-protected",
+        "[claims]\nfile = \"claims.2da\"\nprotected = [\"start\"]\n",
+        &claims_table("cd", "claimed"),
+    );
+    let mut h = setter_harness(app, setter_plugin("ui-plugin-set-claim-protected-plugins"));
+    let table = dir.join("claims.2da");
+    let was = std::fs::read_to_string(&table).unwrap();
+    run_setter(&mut h, "take", Some(mg_plugin::Answer::Yes));
+    h.get_by_label("Protected Area");
+    assert_eq!(std::fs::read_to_string(&table).unwrap(), was, "not before the answer");
+    h.get_all_by_label("Cancel").last().unwrap().click();
+    settle(&mut h);
+    assert_eq!(std::fs::read_to_string(&table).unwrap(), was, "Cancel drops the cells");
+    run_setter(&mut h, "take", Some(mg_plugin::Answer::Yes));
+    h.get_by_label("Change It Anyway").click();
+    settle(&mut h);
+    let now = std::fs::read_to_string(&table).unwrap();
+    assert!(now.lines().nth(3).unwrap().contains(" ab "), "{now}");
+}
