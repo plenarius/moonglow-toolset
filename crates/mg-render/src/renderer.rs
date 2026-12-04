@@ -648,6 +648,8 @@ const LOST_SUFFIX: &str = "\u{1}lost";
 struct SurfaceKey {
     model: u64,
     renames: u32,
+    /// The object's texture replacements ([`Instance::replaced`]).
+    replaced: u32,
     env: u32,
     env_default: bool,
     scene_env: u32,
@@ -1627,6 +1629,45 @@ fn own_image_mean(
         }
         _ => mean(read),
     }
+}
+
+/// A mesh's material under its object's texture replacements
+/// ([`Instance::replaced`]), as the game draws them (GitHub issue 59,
+/// whose reporter measured seventeen cards in the client and read
+/// `Gob::ReplaceTexture`, `Material::ReplaceTexture` and
+/// `Material::BindAllStandardTextures` there). A replacement reaches only
+/// the mesh's own bitmap, never a material's textures or its name. Its new
+/// name is asked for as a material first: that material is then the
+/// mesh's, every slot and parameter of it. Else the new name is the
+/// mesh's own bitmap, and a material named like the old bitmap still
+/// gives its `texture0` over it (the bitmap's name kept, which its
+/// texture lookup follows to that `texture0`). Its `texture1`–`3` are
+/// never renamed: the client renames only the mesh's first texture.
+///
+/// A `materialname` material is lost after any replacement on the
+/// object, even one of a name the mesh does not have: issue 59's client
+/// runs show it (cards i, j, k, n, p), but where the client does it is
+/// not traced. Its mesh then takes a material named like its bitmap,
+/// where there is one (as with no replacement): unmeasured.
+fn replaced_material(
+    assets: &dyn Assets,
+    mat: &crate::model::Material,
+    replaced: &HashMap<String, String>,
+) -> crate::model::Material {
+    let mut out = crate::model::Material { mtr: None, ..mat.clone() };
+    let Some(bitmap) = mat.texture.as_deref() else { return out };
+    let Some(new) = replaced.get(&bitmap.to_ascii_lowercase()) else { return out };
+    if assets.material(new).is_some() {
+        out.mtr = Some(new.clone());
+        return out;
+    }
+    match assets.material(bitmap) {
+        Some(m) if m.textures[0].is_some() => {}
+        // (Its other slots and parameters kept, its first texture the new.)
+        Some(_) => (out.texture, out.mtr) = (Some(new.clone()), Some(bitmap.to_string())),
+        None => out.texture = Some(new.clone()),
+    }
+    out
 }
 
 /// The flat gray of a picture the rippling procedure loses
@@ -3199,6 +3240,7 @@ impl Renderer {
         let key = SurfaceKey {
             model: inst.model.id,
             renames: inst.textures.as_deref().map_or(0, |t| self.renames_id(t)),
+            replaced: inst.replaced.as_deref().map_or(0, |t| self.renames_id(t)),
             env: self.name_id(inst.env_map.as_deref()),
             env_default: inst.env_map_default,
             scene_env: scene_env_id,
@@ -3250,6 +3292,14 @@ impl Renderer {
         values: u32,
         lost: bool,
     ) -> Option<Surface> {
+        let replaced_mat;
+        let mat = match inst.replaced.as_deref() {
+            Some(replaced) if !replaced.is_empty() => {
+                replaced_mat = replaced_material(assets, mat, replaced);
+                &replaced_mat
+            }
+            _ => mat,
+        };
         let slots = self.slots(assets, mat);
         let slots = self.valued_slots(slots, values);
         // The instance's texture renames, and its PLT colours on the
@@ -6155,6 +6205,87 @@ fn stamp(encoder: &mut wgpu::CommandEncoder, queries: &wgpu::QuerySet, index: u3
 mod tests {
     use super::{LOST_RIPPLE_GRAY, procedure_picture, ripple_of};
     use glam::{Mat4, Vec3};
+
+    /// The material a mesh is drawn with under its object's replacements,
+    /// for each of GitHub issue 59's seventeen cards (what the game draws
+    /// in the table's last column, in `docs/findings.md`), and the two
+    /// ways no card takes: a same-name MTR with no `texture0`, and a mesh
+    /// with no bitmap.
+    #[test]
+    fn a_replacement_reaches_a_mesh_s_material_as_in_the_game() {
+        use crate::{Assets, LoadedTexture};
+        use mg_image::mtr::Mtr;
+        use std::collections::HashMap;
+        // (MTRs: `b`'s names its bitmap, `c`'s blue, `m_sep` by
+        // `materialname`, `yellow` a material, `n` one with no texture0.)
+        struct A;
+        impl Assets for A {
+            fn texture(&self, _: &str) -> Option<LoadedTexture> {
+                None
+            }
+            fn material(&self, name: &str) -> Option<Mtr> {
+                let text = match name {
+                    "b" => "texture0 b\n",
+                    "c" | "m_sep" => "texture0 blue\n",
+                    "yellow" => "texture0 yel\n",
+                    "n" => "texture1 n_n\n",
+                    _ => return None,
+                };
+                Some(Mtr::parse(text.as_bytes()))
+            }
+        }
+        let mat = |bitmap: Option<&str>, mtr: Option<&str>| crate::model::Material {
+            texture: bitmap.map(String::from),
+            maps: [Some("own_n".into()), None, None],
+            mtr: mtr.map(String::from),
+            normal_mapped: false,
+            diffuse: Vec3::ONE,
+            ambient: Vec3::ONE,
+            emissive: Vec3::ONE,
+            alpha: 1.0,
+            transparency_hint: 0,
+            rotate_texture: false,
+            uvs: true,
+        };
+        // (Bitmap, materialname, old → new; the texture and the MTR then.)
+        type Row = (
+            &'static str,
+            Option<&'static str>,
+            (&'static str, &'static str),
+            (&'static str, Option<&'static str>),
+        );
+        let rows: [Row; 15] = [
+            ("e", None, ("e", "green"), ("green", None)),
+            ("b", None, ("b", "green"), ("b", None)),
+            ("c", None, ("c", "green"), ("c", None)),
+            ("c", None, ("blue", "green"), ("c", None)),
+            ("i", Some("m_sep"), ("i", "green"), ("green", None)),
+            ("i", Some("m_sep"), ("blue", "green"), ("i", None)),
+            ("i", Some("m_sep"), ("m_sep", "green"), ("i", None)),
+            ("l", None, ("l", "yellow"), ("l", Some("yellow"))),
+            ("b", None, ("b", "yellow"), ("b", Some("yellow"))),
+            ("i", Some("m_sep"), ("m_sep", "yellow"), ("i", None)),
+            ("i", Some("m_sep"), ("i", "yellow"), ("i", Some("yellow"))),
+            ("i", Some("m_sep"), ("nothing", "green"), ("i", None)),
+            ("c", None, ("nothing", "green"), ("c", None)),
+            // (No card: an MTR of the bitmap's name with no texture0 keeps
+            // its other slots, the new picture its first.)
+            ("n", None, ("n", "green"), ("green", Some("n"))),
+            ("q", None, ("q", "green"), ("green", None)),
+        ];
+        for (bitmap, mtr, (old, new), (texture, want_mtr)) in rows {
+            let replaced = HashMap::from([(old.to_string(), new.to_string())]);
+            let got = super::replaced_material(&A, &mat(Some(bitmap), mtr), &replaced);
+            let case = format!("{bitmap} {mtr:?} {old} → {new}");
+            assert_eq!(got.texture.as_deref(), Some(texture), "{case}");
+            assert_eq!(got.mtr.as_deref(), want_mtr, "{case}");
+            assert_eq!(got.maps[0].as_deref(), Some("own_n"), "{case}: the normal map kept");
+        }
+        // (A mesh with no bitmap: only its `materialname` material lost.)
+        let replaced = HashMap::from([("x".to_string(), "green".to_string())]);
+        let got = super::replaced_material(&A, &mat(None, Some("m_sep")), &replaced);
+        assert_eq!((got.texture, got.mtr), (None, None));
+    }
 
     /// With the anisotropy left unset, a material's sampler is made as it
     /// was before the setting (8× where it filters linearly in all three,

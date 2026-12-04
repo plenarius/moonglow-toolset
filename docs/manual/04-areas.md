@@ -3,7 +3,7 @@ type: Manual Page
 title: Areas
 description: Areas - the viewer's header and its popovers, minimaps and camera, selecting, arranging and placing objects, Setup Store, duplicate tags, claimed and protected areas, painting placeables, painting terrain, tiles, Area Properties, area sounds and making tilesets.
 tags: [manual, areas, terrain, tiles]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-03T08:22:42Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-04T06:08:02Z }
 ---
 
 # Areas
@@ -55,8 +55,8 @@ is in its tip) or in More:
     how many kinds are shown ("Show 5 of 10"), with the count in gray.
   - Day and Night become one moon toggle (**Night**).
   - Lighting, Overlays, Audio, and Area Properties become icons.
-- Under 550 points, **Snap** and **Turn** show only their icon. Their
-  value is in their list.
+- Under 550 points, **Snap** and **Turn** show only their button and
+  the arrow of their list. Their value is in their list.
 - Under 490 points, **Together** and **Onto Objects** move into More.
 - On a wide screen (a window from 2560 points wide), the popovers unfold
   into the row where it has room. They unfold from the left, and only
@@ -64,8 +64,8 @@ is in its tip) or in More:
   In the unfolded row:
   - **Day** and **Night** are side by side.
   - **Lighting**, **Shadows**, **Fog**, **Player's light**, **Grid**,
-    **Minimap**, **Walkmesh**, and **Sound ranges** show with their
-    words.
+    **Minimap**, **Alignment guides**, **Walkmesh**, and **Sound ranges**
+    show with their words.
   - **Fade Geometry** is a list.
   - Animations, Grass, Tile border, Shaders, and the three Audio
     switches are icon toggles.
@@ -139,8 +139,8 @@ or a job's window is in front, because that window takes the keys.
     across, and Moonglow outlines that box as Aurora does.
   - To move the marker, drag it by its ring or by its arrow. When the
     marker is selected, the tip of the arrow has a round handle. Drag
-    the handle to turn the marker. A move and a turn both follow the
-    snapping grid and angle. Escape lets go. If an object stands on the
+    the handle to turn the marker. A move snaps when **Snap** is on, and
+    a turn snaps when **Turn** is on. Escape lets go. If an object stands on the
     marker, Moonglow takes the object first.
   - When the marker is selected, **Q** and **E** turn it as they turn an
     object.
@@ -160,10 +160,13 @@ or a job's window is in front, because that window takes the keys.
 
 ### Placing
 
-- **Snap** and **Turn** (a magnet and a turning arrow, each with its
-  value): **Snap** is the grid that moved and placed objects snap to.
-  **Turn** is the angle that they turn by (see
-  [Snapping](#selecting-and-arranging-objects)).
+- **Snap** and **Turn** (a magnet and a turning arrow): each is a
+  button that sets snapping on or off, with a list of values beside it.
+  Both are off at first. **Snap** snaps moved and placed objects to the
+  grid in its list. **Turn** snaps turned objects to the angle in its
+  list. **Q** and **E** always turn by the angle in the **Turn** list.
+  To flip the snapping for one drag, hold Ctrl after the drag starts
+  (see [Snapping](#selecting-and-arranging-objects)).
 - **Together** and **Onto Objects** (one group of two toggles):
   **Together** turns several selected objects about their middle as one.
   **Onto Objects** places onto the placeable or door under the pointer.
@@ -210,7 +213,8 @@ Under it are the shadows, the fog, and how the scene is drawn.
   Opacity**). With them, you can set the opacity by eye. The popover has
   a check box for each kind and a choice of quality. In the wide row,
   they are one **Shadows** toggle. A click on it turns all of them off,
-  and another click turns them on again as they were. If you hold the
+  and another click turns them on again as they were. Moonglow
+  remembers what they were for the areas that you open after. If you hold the
   toggle a moment or right-click it, it shows the kinds to choose from.
   - **Sun and moon shadows**: by day the sun's shadows, and at night the
     moon's.
@@ -294,6 +298,7 @@ Under it are the shadows, the fog, and how the scene is drawn.
     fog does for a camera that is zoomed in.
   - The tile grid fades into the fog with the ground, but never fully.
     Its far lines stay faintly visible, so that you can count tiles.
+  - Areas that you open later open with **Fog** as you left it.
 - **Player's light**: in a dim area, the light that the game's player
   carries. Moonglow gives it to the module's start location. Thus the
   area looks about the start as it looks to a player who arrives there.
@@ -335,8 +340,8 @@ Under it are the shadows, the fog, and how the scene is drawn.
 
   Moonglow keeps the choice for the areas that you open after.
 
-  This list, **Snap**, and **Turn** take the arrow keys after you click
-  them or reach them with Tab, as every list of choices does. Up and
+  This list and the lists of **Snap** and **Turn** take the arrow keys
+  after you click them or reach them with Tab, as every list of choices does. Up and
   Down choose. Meanwhile the camera stays where it is. Escape gives the
   keys back to the view. The lists of Resize Area, Find Instance, and
   Edit Areas Together do the same.
@@ -486,7 +491,7 @@ Under it are the shadows, the fog, and how the scene is drawn.
 
 The **Overlays** popover holds what is drawn over the area.
 
-- Its switch at the top (**Show overlays**) hides all five at once. Each
+- Its switch at the top (**Show overlays**) hides all six at once. Each
   overlay keeps its check as you set it, and its row is grayed. When you
   switch it on, it shows them again as they were.
 - The switch stays as you leave it, for the areas that you open after.
@@ -505,6 +510,8 @@ The overlays are:
     up areas.
   - Under raised ground, Moonglow draws the grid at the area's foot as
     well.
+  - Areas that you open later open with **Grid** as you left it. It is
+    on at first.
 - **Minimap**: the area's map, in the bottom right corner of the view,
   as the game's map draws it ([Minimaps](#minimaps)).
   - It shows where the camera looks, as a white dot with a wedge in the
@@ -513,6 +520,35 @@ The overlays are:
   - Click or drag on it to look there. The camera's target goes to that
     place, and the camera keeps its turn and distance.
   - Areas that you open later open as you left it.
+- **Alignment guides**: lines that help you put placeables and doors in
+  line. They show only while a placeable or a door moves. The guides are
+  hints only. They do not move the object, and they do not snap it.
+  - The object that moves can be one that you drag (a move, an arrow, or
+    a raise with Alt + drag), a blueprint that you are about to place from the
+    palette, or a placeable or door that you are about to paste. When you
+    drag more than one object, the guides use the first object that you
+    selected. Snap uses the same object. If that object is not a
+    placeable or a door, no guides show. A turn (the ring, Q, or E) shows
+    no guides.
+  - Moonglow compares the box of the object that moves with the boxes of
+    the placeables and doors that are near it (in 20 m) and in the view.
+    The selected objects are not compared.
+  - Moonglow measures the boxes along the facing of the object that
+    moves, not along north and east. Thus two windows on a wall that is
+    not on a world axis can line up. Two boxes line up only when they
+    face the same direction, or a quarter turn from it, to within 1°.
+  - When an edge or the middle of the box lines up with an edge or the
+    middle of the other box, a blue line shows along that edge. The line
+    goes through the two boxes. A dot shows at each end of the edge on
+    the other object. The edge is in line when it is about 4 points from
+    the other edge on the screen (from 5 mm to 10 cm).
+  - While you raise or lower the object (Alt + drag, or the blue
+    arrow), a dashed line goes from the
+    base of the object to the base of each object that stands level with
+    it (their bases are in 2 cm), with a dot on the other object.
+  - Each direction shows two guides at most, from the nearest objects.
+  - The guides are on when you first use Moonglow. The check stays as you
+    leave it, for the areas that you open after.
 - **Ground walkmesh** and **Object walkmeshes**:
   - **Ground walkmesh** shows the ground's walkmesh over the area
     (Aurora's Render AABB Nodes). Walkable faces are green, and the
@@ -524,9 +560,13 @@ The overlays are:
     of their faces is. The game goes round a placeable's walkmesh of
     Dirt as it goes round one of Nonwalk.
   - The walkmeshes of the selection are brighter.
-  - In the wide row, they are one **Walkmesh** toggle. A click shows the
-    ground's walkmesh, or hides what is shown. If you hold it or
-    right-click it, it shows the two to choose from.
+  - In the wide row, they are one **Walkmesh** toggle. A click hides the
+    walkmeshes that are shown. If none is shown, a click shows the
+    walkmeshes that you chose last (the ground's at first). If you hold
+    it or right-click it, it shows the two to choose from. Each time
+    you leave at least one walkmesh on, that is your choice.
+  - Moonglow remembers which walkmeshes are on and your choice, for the
+    areas that you open after.
   - An object's walkmesh stands where the object stands, turned by its
     Bearing. It is not turned by its visual transform. The game does not
     scale, turn, tilt, or move a walkmesh with its model (see Adjust
@@ -610,6 +650,8 @@ The tools are:
     tiles selected, it turns Select Tiles off.
 - **Paint** (B): paint the placeables chosen in the palette onto the
   ground (see [Painting placeables](#painting-placeables)).
+- **Ruler** (M): measure the distance, the height, and the angle between
+  two points (see [The Ruler](#the-ruler)).
 - **Terrain**: paint terrain with the brushes of the tiles palette.
   - It is lit while one of these brushes is in hand. When you choose one
     in the palette, it becomes lit.
@@ -619,13 +661,14 @@ The tools are:
 
 In a read-only area (another builder's area):
 
-- Select Tiles, Paint, and Terrain are grayed.
+- Select Tiles, Paint, and Terrain are grayed. The Ruler works, because
+  it changes nothing.
 - F10 does nothing, because there is no tile mode there.
 - If you took Paint in another area, it shows neither its settings, its
   hints, nor the palette's Brush section there.
 
-The header's right-click list can hide Select Tiles and Paint from the
-shelf. It can also hide Reorient Camera and Go to Start Location from
+The header's right-click list can hide Select Tiles, Paint, and Ruler
+from the shelf. It can also hide Reorient Camera and Go to Start Location from
 under the compass. Their keys and View › Go to Start Location still
 work.
 
@@ -645,6 +688,48 @@ The [minimap](#overlays) stands at the bottom right of the view. It is
 Moonglow leaves it out. If the view is too narrow for the minimap and
 the coordinates' line at the bottom left side by side, Moonglow cuts the
 line short before the minimap.
+
+### The Ruler
+
+The Ruler measures between two points in the area. It changes nothing in
+the area, and it is not a step of Undo.
+
+1. Take the Ruler: click **Ruler** on the tool shelf, or press **M**
+   with the pointer over the view.
+2. Click the first point.
+3. Move the pointer. A line goes from the first point to the pointer.
+4. Click the second point.
+
+Each point is on the surface under the pointer. This is the top of a
+placeable or a door (its model) when the pointer is on one. If not, it
+is the ground. Snapping does not move the points.
+
+Chips beside the middle of the line show the measure:
+
+- **Distance**: the straight distance between the points, in meters.
+- **Level**: the distance along the ground's plane (X and Y only).
+- **Height**: the height of the second point above the first. A minus
+  sign shows that the second point is lower.
+- **Slope**: the angle of the line up or down from level, in degrees. A
+  minus sign shows that the line goes down.
+- **Bearing**: the compass direction from the first point to the second,
+  in degrees clockwise from north, with the nearest compass point (for
+  example, 45° (NE)). If the second point is straight above or below the
+  first, there is no bearing.
+
+The measure stays until one of these occurs:
+
+- You click again. That click is the first point of a new measure.
+- You press **Escape** with the pointer over the view. A second Escape
+  puts the Ruler down.
+- You take another tool, or press M again.
+- You take something else to place: a paste, a prefab, the start
+  location, a light, or an appearance. The Ruler goes down, and the
+  next click places the item.
+
+To copy the measure, press **Ctrl+C** with the pointer over the view.
+The text has the two points and the lines of the chips. The Status Bar
+shows the keys of each step.
 
 ## Minimaps
 
@@ -716,6 +801,7 @@ keys, use Tools › Options › Keyboard.
 | F, . | Focus Selection: center the camera on the middle of what is drawn of the selected objects. This is their models' boxes (the yellow box that a selected object shows), not the point at their feet. For an encounter or a trigger, it is the outline. For a sound or anything without a model of its own, it is where it stands. It can also be the start location. The camera draws back far enough to see a tall object whole. `.` also works immediately after you click a row in the Outliner or the module tree, where letters go to the rows. |
 | F10 | Select tiles or objects (Aurora's key). The pointer must be over the area's view, shelf, or header. |
 | B | Paint on or off. |
+| M | The Ruler on or off. With the Ruler: Escape clears the measure, and Ctrl+C copies it ([The Ruler](#the-ruler)). |
 | Ctrl+Alt+R | Reorient Camera: face north again. This works wherever the pointer is, on the area shown last. |
 | X, T, N, Shift+N, R, Shift+R | The tile tools: the Eraser, Refine Tile, Next Tile Appearance, Previous Tile Appearance, Rotate Tile, and Rotate Tile clockwise ([Painting terrain](#painting-terrain)). |
 | Double-click an object in Find Instance's hits (Search Results), or Enter on it | Go to the object. |
@@ -742,11 +828,12 @@ has the keys ([Conversations](06-conversations.md)).
 | Shift + drag the square handle | Scale their models. Away from the object makes them larger, and toward it makes them smaller. |
 | Ctrl + wheel, the pointer on one of them | Scale their models, as in Aurora. Up makes them larger, and down makes them smaller. |
 | Shift + drag an arrow | Move them along only one axis: east (red), north (green), or up (blue). |
-| Q, E | Turn them 15° left or right, or by the snapping angle. With Shift, turn them 90°. The turn shows immediately. It becomes one step of Undo when the keys rest, however many times you press them. Escape drops the turn before then. If you press them while you drag the selection, the turn goes with the drag: it becomes one step when you let go, and Escape drops both. |
+| Q, E | Turn them left or right by the angle in the **Turn** list (15° at first), also when **Turn** is off. With Shift, turn them 90°. The turn shows immediately. It becomes one step of Undo when the keys rest, however many times you press them. Escape drops the turn before then. If you press them while you drag the selection, the turn goes with the drag: it becomes one step when you let go, and Escape drops both. |
 | G | Drop them to the ground. |
 | Shift+G | Drop them onto the placeable below. |
-| Page Up, Page Down | Move them up or down to the next flat surface: a placeable's top, a floor, the ground. This also applies to a blueprint that is about to be placed. |
+| Page Up, Page Down | Move them up or down to the next flat surface: a placeable's top, a floor, the ground. This also applies to a blueprint that is about to be placed. For a door on a door hook with other hooks above or below it, choose the next hook up or down (see Doors, below). |
 | Alt + drag | Raise or lower them. This does not apply to creatures, which stand on the ground. |
+| Ctrl, held after a drag starts | Flip the snapping for that drag. When **Snap** or **Turn** is off, the drag snaps to the value in its list. When it is on, the drag moves or turns freely. Ctrl that you hold before the drag starts moves the camera. |
 | Delete | Delete them. |
 | Escape | Select nothing. First, it drops a drag, a brush, or a paste. |
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste, in this area or in another. The copies follow the pointer, and each copy is outlined by the box of its model. Q and E turn them together before the click puts them down. |
@@ -815,9 +902,10 @@ The chip has a strip in the handle's color at its left.
 What the drag has done shows too:
 
 - A turn fills a faint wedge from where the object faced to where it
-  faces now, with a hollow triangle where the turn began. With **Turn**
-  set, small ticks show on the ring of each object, at the facings that
-  a snapped turn brings it to. The first selected object snaps to the
+  faces now, with a hollow triangle where the turn began. When the turn
+  snaps (**Turn** on, or **Turn** off and Ctrl held), small ticks show on
+  the ring of each object, at the facings that a snapped turn brings it
+  to. The first selected object snaps to the
   angle, and the others turn by the same amount.
 - A tilt fills the same wedge in its ring. The other ring is hidden
   while you lead the tilt. A hollow dot shows where you took the ring.
@@ -829,6 +917,10 @@ The Status Bar says the snap where the drag snaps:
 
 - the Turn snap, for a turn, a tilt, and the start location's turn;
 - the grid, for a move and for a scale. A scale goes in steps of 0.05.
+
+It also tells you what Ctrl does during the drag: "Snap", or "Move
+freely", "Turn freely", or "Scale freely". While you hold Ctrl, it says
+"Snapping" or "Free".
 
 The chips follow the light or dark theme. The handles look the same in
 both themes, over the same picture.
@@ -849,7 +941,7 @@ small triangle on it points the way the object faces.
 - A trigger or an encounter turns by its outline. Alone, it turns about
   the middle of the outline, and an encounter's spawn points go round
   with it. With the others, it turns with them when they turn together.
-- **Turn** on the header snaps the ring.
+- When **Turn** on the header is on, it snaps the ring.
 - **Tools › Options › Area** switches the ring off.
 - The ring, and the tilt rings, arrows, and scale handle below, keep
   their size on the screen however near or far the camera is. Their
@@ -865,7 +957,7 @@ green, take the place of the turning ring.
   camera) is fainter. Thus you can see which way the object leans.
 - Lead the red ring round to tip the model about its X axis. Lead the
   green ring round to lean the model about its Y axis.
-- The angle shows in degrees, and **Turn** snaps it.
+- The angle shows in degrees. When **Turn** is on, it snaps the angle.
 - This is the rotation of EE's visual transform, which **Adjust
   Location…** has as numbers. The red ring sets its **Y rotation**, and
   the green ring sets its **Z rotation**. This is how the game reads
@@ -935,7 +1027,7 @@ Each has a solid head.
 - East and north keep the object's height as it is. A raised placeable
   stays where it was raised, whatever the ground below. The corners of a
   trigger go onto the ground under their new places.
-- **Snap** snaps the move along the axis.
+- When **Snap** is on, it snaps the move along the axis.
 - Up raises or lowers the object, as Alt + drag does.
 - A click or a drag on a handle (an arrow, a ring, the scale handle)
   belongs to the handle, even where another object lies behind it or
@@ -1111,8 +1203,8 @@ wireframe prism, oriented the way that what spawns there faces. Its
 facing arrow is on the ground.
 
 - With the encounter selected, the tip of each spawn point's arrow is a
-  handle. Lead it round the point to turn the point. **Turn** snaps the
-  turn.
+  handle. Lead it round the point to turn the point. When **Turn** is
+  on, it snaps the turn.
 - The square at the foot of the prism is another handle. Lead it over
   the ground to move the point. The encounter stays where it is.
 - A right-click where only overlapping encounters or triggers are under
@@ -1147,10 +1239,21 @@ button too and swing the view, or move the view with **Middle drag
 moves the view**. **Escape** drops the drag, and nothing moves.
 
 **Snapping** (the header's **Snap** and **Turn**):
-- **Snap** moves objects to a grid of 0.25 to 5 m when you drag, place,
-  or paste them.
-- **Turn** turns them in steps of 5° to 90°, or in steps of any number
-  of degrees that you type beside **Other** in its list.
+- Click the magnet (**Snap**) or the turning arrow (**Turn**) to set
+  its snapping on or off. Both are off at first. The list beside each
+  button keeps its value when the snapping is off.
+- **Snap** moves objects to a grid when you drag, place, or paste them.
+  Its list has 0.25, 0.5, 1, 2.5, and 5 m. The default is 1 m.
+- **Turn** turns them in steps. Its list has 5°, 15°, 45°, and 90°, and
+  **Other**, where you type a different number of degrees. The default
+  is 15°. **Q** and **E** turn by this angle, also when **Turn** is off.
+- To flip the snapping for one drag, start the drag, then hold Ctrl.
+  When the snapping is off, the drag snaps to the values in the lists.
+  When the snapping is on, the drag moves and turns freely. This applies
+  to a move, a turn with the ring, a tilt, a scale, a move along an
+  arrow, a blueprint that you drag onto the area, an encounter's spawn
+  point, and the start location. Release Ctrl to go back. If you hold Ctrl before the drag
+  starts, the drag moves the camera.
 
 If several objects are selected, the first selected object snaps. The
 others keep their places and turns around it.
@@ -1313,8 +1416,8 @@ The menu has these items:
       shows.
     - A blueprint that you choose anew starts where the pointer puts it.
   - **Position › Random Facing**: turns each selected object to face a
-    direction of its own, at random. If a snap angle is set, it turns
-    by the snap angle. Use it for trees and rocks placed in numbers.
+    direction of its own, at random. If **Turn** is on, each facing is
+    a step of the angle in its list. Use it for trees and rocks placed in numbers.
   - **Position › Bake Walkmesh to Transform…** (placeables): makes a
     placeable block as it is drawn. The game never moves a walkmesh by a
     visual transform. Thus a large stone scaled down to sit on a desk
@@ -1544,7 +1647,9 @@ To place an object, choose a blueprint in the palette and click in the
 area. You can also drag the blueprint onto the area from the palette or
 from the module tree. Until the object is placed, a see-through copy in a
 blue box follows the pointer and shows where the object would go. The
-copy is on the snapping grid. A door is on the hook in reach (see below).
+copy is on the snapping grid when **Snap** is on. If you drag the
+blueprint, hold Ctrl during the drag to flip the snapping. A door is on
+the hook in reach (see below).
 Moonglow places and pastes nothing on the void around the area. No copy
 shows there. A drag leads what it moves no further than the edge of the
 area.
@@ -1581,11 +1686,33 @@ move windows. There, press Alt after the mouse button, before you let go
 of the button. The Status Bar says which placement it will be: *On a
 door hook* or *Free*.
 
+Some tiles have two floors, with a doorway directly above another
+doorway. Each doorway has its own hook. Moonglow uses the hook that is
+nearest to the floor under the pointer. For example, put the pointer on
+a balcony to use the hook of the upper doorway. To use a different hook
+of the same stack, press **Page Up** for the next hook up or **Page Down**
+for the next hook down. The bright hook shows your choice, and the click
+or the drop uses it. Your choice stays while the pointer stays near the
+stack. When the door is at a stack of hooks, the Status Bar shows
+*Page Up / Page Down: Other door hooks here*. When you move the pointer
+to other hooks, Moonglow uses the nearest hook again. If there is no hook above (or below), Page Up (or
+Page Down) does what it usually does. This also applies to a placed door
+that you drag onto a stack of hooks.
+
 When you drag a placed door, it moves freely. When it comes within reach
 of a hook, it snaps onto that hook and faces as the hook does. To keep
 the door off the hook, hold Alt. Press Alt after the drag begins, because
 Alt + drag raises the selection. A door that is placed freely turns as
 any object does: with Q and E, with its ring, and with Adjust Location.
+
+A door that you paste (Ctrl+V, or a prefab) goes on the hook within 4 m
+of the place where it lands, as a door from the palette does. It faces as
+that hook does, and the hook is bright. The other objects of the paste
+keep their places around the first object. Each hook takes one door. Hold
+Alt when you click to place the pasted doors freely. If no hook is in
+reach, the door goes where it lands, turned as the original was. At a
+stack of hooks, Page Up and Page Down choose the hook of the first pasted
+door, as they do for a door from the palette.
 
 Aurora places doors on hooks only. In Aurora, builders moved a door off
 its hook with Adjust Location. Moonglow places doors anywhere. When a
@@ -1703,7 +1830,11 @@ a group of placeables around.
 - **Copy and paste** do the same without a name. Press Ctrl+C on a
   selection, and Ctrl+V in this area or in another. **Q** and **E** turn
   what you paste (a prefab too) about the place where it goes, before you
-  put it down. Copying leaves a line of text on the clipboard of the
+  put it down. Each copy keeps its height above the floor that the
+  original stands on. Some tiles have a higher face above the center of
+  the original, for example the block of a building behind a planter at
+  the foot of its wall. Then the copy goes on the ground where you put it
+  down. Copying leaves a line of text on the clipboard of the
   system, "Moonglow Toolset: 3 objects". The reason: with an empty
   clipboard, Windows gives Ctrl+V nothing to do. If a paste puts a tag on
   a second object, Moonglow says so: see [Duplicate tags](#duplicate-tags).
@@ -1940,8 +2071,8 @@ next time.
   fills as you go over it.
 - **Turn**: Each placeable faces the way that **Q** and **E** turned the
   brush, plus or minus half this value. 360°, the default, gives any
-  direction at all. 0° makes all face alike. When the snapping angle is
-  on, facings snap to it.
+  direction at all. 0° makes all face alike. When **Turn** is on,
+  facings snap to the angle in its list.
 - **Scale**: Moonglow picks the scale of each placeable between the two
   values, and multiplies it by the blueprint's own scale. The rest of the
   blueprint's transform (a tilt or an offset) stays. Static placeables
@@ -1959,23 +2090,24 @@ next time.
   piece takes up the length of its model along the row. **Gap** adds room
   between pieces. Below 0, it overlaps them. The box of a model includes
   everything that sticks out of the model, so a small overlap can be what
-  makes floors meet. The row begins on the snapping grid. Its direction
-  snaps to the snapping angle. The row follows the ground, walkable or
-  not, so a walkway can cross water. **Height** raises it. If several
+  makes floors meet. When **Snap** is on, the row begins on the snapping
+  grid. When **Turn** is on, its direction snaps to the snapping angle.
+  The row follows the ground, walkable or not, so a walkway can cross water. **Height** raises it. If several
   placeables are chosen, each piece is a random pick. The end of a row is
   ringed in green. A drag that begins at it (within a meter) continues
   from there. The first piece of the next leg is against the last piece
   of the previous leg. Thus a fence goes round corners in legs.
 - **Fill** covers a rectangle instead, in rows (a floor). Drag from one
   corner to the opposite one, in any direction. **Q** and **E** turn the
-  grid, and the sides of the rectangle with it. They turn by the snapping
-  angle, if it is on. Shift + Q turns by 90°. Each piece faces along the
+  grid, and the sides of the rectangle with it. They turn by the angle in
+  the **Turn** list. Shift + Q turns by 90°. Each piece faces along the
   grid. A row lays its pieces end to end, each by its own length and
   **Gap**. Their middles are on a line across the row. Thus a shallow
   piece is centered on the row of a deep piece, not against its near
   side. The next row begins past the deepest piece of the row before,
   plus Gap. Thus pieces of different sizes pack as they are. The corner
-  of the first piece is where you pressed (on the snapping grid). Pieces
+  of the first piece is where you pressed (on the snapping grid, when
+  **Snap** is on). Pieces
   continue until they cover the rectangle, so the last row and piece can
   reach a little past it. Fill follows the ground as Row does. **Height**
   raises it.

@@ -646,6 +646,51 @@ pub struct DockLayout {
     pub window_bottom: Option<u16>,
 }
 
+/// An optional value read as present (`Some`), `None` included: an
+/// absent field stays at its default, `None`.
+fn kept<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<u16>>, D::Error> {
+    Option::<u16>::deserialize(d).map(Some)
+}
+
+/// The area view's snapping ([`Settings::snapping`]): moved and placed
+/// objects snap to `grid` (centimeters) while `grid_on`, turned ones
+/// to `angle` (degrees) while `angle_on`; Q and E turn by `angle`
+/// either way. Ctrl held during a drag flips both for the drag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Snapping {
+    pub grid: u16,
+    pub grid_on: bool,
+    pub angle: u16,
+    pub angle_on: bool,
+}
+
+impl Snapping {
+    /// The Snap list's default, 1 m.
+    pub const GRID: u16 = 100;
+    /// The Turn list's default, 15°.
+    pub const ANGLE: u16 = 15;
+
+    /// Snaps to grid `cm`, or, with `None`, not at all (the grid kept).
+    pub fn set_grid(&mut self, cm: Option<u16>) {
+        self.grid = cm.unwrap_or(self.grid);
+        self.grid_on = cm.is_some();
+    }
+
+    /// Snaps to angle `degrees`, or, with `None`, not at all (the angle
+    /// kept).
+    pub fn set_angle(&mut self, degrees: Option<u16>) {
+        self.angle = degrees.unwrap_or(self.angle);
+        self.angle_on = degrees.is_some();
+    }
+}
+
+impl Default for Snapping {
+    fn default() -> Snapping {
+        Snapping { grid: Snapping::GRID, grid_on: false, angle: Snapping::ANGLE, angle_on: false }
+    }
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -802,8 +847,29 @@ pub struct Settings {
     pub sound_ranges: bool,
     /// The area view's Minimap switch is on, in views opened from now on.
     pub area_minimap: bool,
+    /// The area header's Walkmesh toggle or rows show the ground's
+    /// walkmesh, in views opened from now on.
+    pub area_ground_walkmesh: bool,
+    /// The same for the object walkmeshes.
+    pub area_object_walkmesh: bool,
+    /// What a click on the Walkmesh toggle shows (the ground's, the
+    /// objects'): the last choice with at least one on. None: the
+    /// ground's alone.
+    pub walkmesh_choice: Option<[bool; 2]>,
+    /// The area header's Grid row is off, in views opened from now on
+    /// (on by default).
+    pub no_area_grid: bool,
+    /// The area header's Fog switch is on, in views opened from now on.
+    pub area_fog: bool,
+    /// What a click on the Shadows toggle brings back after it turned
+    /// the shadows off (the sun's, the creatures', the lights'). None:
+    /// all three.
+    pub shadows_before: Option<[bool; 3]>,
+    /// The area header's Alignment guides switch is off (Overlays), in
+    /// views opened from now on. An older Moonglow ignores it.
+    pub no_alignment_guides: bool,
     /// The area header's Overlays switch is off (the grid, the minimap,
-    /// the walkmeshes and the sound ranges not drawn, each kept as
+    /// the alignment guides, the walkmeshes and the sound ranges not drawn, each kept as
     /// ticked), in views opened from now on. An older Moonglow ignores it.
     pub hide_overlays: bool,
     /// The area header's Tile Properties toggle is off in Select Tiles:
@@ -1446,12 +1512,19 @@ pub struct Settings {
     pub ambient_sound: bool,
     /// Options > Sounds: Play ambient music in area (Aurora's default: off).
     pub ambient_music: bool,
-    /// The area view's snapping: moved and placed objects to this grid
-    /// (centimeters), turned objects to this angle (degrees).
-    #[serde(default)]
-    pub snap_grid: Option<u16>,
-    #[serde(default)]
-    pub snap_angle: Option<u16>,
+    /// The area view's snapping: the Snap grid and the Turn angle, and
+    /// whether each is on.
+    pub snapping: Snapping,
+    /// An older Moonglow's snapping grid (centimeters, `None` off), read
+    /// and never written: reading settings' text takes it into
+    /// [`Settings::snapping`] (`Settings::old_snapping`). (Absent, `None`; a saved `None`,
+    /// `Some(None)`.)
+    #[serde(deserialize_with = "kept", skip_serializing)]
+    pub snap_grid: Option<Option<u16>>,
+    /// An older Moonglow's snapping angle (degrees, `None` free), as
+    /// [`Settings::snap_grid`].
+    #[serde(deserialize_with = "kept", skip_serializing)]
+    pub snap_angle: Option<Option<u16>>,
     /// The area view: several objects selected turn about their middle
     /// as one, keeping their places among themselves, not each about
     /// itself.
@@ -1561,7 +1634,20 @@ impl Settings {
     pub fn read_eframe_file(path: &Path, key: &str) -> Option<Settings> {
         let text = std::fs::read_to_string(path).ok()?;
         let kv: std::collections::HashMap<String, String> = ron::from_str(&text).ok()?;
-        ron::from_str(kv.get(key)?).ok()
+        ron::from_str(kv.get(key)?).ok().map(Settings::old_snapping)
+    }
+
+    /// Settings read with an older Moonglow's snapping (one value each,
+    /// `None` for off) taken into [`Settings::snapping`]: a value saved
+    /// is on at it, `None` off at the default value.
+    fn old_snapping(mut self) -> Settings {
+        if let Some(grid) = self.snap_grid.take() {
+            self.snapping.set_grid(grid);
+        }
+        if let Some(angle) = self.snap_angle.take() {
+            self.snapping.set_angle(angle);
+        }
+        self
     }
 
     /// The settings from their saved text (RON): as they are, or, where
@@ -1572,7 +1658,7 @@ impl Settings {
     /// the text is no settings at all (cut short, not RON).
     pub fn read_fields(text: &str) -> Result<(Settings, Vec<String>), String> {
         let whole = match ron::from_str::<Settings>(text) {
-            Ok(settings) => return Ok((settings, Vec::new())),
+            Ok(settings) => return Ok((settings.old_snapping(), Vec::new())),
             Err(e) => e,
         };
         // (Why the whole did not read says more than why its fields can't
@@ -1587,7 +1673,7 @@ impl Settings {
             }
         }
         match ron::from_str::<Settings>(&format!("({})", read.join(","))) {
-            Ok(settings) => Ok((settings, unread)),
+            Ok(settings) => Ok((settings.old_snapping(), unread)),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -1944,6 +2030,52 @@ mod tests {
         assert_eq!(new, Settings::default());
     }
 
+    /// The area header's Alignment guides: on in a settings file from
+    /// before the switch (no field), in RON and JSON; turned off, kept and
+    /// read back with nothing unread.
+    #[test]
+    fn alignment_guides_read_on_from_an_old_file_and_off_back() {
+        let old: Settings = ron::from_str("(light_theme:true)").unwrap();
+        assert!(!old.no_alignment_guides);
+        let old: Settings = serde_json::from_str(r#"{"light_theme":true}"#).unwrap();
+        assert!(!old.no_alignment_guides);
+        let off = Settings { no_alignment_guides: true, ..Default::default() };
+        let text = off.saved_text();
+        assert!(text.contains("no_alignment_guides:true"), "{text}");
+        assert_eq!(Settings::read_fields(&text).unwrap(), (off.clone(), Vec::new()));
+        let json = serde_json::to_string(&off).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), off);
+    }
+
+    /// An older Moonglow's snapping, one value each with `None` for off:
+    /// a value saved is on at it, `None` off at the default value, a
+    /// field not saved leaves the default. Written back, only the new
+    /// form, which reads the same.
+    #[test]
+    fn the_old_snapping_reads_as_a_value_and_an_on_flag() {
+        let cases = [
+            ("(snap_grid:Some(25),snap_angle:None)", (25, true, Snapping::ANGLE, false)),
+            ("(snap_grid:None,snap_angle:Some(45))", (Snapping::GRID, false, 45, true)),
+            ("(snap_angle:Some(30))", (Snapping::GRID, false, 30, true)),
+            ("()", (Snapping::GRID, false, Snapping::ANGLE, false)),
+        ];
+        for (old, want) in cases {
+            let (read, unread) = Settings::read_fields(old).expect("an older file reads");
+            assert!(unread.is_empty(), "{old}: {unread:?}");
+            let s = read.snapping;
+            assert_eq!((s.grid, s.grid_on, s.angle, s.angle_on), want, "{old}");
+            assert_eq!((read.snap_grid, read.snap_angle), (None, None), "{old}: taken");
+            let saved = read.saved_text();
+            assert!(!saved.contains("snap_grid") && !saved.contains("snap_angle"), "{saved}");
+            let (back, _) = Settings::read_fields(&saved).unwrap();
+            assert_eq!(back, read, "{old}: written and read back");
+        }
+        // (Field by field too, with a field this version can't read.)
+        let (read, unread) = Settings::read_fields("(snap_grid:Some(50),ui_scale:\"x\")").unwrap();
+        assert_eq!(unread.len(), 1, "{unread:?}");
+        assert_eq!((read.snapping.grid, read.snapping.grid_on), (50, true));
+    }
+
     /// Legacy Tile Properties window placement and size: read from an older
     /// file without error and dropped, leaving the other entries intact.
     /// Idempotent when run again.
@@ -2031,6 +2163,35 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
         assert!(back.no_shadows && back.no_creature_shadows && back.no_light_shadows);
         assert_eq!(back.shadow_quality, ShadowQuality::High);
+    }
+
+    /// The area header's kept choices: walkmeshes, grid, fog and the
+    /// Shadows toggle's memory read their defaults from an older file and
+    /// come back as saved.
+    #[test]
+    fn the_area_header_s_view_choices_are_kept() {
+        let d = Settings::default();
+        assert!(!d.area_ground_walkmesh && !d.area_object_walkmesh && !d.area_fog);
+        assert!(!d.no_area_grid, "the grid is on by default");
+        assert_eq!((d.walkmesh_choice, d.shadows_before), (None, None));
+        let old: Settings = serde_json::from_str(r#"{"no_grass":true}"#).unwrap();
+        assert!(old.no_grass);
+        assert!(!old.area_ground_walkmesh && !old.area_object_walkmesh && !old.area_fog);
+        assert!(!old.no_area_grid);
+        assert_eq!((old.walkmesh_choice, old.shadows_before), (None, None));
+        let set = Settings {
+            area_ground_walkmesh: true,
+            area_object_walkmesh: true,
+            walkmesh_choice: Some([false, true]),
+            no_area_grid: true,
+            area_fog: true,
+            shadows_before: Some([true, false, true]),
+            ..Settings::default()
+        };
+        let json: Settings = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+        assert_eq!(json, set);
+        let ron: Settings = ron::from_str(&set.saved_text()).unwrap();
+        assert_eq!(ron, set);
     }
 
     /// The area view's Tile Border: off by default and for settings saved
@@ -3078,21 +3239,33 @@ mod tests {
             let back = read.saved_text();
             assert!(!back.contains("toolbar_icons_only"), "written without it");
             let old = fields_of(text).expect("fields");
-            // (`test_without_steam` was retired in 5.1.0 too.)
-            let retired = ["toolbar_icons_only", "test_without_steam"];
+            // (`test_without_steam` was retired in 5.1.0 too, and the
+            // snapping's two values in 5.15.0, each now a value and an on
+            // flag in \`snapping\`.)
+            let retired = ["toolbar_icons_only", "test_without_steam", "snap_grid", "snap_angle"];
             let kept: Vec<_> =
                 old.into_iter().filter(|(n, _)| !retired.contains(&n.as_str())).collect();
-            // (Fourteen fields came after the file, Anti-aliasing, two from
+            // (Six area header fields (the walkmeshes, grid, fog and the
+            // Shadows toggle's memory) and sixteen more came after the file, Anti-aliasing, the
+            // Alignment guides switch, two from
             // develop's Builders' asks, M5's W1's, 5.2.0's W6's Smooth
             // scrolling, W7's Colored icons, 5.5.0's six of Options › Test
             // Module, W5's Show declarations in tips and the script fields'
-            // game script warning: written at their defaults, the rest as it was.)
+            // game script warning; the snapping's value and on flag in one,
+            // written at their defaults, the rest as it was.)
             let (added, written): (Vec<_>, Vec<_>) = fields_of(&back)
                 .expect("fields")
                 .into_iter()
                 .partition(|(n, _)| !kept.iter().any(|(k, _)| k == n));
             let defaults = [
                 ("anti_aliasing", "None"),
+                ("area_ground_walkmesh", "false"),
+                ("area_object_walkmesh", "false"),
+                ("walkmesh_choice", "None"),
+                ("no_area_grid", "false"),
+                ("area_fog", "false"),
+                ("shadows_before", "None"),
+                ("no_alignment_guides", "false"),
                 ("tree_tags", "false"),
                 ("tree_extensions", "false"),
                 ("appearance_portrait", "false"),
@@ -3106,6 +3279,7 @@ mod tests {
                 ("test_quick_start", "false"),
                 ("no_symbol_tips", "false"),
                 ("no_game_script_warning", "false"),
+                ("snapping", "(grid:100,grid_on:false,angle:15,angle_on:false)"),
             ]
             .map(|(n, v)| (n.to_string(), v.to_string()));
             assert_eq!(added, defaults, "only the fields added since, at their defaults");

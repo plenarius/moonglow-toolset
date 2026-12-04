@@ -3803,6 +3803,7 @@ fn glyphs() {
                         I::Animations,
                         I::Lightbulb,
                         I::SoundRanges,
+                        I::AlignGuides,
                         I::ChevronRight,
                         I::ChevronDown,
                         I::Prefab,
@@ -6541,11 +6542,22 @@ fn area_header_narrow() {
     };
     shoot(&mut h, &dir, "area-header-full");
     // An open combo box: `raised-hover` with its ring (`.combo.open`).
-    h.get_by_label("Area header").get_by_label("Snap").click();
+    h.get_by_label("Area header").get_by_label("Snap grid").click();
     h.run_steps(4);
     shoot(&mut h, &dir, "area-header-snap-open");
     h.key_press(egui::Key::Escape);
     h.run_steps(4);
+    // Snap and Turn on: their buttons lit (`accent-fill`).
+    for name in ["Snap", "Turn"] {
+        h.get_by_label("Area header").get_by_label(name).click();
+        h.run_steps(2);
+    }
+    h.run_steps(4);
+    shoot(&mut h, &dir, "area-header-snap-on");
+    for name in ["Snap", "Turn"] {
+        h.get_by_label("Area header").get_by_label(name).click();
+        h.run_steps(2);
+    }
     popover(&mut h, "Lighting", "area-header-lighting");
     popover(&mut h, "Overlays", "area-header-overlays");
     popover(&mut h, "Audio", "area-header-audio");
@@ -14279,8 +14291,8 @@ fn area_paint_brush() {
     // A Snap combo box open from inside the popover: the popover stays.
     header(&h, "Brush");
     h.run_steps(4);
-    let pop = h.query_all_by_label("Brush").find(|n| n.query_by_label("Snap").is_some());
-    pop.expect("the Brush popover").get_by_label("Snap").click();
+    let pop = h.query_all_by_label("Brush").find(|n| n.query_by_label("Snap grid").is_some());
+    pop.expect("the Brush popover").get_by_label("Snap grid").click();
     h.run_steps(4);
     shoot(&mut h, &dir, "area-paint-brush-snap-open");
     h.key_press(egui::Key::Escape);
@@ -14618,11 +14630,11 @@ fn gizmo_states_on(ground: &str, tileset: &str) {
     let a_turn = 0.75 + 0.9;
     hover(&mut h, "hover_ring", false, ring(a_turn), pivot);
     // The ring dragged 45 degrees in 15 degree steps.
-    h.state_mut().settings.snap_angle = Some(15);
+    h.state_mut().settings.snapping.set_angle(Some(15));
     h.run_steps(2);
     let path: Vec<_> = (0..=6).map(|k| screen(&h, ring(a_turn + 0.785 * k as f32 / 6.0))).collect();
     drag(&mut h, "drag_ring", false, &path, pivot);
-    h.state_mut().settings.snap_angle = None;
+    h.state_mut().settings.snapping.set_angle(None);
     h.run_steps(2);
     shift(&mut h, true);
     shot(&mut h, "shift_dynamic", pivot);
@@ -20769,4 +20781,66 @@ fn forms_classes_glyph() {
         let image = h.render().expect("render");
         image.save(picture_dir(&dir).join(format!("classes-glyph-{scale}.png"))).unwrap();
     }
+}
+
+/// A plugin's Status Bar line (`ctx.ui:status`, API 0.13) beside another,
+/// long, cut to its first 60 characters (whole in its tip), in a window
+/// 1000 wide (`target/test-output/screens/plugin-status-line.png`).
+#[test]
+#[ignore]
+fn plugin_status_line() {
+    mg_testkit::gpu::hold();
+    let dir = mg_testkit::output_dir("screens");
+    let scratch = mg_testkit::scratch_dir("screens-plugin-status");
+    let plugins = scratch.join("plugins");
+    for (id, name, line) in [
+        ("short", "Sync Watch", "Synced 3 areas"),
+        (
+            "long",
+            "Claims",
+            "kz_square, kz_gate, kz_inn, kz_bridge and 14 other areas of world 2 are not merged",
+        ),
+    ] {
+        let p = plugins.join(id);
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(
+            p.join("plugin.cfg"),
+            format!(
+                "[plugin]\nid = \"test.{id}\"\nname = \"{name}\"\nversion = \"1\"\napi = \
+                 \"0.13\"\nlicense = \"MIT\"\n[command]\nid = \"say\"\ntitle = \"Say\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            p.join("main.luau"),
+            format!(
+                "local mg = require(\"@moonglow\")\nmg.command(\"say\", function(ctx) \
+                 ctx.ui:status({line:?}) end)\n"
+            ),
+        )
+        .unwrap();
+    }
+    let mut m = mg_module::Module::new();
+    m.set_info(&mg_gff::Gff::new(*b"IFO ")).unwrap();
+    let path = scratch.join("status.mod");
+    m.save_as(&mg_module::ModuleLocation::Archive(path.clone())).unwrap();
+    let mut app = Moonglow::new(None, Box::new(NoDialogs::default()));
+    app.open_module(&path);
+    app.plugin_dir = Some(plugins);
+    app.load_plugins();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 700.0))
+        .wgpu()
+        .build_ui_state(|ui, app: &mut Moonglow| app.ui(ui), app);
+    for id in ["test.short", "test.long"] {
+        h.state_mut().enable_plugin(id, true);
+        h.state_mut().actions.push(mg_ui::Action::RunPluginCommand {
+            plugin: id.into(),
+            command: "say".into(),
+            selected: Vec::new(),
+            values: Default::default(),
+        });
+        settle(&mut h);
+    }
+    shoot(&mut h, &dir, "plugin-status-line");
 }

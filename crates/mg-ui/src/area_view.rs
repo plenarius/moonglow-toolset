@@ -40,8 +40,10 @@ use mg_set::Tileset;
 use crate::{Action, Moonglow};
 
 mod bar;
+pub mod guides;
 mod handles;
 mod header;
+pub mod ruler;
 pub(crate) use header::START_TIP;
 pub(crate) mod tools;
 pub(crate) use bar::status;
@@ -70,7 +72,8 @@ fn hooks_off(ctx: &egui::Context) -> bool {
 /// held or not (`off`); `None` off the area.
 fn door_at(view: &AreaView, pos: Pos2, off: bool) -> Option<DoorAt> {
     let model = view.model.as_ref()?;
-    let hook = view.ground_at(pos, 0.0).and_then(|g| model.hook_near(g, DOOR_REACH)).copied();
+    let near = view.ground_at(pos, 0.0).and_then(|g| model.hook_near(g, DOOR_REACH)).copied();
+    let hook = view.picked_hook(model, near);
     match hook {
         Some(h) if !off => Some(DoorAt::Hook(h)),
         _ => Some(DoorAt::Free { at: view.placed_at(pos)?, held_off: hook.is_some() }),
@@ -465,9 +468,9 @@ const HANDLE_LEAST: f32 = 0.005;
 const SCALE_HANDLE: f32 = 5.0;
 
 /// The mode and tool a view's pointer works in: Paint on, Select Tiles
-/// on, the tile brush in hand, objects being pasted, tiles being pasted
-/// (none of them: the objects' own mode).
-type Tool = (bool, bool, Option<mg_area::terrain::Brush>, bool, bool);
+/// on, the tile brush in hand, objects being pasted, tiles being pasted,
+/// the Ruler (none of them: the objects' own mode).
+type Tool = (bool, bool, Option<mg_area::terrain::Brush>, bool, bool, bool);
 
 /// Ctrl + wheel scaling under way: what is scaled, by how much so far and
 /// when the wheel turned last (the input's time).
@@ -660,6 +663,10 @@ pub struct AreaView {
     pub sound_rings: Vec<(Vec3, f32, f32)>,
     /// Tiles are selected rather than objects (Aurora's Select Terrain).
     pub tile_mode: bool,
+    /// The Ruler is the tool in hand ([`tools::AreaTool::Ruler`]).
+    pub ruler_on: bool,
+    /// The Ruler's measure: its first point, and its second once clicked.
+    pub ruler: Option<ruler::Ruler>,
     /// The selected tiles (column, row).
     pub tile_selection: Vec<(u32, u32)>,
     /// The box being dragged to select tiles (screen points).
@@ -720,6 +727,12 @@ pub struct AreaView {
     pub sound_ranges: bool,
     /// The header's Minimap (Overlays): the area's map in the view's corner.
     pub minimap: bool,
+    /// The header's Alignment guides (Overlays): while a placeable or
+    /// door is moved, lines where its box lines up with those near it
+    /// ([`guides`]).
+    pub align_guides: bool,
+    /// The alignment guides drawn last frame (none while nothing moves).
+    guides: Vec<guides::Guide>,
     /// The map, as last drawn ([`crate::minimap::of`]), and where it is
     /// on the screen while it is shown.
     map: Option<crate::minimap::Map>,
@@ -733,8 +746,8 @@ pub struct AreaView {
     pub readout_rect: Option<Rect>,
     pub grid: bool,
     /// The header's Overlays switch is off: the grid, the minimap, the
-    /// walkmeshes and the sound ranges are not drawn, each kept as it was
-    /// ticked ([`AreaView::overlay`]).
+    /// walkmeshes, the sound ranges and the alignment guides are not
+    /// drawn, each kept as it was ticked ([`AreaView::overlay`]).
     pub hide_overlays: bool,
     /// Which kinds of object are shown, by [`ObjectKind::index`].
     pub show: [bool; 9],
@@ -793,6 +806,15 @@ pub struct AreaView {
     /// Where the door about to be placed goes, as its ghost shows it (on
     /// a hook or free); `None` for other blueprints.
     pub(crate) ghost_door: Option<DoorAt>,
+    /// The door hook Page Up or Page Down chose among hooks stacked one
+    /// above another ([`AreaModel::hook_stack`]): a door placed, dropped or
+    /// dragged there goes on it rather than on the nearest. Let go as the
+    /// pointer leaves that stack ([`AreaView::picked_hook`]).
+    hook_pick: std::cell::Cell<Option<mg_area::DoorHook>>,
+    /// The door hook the first door of a paste goes on where the pointer
+    /// is (set by `pasted_places`): for Page Up and Page Down among
+    /// stacked hooks, and the Status Bar.
+    paste_hook: std::cell::Cell<Option<mg_area::DoorHook>>,
     /// Alt is held ([`hooks_off`], read each frame): a door placed,
     /// dropped or dragged goes on no door hook.
     hooks_off: bool,
@@ -807,9 +829,17 @@ pub struct AreaView {
     menu_at: Option<Vec3>,
     /// The tile the area's menu was opened on, with no object there.
     menu_tile: Option<(u32, u32)>,
-    /// Snapping (the settings', copied each frame): grid in meters, angle in
-    /// degrees.
+    /// Snapping as it applies now (the settings', copied each frame, each
+    /// flipped while Ctrl is held during a drag): grid in meters, angle in
+    /// degrees, `None` where it is off.
     snap: (Option<f32>, Option<f32>),
+    /// The Turn list's angle (degrees), on or off: what Q and E turn by.
+    turn_step: f32,
+    /// Ctrl, held after the drag began, flips the snapping for the drag.
+    snap_flipped: bool,
+    /// Whether Ctrl was held when the drag under way began (`None` with
+    /// no drag): held then, it is the camera's, and flips nothing.
+    ctrl_at_drag: Option<bool>,
     /// Several selected objects turn about their middle as one
     /// (Options: the header's Together).
     turn_together: bool,
@@ -1316,6 +1346,12 @@ impl AreaView {
         clock_of(self.time)
     }
 
+    /// The alignment guides the last frame drew (`guides`): none while
+    /// nothing moves or the switch is off.
+    pub fn guides(&self) -> &[guides::Guide] {
+        &self.guides
+    }
+
     /// The boxes its last picture was drawn with (`mg_render::Scene::boxes`):
     /// for the tests.
     pub fn picture_boxes(&self) -> &[mg_render::BoxCopy] {
@@ -1465,6 +1501,8 @@ impl AreaView {
             sound_ranges_kept: None,
             sound_rings: Vec::new(),
             tile_mode: false,
+            ruler_on: false,
+            ruler: None,
             tile_selection: Vec::new(),
             tile_box: None,
             tile_box_adds: false,
@@ -1490,6 +1528,8 @@ impl AreaView {
             light_shadows: true,
             shadows_before: None,
             sound_ranges: false,
+            align_guides: true,
+            guides: Vec::new(),
             minimap: false,
             map: None,
             map_rect: None,
@@ -1516,6 +1556,8 @@ impl AreaView {
             ghost: None,
             ghost_shown: None,
             ghost_door: None,
+            hook_pick: Default::default(),
+            paste_hook: Default::default(),
             hooks_off: false,
             ghost_turn: 0.0,
             ghost_step: 0,
@@ -1524,6 +1566,9 @@ impl AreaView {
             replaced: Vec::new(),
             menu_tile: None,
             snap: (None, None),
+            turn_step: f32::from(crate::settings::Snapping::ANGLE),
+            snap_flipped: false,
+            ctrl_at_drag: None,
             turn_together: false,
             onto_objects: false,
             pointer: None,
@@ -2034,6 +2079,10 @@ impl AreaView {
 
     /// Where an object moved by `offset` stands: at the same height above
     /// the ground as before (on it, for most; creatures always on it).
+    /// One over no floor of its own (at the foot of a building's wall, the
+    /// block under its middle) keeps its height until it comes over a
+    /// floor up to [`SUNK`] above it, and stands on that: it neither
+    /// climbs onto the block nor sinks under the street.
     /// Outlines keep their height.
     /// (`i`: its place in the model's objects.)
     fn moved(&self, i: usize, o: &mg_area::AreaObject, offset: Vec2) -> Vec3 {
@@ -2048,11 +2097,15 @@ impl AreaView {
             match lifts[i] {
                 Some((of, lift)) if of == (o.kind, o.index) => lift,
                 _ => {
-                    let lift = self.lift_of(o);
+                    let lift = lift_over(Some(g), o);
                     lifts[i] = Some(((o.kind, o.index), lift));
                     lift
                 }
             }
+        };
+        let Some(lift) = lift else {
+            let z = g.floor_under(to, o.position.z, SUNK).unwrap_or(o.position.z);
+            return to.extend(z);
         };
         let near = o.position.z - lift;
         g.height(to, near).map_or(to.extend(o.position.z), |z| to.extend(z + lift))
@@ -2831,7 +2884,81 @@ impl AreaView {
             return None;
         }
         let to = o.position.truncate() + offset;
-        model.hook_near(to.extend(o.position.z), DOOR_REACH).map(|h| (i, *h))
+        let near = model.hook_near(to.extend(o.position.z), DOOR_REACH).copied();
+        self.picked_hook(model, near).map(|h| (i, h))
+    }
+
+    /// The hook a door goes on where `nearest` is the hook nearest to it:
+    /// the one Page Up or Page Down chose among the hooks stacked with it
+    /// ([`AreaView::hook_pick`]), else `nearest`. A choice of another stack
+    /// (or of none) is let go: the pointer moved away from it.
+    fn picked_hook(
+        &self,
+        model: &AreaModel,
+        nearest: Option<mg_area::DoorHook>,
+    ) -> Option<mg_area::DoorHook> {
+        let picked = self
+            .hook_pick
+            .get()
+            .filter(|p| nearest.is_some_and(|n| model.hook_stack(&n).into_iter().any(|h| h == p)));
+        self.hook_pick.set(picked);
+        picked.or(nearest)
+    }
+
+    /// The door hook a door dragged now, the blueprint about to be placed,
+    /// or the first door of a paste would go on: for Page Up and Page Down
+    /// among stacked hooks.
+    fn door_hook_now(&self) -> Option<mg_area::DoorHook> {
+        if self.pasting {
+            return self.paste_hook.get();
+        }
+        if let Some(DoorAt::Hook(h)) = self.ghost_door {
+            return Some(h);
+        }
+        let model = self.model.as_ref()?;
+        let Some(Drag::Move { offset, .. }) = self.drag else { return None };
+        self.door_drag_hook(model, offset).map(|(_, h)| h)
+    }
+
+    /// The door hook the door about to be placed (or a paste's first door)
+    /// goes on, the bright one, if it goes on one: for the tests.
+    pub fn ghost_hook(&self) -> Option<mg_area::DoorHook> {
+        if self.pasting {
+            return self.paste_hook.get();
+        }
+        match self.ghost_door {
+            Some(DoorAt::Hook(h)) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// Page Up (`up`) or Page Down while a door goes on a hook with others
+    /// stacked above or below it: the next one up or down taken
+    /// ([`AreaView::hook_pick`]). False where there is none that way (the
+    /// keys then do what they do otherwise).
+    pub(crate) fn step_hook(&mut self, up: bool) -> bool {
+        let (Some(now), Some(model)) = (self.door_hook_now(), self.model.as_ref()) else {
+            return false;
+        };
+        let stack = model.hook_stack(&now);
+        let next = if up {
+            stack.iter().find(|h| h.position.z > now.position.z + 0.1)
+        } else {
+            stack.iter().rev().find(|h| h.position.z < now.position.z - 0.1)
+        };
+        let Some(&&next) = next else { return false };
+        self.hook_pick.set(Some(next));
+        true
+    }
+
+    /// Whether the door hook a door goes on now (the blueprint about to be
+    /// placed, or a door dragged) has others above or below it, which Page
+    /// Up and Page Down choose ([`AreaView::step_hook`]): for the Status Bar.
+    pub fn hooks_stacked(&self) -> bool {
+        let (Some(now), Some(model)) = (self.door_hook_now(), self.model.as_ref()) else {
+            return false;
+        };
+        model.hook_stack(&now).iter().any(|h| (h.position.z - now.position.z).abs() > 0.1)
     }
 
     /// Whether a door dragged now goes onto a hook (`Some(true)`) or
@@ -3577,6 +3704,8 @@ fn start_on_ground(app: &mut Moonglow, view: &AreaView) -> Option<(Vec3, f32)> {
 /// placed by a click; else the objects'.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PressTo {
+    /// The Ruler: a click sets a point.
+    Ruler,
     Terrain,
     /// A tile or group brush: a press on what object mode takes is the
     /// objects' (`terrain_mode::objects_keep_their_presses`).
@@ -3605,6 +3734,7 @@ impl PressTo {
             };
         }
         match () {
+            _ if view.ruler_on && !ruler::displaced(app, view) => PressTo::Ruler,
             _ if writable && crate::paint_mode::active(app).is_some() => PressTo::Paint,
             _ if writable && view.tile_pasting => PressTo::TilePaste,
             _ if writable && view.tile_mode => PressTo::Tiles,
@@ -3716,7 +3846,13 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui, area: ResRef) {
         view.light_shadows = !app.settings.no_light_shadows;
         view.sound_ranges = app.settings.sound_ranges;
         view.minimap = app.settings.area_minimap;
+        view.align_guides = !app.settings.no_alignment_guides;
         view.hide_overlays = app.settings.hide_overlays;
+        view.walkmesh = app.settings.area_ground_walkmesh;
+        view.object_walkmesh = app.settings.area_object_walkmesh;
+        view.grid = !app.settings.no_area_grid;
+        view.fog = app.settings.area_fog;
+        view.shadows_before = app.settings.shadows_before;
         view.fade = Fade::of(app.settings.fade_geometry);
         // (Where its camera was, if a module's kept tabs opened it again.)
         if let Some((orbit, night)) =
@@ -3773,10 +3909,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui, area: ResRef) {
         );
     }
     app.palette.area = Some(area);
-    view.snap = (
-        app.settings.snap_grid.map(|cm| f32::from(cm) / 100.0),
-        app.settings.snap_angle.map(f32::from),
-    );
+    snapping(app, ui.ctx(), &mut view);
     view.turn_together = app.settings.turn_together;
     view.onto_objects = app.settings.place_onto_objects;
     // An object to go to (from Find Instance or double-click in Tree/Outliner;
@@ -4496,6 +4629,7 @@ fn viewport(
         spawn_points: (!app.settings.no_spawn_markers)
             .then_some((f32::from(height) / 10.0, f32::from(width) / 10.0)),
         door_arrows: !app.settings.no_door_arrows,
+        guides: alignment_guides(view, shown, ghost.as_ref(), ghost_box, &pasted, &paste_boxes),
         ghost_box,
         paste_boxes,
     };
@@ -4509,9 +4643,11 @@ fn viewport(
         }
         _ => start_shown(app, view, start),
     };
+    let guides = marks.guides.clone();
     overlays(ui, view, shown, start, app.object_clip.as_ref(), door_brush, marks);
     sound_range_overlay(ui, view, shown, &sound_ranges);
     view.posed = copy;
+    view.guides = guides;
     // Where the pointer is, to the centimeter (Aurora shows whole meters).
     view.pointer = view.pointer_over(ui).and_then(|p| view.ground_at(p, 0.0));
     view.readout_rect = None;
@@ -4763,8 +4899,9 @@ impl OverlayKey {
 }
 
 /// How high above the ground an object being moved stood as its drag
-/// began, and the object (kind, index) it was for ([`AreaView::lifts`]).
-type Lift = ((ObjectKind, usize), f32);
+/// began (`None`: over no floor of its own, [`lift_over`]), and the
+/// object (kind, index) it was for ([`AreaView::lifts`]).
+type Lift = ((ObjectKind, usize), Option<f32>);
 
 /// What the selected tiles' outlines were made for: the area as read
 /// ([`AreaView::overlay_generation`]), the workspace's revision it was
@@ -5308,6 +5445,8 @@ struct Marks {
     /// An arrow along each door's facing.
     door_arrows: bool,
     ghost_box: Option<(glam::Mat4, (Vec3, Vec3))>,
+    /// The alignment guides of what moves ([`alignment_guides`]).
+    guides: Vec<guides::Guide>,
     /// Each copy being pasted: where its model stands and its box (none
     /// where the ghost isn't drawn).
     paste_boxes: Vec<(glam::Mat4, (Vec3, Vec3))>,
@@ -5413,6 +5552,120 @@ fn object_boxes(
     markers.extend(selected);
     markers
 }
+
+/// The alignment guides of what moves now (Alignment guides, in the
+/// header's Overlays): a placeable or door dragged (moved, slid along an
+/// arrow or raised: the first selected, the one snapping moves, when
+/// several are), else the blueprint about to be placed (its ghost), else
+/// the first placeable or door being pasted. Lined up with the
+/// placeables and doors shown within [`guides::REACH`] whose middles
+/// are in the view, the selection's own left out; level marks only while
+/// it is raised. Nothing while nothing moves: the area's objects are
+/// looked at only then, each by its place before its box.
+fn alignment_guides(
+    view: &AreaView,
+    shown: &AreaModel,
+    ghost: Option<&mg_area::AreaObject>,
+    ghost_box: Option<(glam::Mat4, (Vec3, Vec3))>,
+    pasted: &[mg_area::AreaObject],
+    paste_boxes: &[(glam::Mat4, (Vec3, Vec3))],
+) -> Vec<guides::Guide> {
+    use guides::GuideBox;
+    let Some(scene) = view.scene.as_ref().filter(|_| view.overlay(view.align_guides)) else {
+        return Vec::new();
+    };
+    let lines_up = |kind: ObjectKind| matches!(kind, ObjectKind::Placeable | ObjectKind::Door);
+    let boxed = |(transform, bounds): (glam::Mat4, (Vec3, Vec3))| GuideBox { transform, bounds };
+    let dragged = match view.drag {
+        Some(Drag::Move { .. }) => Some(false),
+        Some(Drag::Slide { axis, .. }) => Some(axis == 2),
+        Some(Drag::Lift { .. }) => Some(true),
+        _ => None,
+    };
+    let mut chosen = None;
+    let mover = if let Some(level) = dragged {
+        let first = view.selection.first().and_then(|&(k, i)| view.place_in(shown, k, i));
+        chosen = Some(chosen_of(&view.selection));
+        first.filter(|&i| lines_up(shown.objects[i].kind)).map(|i| {
+            let b = boxed((shown.objects[i].model_transform(), scene.bounds(shown, i)));
+            (b, level)
+        })
+    } else if let Some(b) = ghost_box.filter(|_| ghost.is_some_and(|o| lines_up(o.kind))) {
+        Some((boxed(b), false))
+    } else {
+        let first = pasted.iter().position(|o| lines_up(o.kind));
+        first.and_then(|k| paste_boxes.get(k)).map(|&b| (boxed(b), false))
+    };
+    let Some((mover, level)) = mover else { return Vec::new() };
+    let at = mover.transform.w_axis.truncate();
+    // (Four points across the view at its distance, in meters: a meter
+    // to the camera's right, which the view does not foreshorten.)
+    let right = view.camera().map(|c| (c.target - c.eye).cross(Vec3::Z).normalize_or_zero());
+    let right = right.filter(|r| *r != Vec3::ZERO).unwrap_or(Vec3::X);
+    let across = view.screen_pos(at).zip(view.screen_pos(at + right)).map(|(a, b)| a.distance(b));
+    let tolerance = guides::tolerance(across.unwrap_or(0.0));
+    let reach = guides::REACH * guides::REACH;
+    let others = (shown.objects.iter().enumerate())
+        .filter(|(_, o)| lines_up(o.kind) && view.show[o.kind.index()])
+        .filter(|(_, o)| (o.position - at).truncate().length_squared() <= reach)
+        .filter(|(_, o)| {
+            let picked = chosen.as_ref().map(|c| &c[o.kind.index()]);
+            !picked.is_some_and(|c| c.get(o.index).copied().unwrap_or(false))
+        })
+        .filter_map(|(i, o)| {
+            let b = boxed((o.model_transform(), scene.bounds(shown, i)));
+            let (min, max) = b.bounds;
+            let middle = b.transform.transform_point3((min + max) * 0.5);
+            let seen = view.screen_pos(middle).is_some_and(|p| view.rect.contains(p));
+            seen.then_some(((o.kind, o.index), b))
+        });
+    guides::find(&mover, others, tolerance, level)
+}
+
+/// The alignment guides over the view, in `color` over the handles' dark
+/// edge (under the handles): an edge's or a middle's line through both
+/// boxes, with a dot at each end of the other's edge; a level mark a
+/// dashed line between the two bases, with a dot on the other's.
+/// `segment`: a line in the world on the screen, as `overlays` cuts it.
+fn guide_lines(
+    canvas: &mut handles::Canvas,
+    guides: &[guides::Guide],
+    color: Color32,
+    segment: &dyn Fn(Vec3, Vec3) -> Option<[Pos2; 2]>,
+) {
+    use handles::Lay;
+    for g in guides {
+        let Some([a, b]) = segment(g.line.0, g.line.1) else { continue };
+        if g.kind == guides::GuideKind::Level {
+            let (length, dash) = (a.distance(b), GUIDE_DASH);
+            let mut s = 0.0;
+            while s < length {
+                let e = (s + dash).min(length);
+                canvas.path(
+                    vec![a.lerp(b, s / length), a.lerp(b, e / length)],
+                    false,
+                    1.5,
+                    color,
+                    1.0,
+                    Lay::Back,
+                );
+                s += dash * 2.0;
+            }
+        } else {
+            canvas.path(vec![a, b], false, 1.5, color, 1.0, Lay::Back);
+        }
+        for &m in &g.marks {
+            if let Some([p, _]) = segment(m, m) {
+                canvas.dot(p, GUIDE_DOT, color, 1.0, Lay::Back);
+            }
+        }
+    }
+}
+
+/// An alignment guide's dashes (and the gaps between them) and its dots'
+/// radius, points.
+const GUIDE_DASH: f32 = 6.0;
+const GUIDE_DOT: f32 = 2.5;
 
 /// Markers for objects without models, outlines, the grid, the start
 /// location and the selection, drawn over the view.
@@ -5627,6 +5880,10 @@ fn overlays(
             }
         }
     }
+    // (Where the pasted doors would go: the hooks they take are lit.)
+    let mut pasted_doors: Vec<(Vec3, f32)> = Vec::new();
+    let pasting_doors = view.pasting
+        && clip.is_some_and(|c| c.objects.iter().any(|(o, _, _)| o.kind == ObjectKind::Door));
     if view.pasting
         && let Some(clip) = clip
         && let Some(at) = hover.and_then(|p| view.area_point(p))
@@ -5634,6 +5891,9 @@ fn overlays(
         let stroke = Stroke::new(1.5, Color32::from_rgb(120, 230, 255));
         let places = pasted_places(view, clip, view.snapped(at));
         for (k, ((o, _, _), (p, r))) in clip.objects.iter().zip(places).enumerate() {
+            if o.kind == ObjectKind::Door {
+                pasted_doors.push((p, r));
+            }
             if o.kind.has_outline() {
                 let mut o = o.clone();
                 pose(&mut o, p, r);
@@ -5661,16 +5921,22 @@ fn overlays(
             line(a, b, stroke);
         }
     }
-    if door_brush {
+    // The alignment guides of what moves, in the accent's dark-theme
+    // value in both themes, as the handles keep one value: the light
+    // theme's dark blue was lost on a dark area.
+    guide_lines(&mut canvas, &marks.guides, mg_uikit::Tokens::DARK.accent, &segment);
+    if door_brush || pasting_doors {
         // The door hooks: a short line across the doorway, the one the door
-        // would go on bright (none with Alt, which places it freely).
+        // would go on bright (none with Alt, which places it freely); for
+        // a paste, those its doors take.
         let off = hooks_off(ui.ctx());
         let near = match hover.and_then(|p| door_at(view, p, off)) {
-            Some(DoorAt::Hook(h)) => Some(h),
+            Some(DoorAt::Hook(h)) if !pasting_doors => Some(h),
             _ => None,
         };
         for h in &shown.hooks {
-            let lit = near.is_some_and(|n| n.position == h.position && n.bearing == h.bearing);
+            let lit = near.is_some_and(|n| n.position == h.position && n.bearing == h.bearing)
+                || pasted_doors.contains(&(h.position, h.bearing));
             let color =
                 if lit { Color32::from_rgb(120, 255, 140) } else { Color32::from_rgb(60, 140, 80) };
             let across = Vec3::new(h.bearing.cos(), h.bearing.sin(), 0.0);
@@ -5787,6 +6053,10 @@ fn overlays(
     // 4), before it is taken.
     if let (Some(h), Some(p)) = (under, hover) {
         handles::name_chip(&mut canvas, &painter, &t, &colors, &h, p);
+    }
+    // The Ruler's measure, over the rest.
+    if view.ruler_on {
+        ruler::draw(view, hover, (&t, &colors), &mut canvas, &painter, &segment);
     }
     canvas.paint(&painter);
     // The pointer says a handle can be taken hold of: a hand, closed while
@@ -5905,6 +6175,19 @@ fn input(app: &mut Moonglow, ui: &egui::Ui, view: &mut AreaView, response: &egui
         return;
     }
     let read_only = read_only.is_some();
+    // Page Up and Page Down with a door going on a hook that has others
+    // stacked above or below it (a tile of two floors): the next hook up
+    // or down. The keys are taken then, and move nothing else; with no
+    // hook that way they do what they do otherwise (below).
+    if !read_only && !ui.ctx().memory(|m| m.focused().is_some()) {
+        use crate::keys::Cmd;
+        for (cmd, up) in [(Cmd::SurfaceAbove, true), (Cmd::SurfaceBelow, false)] {
+            if ui.input(|i| app.keymap.pressed(i, cmd)) && view.step_hook(up) {
+                ui.ctx().input_mut(|i| app.keymap.consume(i, cmd));
+                ui.ctx().request_repaint();
+            }
+        }
+    }
     // Q and E turn a blueprint about to be placed (dragged, or chosen in
     // the palette), as they turn a selection; a door on a hook faces as
     // the hook does.
@@ -5945,6 +6228,11 @@ fn input(app: &mut Moonglow, ui: &egui::Ui, view: &mut AreaView, response: &egui
     {
         tools::toggle(app, view, tools::AreaTool::Paint);
     }
+    // M, the shelf's Ruler (in a read-only area too: it changes nothing).
+    if !typing && response.hovered() && ui.input(|i| app.keymap.pressed(i, crate::keys::Cmd::Ruler))
+    {
+        tools::toggle(app, view, tools::AreaTool::Ruler);
+    }
     // The tile tools' keys: on the tiles selected, or the tool chosen.
     // (Not while a tree goes to its lines by letters, as the camera's.)
     if !typing
@@ -5963,6 +6251,7 @@ fn input(app: &mut Moonglow, ui: &egui::Ui, view: &mut AreaView, response: &egui
         crate::terrain_mode::active(app, view).map(|b| b.brush),
         view.pasting,
         view.tile_pasting,
+        view.ruler_on,
     );
     if view.tool != tool {
         view.tool = tool;
@@ -6019,6 +6308,15 @@ fn input(app: &mut Moonglow, ui: &egui::Ui, view: &mut AreaView, response: &egui
                 crate::tile_select::context_menu(app, view, ui, at)
             });
         }
+        return;
+    }
+    // The Ruler: its clicks, Escape and Ctrl+C are its own. (Down, where
+    // a paste or something else to place was taken meanwhile.)
+    if view.ruler_on && ruler::displaced(app, view) {
+        (view.ruler_on, view.ruler) = (false, None);
+    }
+    if PressTo::of(app, view) == PressTo::Ruler {
+        ruler::input(app, ui, view, response);
         return;
     }
     let hovered = response.hovered();
@@ -6854,7 +7152,10 @@ fn camera_input(
     } else if turning {
         o.yaw -= d.x * 0.01;
         o.pitch = (o.pitch + d.y * 0.01).clamp(0.05, MAX_PITCH);
-    } else if (command && held.by(egui::PointerButton::Primary)) || camera_drag || middle_pans {
+    } else if (command && held.by(egui::PointerButton::Primary) && view.ctrl_at_drag.is_none())
+        || camera_drag
+        || middle_pans
+    {
         // The ground follows the pointer, a closed hand showing it held.
         // (GitHub issue 25.)
         pan(o, Vec2::new(-d.x, d.y) * per_pixel);
@@ -7121,11 +7422,31 @@ fn place_door(app: &mut Moonglow, view: &mut AreaView, key: ResKey, door: DoorAt
     }
 }
 
+/// The snapping that applies this frame ([`AreaView::snap`]): the
+/// settings', each flipped while Ctrl is held during a drag that began
+/// without it (a move, a turn, a handle's, the start location's, a
+/// blueprint dragged to be placed, a paint stroke; not a box).
+fn snapping(app: &Moonglow, ctx: &egui::Context, view: &mut AreaView) {
+    let ctrl = ctx.input(|i| i.modifiers.command);
+    let placing = egui::DragAndDrop::has_any_payload(ctx) && view.ghost_shown.is_some();
+    let dragging =
+        placing || view.paint.painting || view.drag.is_some_and(|d| !matches!(d, Drag::Box { .. }));
+    view.ctrl_at_drag = dragging.then(|| view.ctrl_at_drag.unwrap_or(ctrl));
+    view.snap_flipped = dragging && ctrl && view.ctrl_at_drag == Some(false);
+    let s = app.settings.snapping;
+    let flip = view.snap_flipped;
+    view.snap = (
+        (s.grid_on != flip).then(|| f32::from(s.grid) / 100.0),
+        (s.angle_on != flip).then(|| f32::from(s.angle)),
+    );
+    view.turn_step = f32::from(s.angle);
+}
+
 /// The turn keys and how far each turns (radians, anticlockwise): Q and E
-/// by the snapping angle (15° when free), Shift + Q and E by 90°.
+/// by the Turn list's angle, on or off, Shift + Q and E by 90°.
 fn turn_keys(view: &AreaView) -> [(crate::keys::Cmd, f32); 4] {
     use crate::keys::Cmd;
-    let step = view.snap.1.unwrap_or(15.0).to_radians();
+    let step = view.turn_step.to_radians();
     [
         (Cmd::TurnLeft, step),
         (Cmd::TurnRight, -step),
@@ -7304,7 +7625,8 @@ fn ghost(app: &mut Moonglow, ui: &egui::Ui, view: &mut AreaView) -> Option<mg_ar
     // (With Paint on, the palette's choice is not placed by a click
     // ([`brush`]): the brush shows its own placeables, and nothing else.)
     let key = unnamed.or(dragged.map(|d| d.0)).or_else(|| brush(app));
-    let Some(key) = key.filter(|_| !view.pasting && view.outline.is_empty()) else {
+    let Some(key) = key.filter(|_| !view.pasting && !view.ruler_on && view.outline.is_empty())
+    else {
         view.ghost = None;
         return None;
     };
@@ -7717,11 +8039,20 @@ fn copy_selection(app: &mut Moonglow, view: &AreaView) -> Option<ObjectClip> {
 /// Where each copied object would stand with the first at `at` (the ground
 /// under the pointer), and how it would be turned: the same places around
 /// it, the same heights above the ground (outlines at their own), all
-/// turned together by Q and E ([`AreaView::paste_turn`]).
+/// turned together by Q and E ([`AreaView::paste_turn`]). A door goes on
+/// the door hook within [`DOOR_REACH`] of where it would stand, facing as
+/// the hook does, as a door placed from the palette goes ([`door_at`]);
+/// one hook to a door, and none with Alt held (`AreaView::hooks_off`).
+/// The first door takes the hook Page Up or Page Down chose among those
+/// stacked with its own ([`AreaView::picked_hook`]).
 fn pasted_places(view: &AreaView, clip: &ObjectClip, at: Vec3) -> Vec<(Vec3, f32)> {
     // (Turned by Q and E as one, about where it is put down: each led
     // round with the rest, each facing turned with it but a sound's.)
     let round = Vec2::from_angle(view.paste_turn);
+    let hooks = view.model.as_ref().filter(|_| !view.hooks_off);
+    let mut taken: Vec<Vec3> = Vec::new();
+    let mut first_door = true;
+    view.paste_hook.set(None);
     clip.objects
         .iter()
         .map(|(o, _, lift)| {
@@ -7731,7 +8062,24 @@ fn pasted_places(view: &AreaView, clip: &ObjectClip, at: Vec3) -> Vec<(Vec3, f32
                 return (xy.extend(o.position.z), r);
             }
             let ground = view.ground.as_ref().and_then(|g| g.height(xy, at.z));
-            (xy.extend(ground.unwrap_or(at.z) + lift), r)
+            let p = xy.extend(ground.unwrap_or(at.z) + lift);
+            let hook = hooks.filter(|_| o.kind == ObjectKind::Door).and_then(|m| {
+                let free = |h: &&mg_area::DoorHook| !taken.contains(&h.position);
+                let near = m.hooks_near(p, DOOR_REACH).find(free).copied();
+                if !std::mem::take(&mut first_door) {
+                    return near;
+                }
+                let hook = view.picked_hook(m, near);
+                view.paste_hook.set(hook);
+                hook
+            });
+            match hook {
+                Some(h) => {
+                    taken.push(h.position);
+                    (h.position, h.bearing)
+                }
+                None => (p, r),
+            }
         })
         .collect()
 }
@@ -9434,11 +9782,25 @@ fn set_window(app: &mut Moonglow, ui: &egui::Ui, view: &mut AreaView) {
 /// How high above `ground` an object stands (a creature always on it;
 /// on it where the ground isn't known).
 pub(crate) fn lift_on(ground: Option<&Ground>, o: &mg_area::AreaObject) -> f32 {
-    let at = ground.and_then(|g| g.height(o.position.truncate(), o.position.z));
-    match o.kind {
+    lift_over(ground, o).unwrap_or(0.0)
+}
+
+/// How far an object may be sunk into the floor under it and still stand
+/// on that floor ([`Ground::floor_under`]): a rock half buried.
+const SUNK: f32 = 1.0;
+
+/// How high above the floor it stands on an object stands
+/// ([`Ground::floor_under`]; creatures on it): `None` where the view has
+/// no ground, or where every face under its middle is higher than it, as
+/// the block of a building is over a planter set against its wall. (The
+/// face nearest its height was that block's, 3 to 9 m up on Medieval
+/// City 2, and a paste put the copy as far under the street.)
+fn lift_over(ground: Option<&Ground>, o: &mg_area::AreaObject) -> Option<f32> {
+    let floor = ground?.floor_under(o.position.truncate(), o.position.z, SUNK)?;
+    Some(match o.kind {
         ObjectKind::Creature => 0.0,
-        _ => at.map_or(0.0, |z| o.position.z - z),
-    }
+        _ => o.position.z - floor,
+    })
 }
 
 /// An area's ground, read for an area whose view isn't open (the module

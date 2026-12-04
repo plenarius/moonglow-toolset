@@ -819,6 +819,16 @@ impl Log {
     }
 }
 
+/// The places of the module's haks as last found for plugins
+/// (`Moonglow::plugin_haks`).
+#[derive(Debug, Clone)]
+pub(crate) struct HakPlacesKept {
+    pub(crate) at: std::time::Instant,
+    pub(crate) haks: Vec<String>,
+    pub(crate) held: Vec<String>,
+    pub(crate) places: Vec<mg_module::game_data::HakPlace>,
+}
+
 /// The application.
 pub struct Moonglow {
     pub install: Option<GameInstall>,
@@ -981,6 +991,11 @@ pub struct Moonglow {
     pub typed: talk_typed::TypedState,
     /// The haks layered into the game data, as the module listed them.
     pub(crate) haks_layered: Vec<String>,
+    /// Where the module's haks were last found, for plugins'
+    /// `ctx.module:haks()` (`plugin_haks`): when, for which haks and
+    /// NWSync content, and the places. A panel's refresh, a layer and an
+    /// at-once event read it, never the disk, within its few seconds.
+    pub(crate) hak_places: std::cell::RefCell<Option<HakPlacesKept>>,
     /// Changes to the game data asked for while something else still read
     /// it, made once it is free ([`Moonglow::make_waiting_game_changes`]),
     /// and whether the log has said so.
@@ -1962,6 +1977,7 @@ impl Moonglow {
             talk_view: Default::default(),
             game_talk: None,
             haks_layered: Vec::new(),
+            hak_places: Default::default(),
             game_waits: GameWaits::default(),
             game_waits_told: false,
             keymap: Default::default(),
@@ -2634,6 +2650,7 @@ impl Moonglow {
         self.make_waiting_game_changes(ui.ctx());
         updates::frame(self, ui.ctx());
         self.next_plugin_event();
+        project_commands::on_open_frame(self);
         self.panels_frame(ui.ctx());
         self.layers_frame(ui.ctx());
         // (Before the Top Bar's menus and buttons, which are drawn before
@@ -5126,7 +5143,11 @@ impl Moonglow {
                     }
                 }
                 let remembered = m.location.as_ref().map(|l| l.path().to_path_buf());
+                let on_open = m.project_file.on_open.clone();
                 self.use_module(m);
+                // (The project's `[commands] on_open`: once the opening is
+                // done, `project_commands::on_open_frame`.)
+                self.project_commands.on_open = on_open;
                 self.take_project_warnings();
                 self.log_project_file(false, false);
                 let path = remembered.as_deref().unwrap_or(path);
@@ -5259,6 +5280,8 @@ impl Moonglow {
     /// viewers show them anew.
     fn load_order_changed(&mut self) {
         self.load_order += 1;
+        // (The haks' places for plugins, a hak written or moved, found anew.)
+        *self.hak_places.borrow_mut() = None;
         self.nui_assets.invalidate();
         self.browser.stale = true;
         self.browser.table_views.clear();
@@ -5622,6 +5645,12 @@ impl Moonglow {
         self.forget_recovery();
         self.let_go_of_module_job();
         self.ws = None;
+        // (The plugins' Status Bar lines were the module's. A new map, not
+        // the old one emptied: a job of this module still running holds
+        // the old one, and what it sets now shows nowhere.)
+        self.plugins.statuses = Default::default();
+        self.project_commands.on_open = None;
+        *self.hak_places.borrow_mut() = None;
         // (Quick Open's build of the load order gives up; with no game data
         // there is nothing of it to keep.)
         self.quick_open.index.give_up_build();
@@ -7701,6 +7730,9 @@ impl Moonglow {
     /// refreshes what was shown from them. Asked for (Tools › Reload
     /// Resources), it says when nothing changed.
     pub fn reload_resources(&mut self, asked: bool) {
+        // (A hak written meanwhile: its size and time for plugins found
+        // anew, even where the game data is busy or nothing it reads changed.)
+        *self.hak_places.borrow_mut() = None;
         if !self.game_free_for(|w| w.reload = Some(asked || w.reload == Some(true))) {
             return;
         }
@@ -7947,6 +7979,8 @@ impl Moonglow {
         if listed == self.haks_layered {
             return;
         }
+        // (The haks' places for plugins, found anew with the list.)
+        *self.hak_places.borrow_mut() = None;
         let baked = self.ws.as_ref().and_then(|ws| ws.module.project_file.baked_rows().ok());
         if !self.game_free_for(|w| w.layers = true) {
             return;
@@ -8788,6 +8822,9 @@ impl Moonglow {
         self.load_order_changed();
         if let Some(path) = module {
             self.open_module(&path);
+            // (Opened again by the window, not the builder: the project's
+            // `[commands] on_open` is not run for it.)
+            self.project_commands.on_open = None;
         }
     }
 

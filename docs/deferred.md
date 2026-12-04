@@ -3,7 +3,7 @@ type: Backlog
 title: 'Deferred: what was left out, for a decision later'
 description: What finished work left undone or unchecked, filed by area of the program (an entry's last words say which report, issue or review it came from), each awaiting a verdict - fix, add or drop; what is settled by decision or design is gathered at the end.
 tags: [backlog, deferred, after-parity]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-02T23:27:13Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-03T12:10:41Z }
 ---
 
 # Deferred: what was left out, for a decision later
@@ -119,6 +119,21 @@ Size: S (an hour or two), M (a day or so), L (several days).
   asked: the work of 2026-11-26 was the lines both sides added and the
   conflict file; deletion was kept filed) (The Domains of Dread's builder
   proposal, C9)
+- **Opening a hak from its source, as the module is opened from its
+  project** (GitHub issue 60, 2026-12-03). The hak editor opens the
+  packed `.hak`, and a linked hak's Save updates its source after it
+  writes the hak ([A hak's source](manual/03-modules.md#a-haks-source)).
+  Opening the hak from the source folder would pack it at every save,
+  which is slow for a hak of gigabytes, and Test Module reads the packed
+  hak. (M) (beyond what was asked: the owner's ruling "hak source: as
+  recommended" left it out)
+- **Saving a linked hak on Windows** (GitHub issue 60, 2026-12-03). The
+  save reads what it changed from the old hak first, then writes the new
+  hak beside it and moves it over the old one while the editor still
+  holds the old one open (as every hak save has done since the editor
+  wrote haks as a job). On Linux the move works with the file open. On
+  Windows, replacing a file that is open needs a check that it works,
+  and that the source update then runs. (S) (waits on a Windows machine)
 
 ## Test loop
 
@@ -361,6 +376,20 @@ Nothing open.
 
 ## Rendering: creatures, particles, water and shaders
 
+- **Texture replacements on meshes with materials, unmeasured
+  edges** (GitHub issue 59, 2026-12-03; waiting on a client run, which
+  needs clearance before the client is started). Moonglow now draws the
+  issue's seventeen cards as the game does
+  ([findings](findings.md#a-texture-replacement-on-a-mesh-with-a-material)),
+  but `part_textures_renamed_look` (`client_render`) has no rows for
+  them, and these are chosen from the rule, not measured: a replacement
+  of a normal, specular, or roughness map name does nothing; a new name
+  that is an MTR brings all its slots and parameters, and one with no
+  `texture0` (filtered out by `mg_preview::replaced`, which keeps the
+  old texture) does not make the mesh lose its `materialname` material;
+  every mesh of an object with a replacement loses its `materialname`
+  material, not only the mesh that the replacement names; a mesh that
+  loses one takes a material named like its bitmap.
 - **The frame budget of the game's shaders (M3 of [the shaders
   proposal](shaders-proposal.md)):** what the Shaders switch, on by
   default, leaves over the budget or unchecked. (from M3, 2026-10-21) (An area's first look: since 2026-11-02 the pipelines a module's
@@ -986,6 +1015,20 @@ contribution itself states as not done or not checked.
     2DA editor's entry (the rest done in the deferred sprint,
     2026-11-02); left because `crates/mg-plugin` was another package's
     that round, not begun. (S)
+  - **A finding that covers a missing hak's errors** (`covers = { hak =
+    "name" }`, The Domains of Dread's request for API 0.13): Verify was
+    to count the missing-resource errors that a missing hak causes under
+    the plugin's finding, in place of a line for each. Moonglow cannot
+    tell which missing resources a missing hak would have held: the hak
+    is on disk nowhere, so its contents are unknown (`verify::Missing`
+    has no hak; NWSync's origins name the haks of a manifest, which are
+    then not missing; the doctor's cache keeps what was found in haks
+    that are there). Counting every missing resource under the finding
+    would hide a real broken reference (a misspelled resref) behind the
+    missing hak. Deferred for that consequence. It could be done where
+    something says what the hak holds: a listing of its resources kept
+    beside the project (its build's manifest, say), which the builder
+    team would provide. (M, API 0.13's brief, 2026-12-03)
 - **What a plugin's job makes the host hold, the owner's call:** 512 MB
   (`HELD_LIMIT`), beside Luau's 256 MB, since one picture of the 64
   million pixels a plugin may decode is 256 MB by itself; tables and

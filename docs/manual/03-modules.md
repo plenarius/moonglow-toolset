@@ -1,9 +1,9 @@
 ---
 type: Manual Page
 title: Modules
-description: Modules - opening and saving, where things are used and renaming, find and replace, advanced search, nasher projects, merging in git (mg merge-gff as the merge driver), the project file (moonglow.toml), your builder code, described variables (variables.toml), claimed and protected areas (the claims table), the project's commands (File › Project, update and submit), recovering unsaved work, Module Properties, haks and talk tables, the hak editor, the 2DA editor, import and export.
+description: Modules - opening and saving, where things are used and renaming, find and replace, advanced search, nasher projects, merging in git (mg merge-gff as the merge driver), the project file (moonglow.toml), your builder code, described variables (variables.toml), claimed and protected areas (the claims table), the project's commands (File › Project, update and submit, one run as the module opens), recovering unsaved work, Module Properties, haks and talk tables, the hak editor, the 2DA editor, import and export.
 tags: [manual, modules, haks, nasher]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-03T08:22:30Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-03T12:10:41Z }
 ---
 
 # Modules
@@ -1115,7 +1115,7 @@ folder.
 - For such a file, Moonglow does not read what belongs to a checkout or
   to a builder, and the log says so. These parts belong only to a module
   folder or a nasher project: `[claims]`, `[commands]`, `[plugins]`,
-  `[builder]`, `[nwsync]`'s `upload`, `cache`, and sign-in, and
+  `[haks]`, `[builder]`, `[nwsync]`'s `upload`, `cache`, and sign-in, and
   `.moonglow/user.toml`.
 - Moonglow reads the rest of `[nwsync]` there (`source`, `manifest`,
   `keep`). Thus a `.mod` that you give to others with its file beside it
@@ -1187,7 +1187,12 @@ others = "warn"                     # another builder's area: "warn" before a sa
 unclaimed = "edit"                  # an area no one claimed: "edit", or "warn"
 protected = ["kz_*"]                # areas whose Tag and ResRef are kept, besides those merged
 
+[haks]                              # the hak editor's Save updates each hak's source
+cep_custom = "source/cep"           # a nasher project with a target that packs cep_custom.hak
+tdod_top = { path = ".", target = "top" }  # or the target named
+
 [commands]                          # File › Project
+on_open = "update"                  # run as the module opens (asked first)
 update = "bin/update"
 submit = { run = "bin/submit", windows = "bin\\submit.cmd", label = "Submit for Review" }
 
@@ -1250,7 +1255,8 @@ characters. `{a,b}` matches either alternative.
 | `[claims] others` | What happens with an area that another builder claimed. `"warn"`: Moonglow says so, and a save asks before it writes a change to the area. `"read-only"`: Moonglow takes no change to the area. | `"warn"` |
 | `[claims] unclaimed` | What happens with an area that no one claimed. `"edit"`: as without a table. `"warn"`: as for another builder's area. | `"edit"` |
 | `[claims] protected` | Areas (ResRefs, globs) whose Tag and ResRef are [kept](#protected-areas), in addition to the areas that the table says are merged. | None. |
-| `[commands]` | The project's [commands](#the-projects-commands), each by its name (letters, digits, `_`, `-`). A command is its text, or `{ run = "…", windows = "…", unix = "…", label = "…" }`. `windows` and `unix` replace `run` on those systems. `label` is its name in the menu. | None. |
+| `[haks]` | Each hak's [source](#a-haks-source): a nasher project folder, from the project's root, inside the project, by the hak's name. A link is the folder in quotes (`"."` is the project's root), or `{ path = "…", target = "…" }`. Without `target`, the target is the one whose file is the hak's file name. | No links. |
+| `[commands]` | The project's [commands](#the-projects-commands), each by its name (letters, digits, `_`, `-`). A command is its text, or `{ run = "…", windows = "…", unix = "…", label = "…" }`. `windows` and `unix` replace `run` on those systems. `label` is its name in the menu. `on_open` is not a command: it names the command that [runs as the module opens](#a-command-as-the-module-opens). | None. |
 | `[nwsync] upload` | The command that [Upload](09-build-and-test.md#uploading-to-the-web-server) (Build › Publish to NWSync) runs to send the NWSync folder to the web server. It runs once for each part in turn (`{part}`: `data`, `manifests`, `latest`; `{folder}` is the folder), in the folder. The value is its text, or `{ run = "…", windows = "…", unix = "…", input = true }`. Moonglow asks you about it before it first runs, as for the project's commands. It can also be in `.moonglow/user.toml`, where it has priority over the team's value. | The one in Options › Folders. |
 | `[nwsync] source` | The NWSync server that players download the module's haks and talk table from, as nwserver's `-nwsyncurl` gives it (`"https://nwsync.example.org"`). It can also be a [repository folder](09-build-and-test.md#nwsync-content-instead-of-haks): `"file:///srv/nwsync"`; on Windows with its drive, `"file:///D:/nwsync"`; a whole path; or `"../nwsync"`. A path that starts with `./` or `../` is from the project's folder. For a `.mod`, it is from the `.mod`'s folder. Moonglow reads that content from the source, [without the hak files](09-build-and-test.md#nwsync-content-instead-of-haks). It reads it from the game's own NWSync storage and from Moonglow's cache. This content has priority over the haks on disk. It can also be in `.moonglow/user.toml`, where it has priority over the team's value, and beside a `.mod` (`krezk.moonglow.toml`). | Moonglow reads the haks only from disk. |
 | `[nwsync] manifest` | Which of the server's manifests to use. `"latest"` is the newest that the server names, or the newest on this machine when Moonglow cannot ask the server. Or give one manifest's SHA-1, to stay on it. It can also be in `.moonglow/user.toml`, where it has priority. | `"latest"` |
@@ -1893,7 +1899,9 @@ When you choose a command, Moonglow does these steps:
    - If `moonglow.toml` or `.moonglow/user.toml` has an
      `[allowed_commands]`, Moonglow does not read it, and the log says so.
    - The same project in another folder asks again.
-   - A command never runs when a module opens.
+   - A command runs when a module opens only if `on_open` names it
+     ([below](#a-command-as-the-module-opens)). Moonglow asks the same
+     question first.
    - The question does not stop the editor. If you change something while
      the question is open, Moonglow asks about it (Save, Don't Save,
      Cancel) when you choose **Allow and Run**, before the command runs.
@@ -1965,6 +1973,44 @@ When you choose a command, Moonglow does these steps:
 The menu is there but off for a module without commands (a `.mod`, or a
 project whose `moonglow.toml` names none). A command without a text for
 this system is there but off.
+
+#### A command as the module opens
+
+`on_open` in `[commands]` names one of the project's commands. Moonglow
+runs that command each time that you open the project's module. For
+example, a team can bring in the others' work at the start of each
+session:
+
+```toml
+[commands]
+on_open = "update"
+update = "bin/update"
+```
+
+- `on_open` is the name of a command, not a command. If it names no
+  command of `[commands]`, the log says so, and nothing runs.
+- Moonglow runs it after the module has opened, and after the plugins'
+  `module-opened` jobs. The module is open whatever the command does.
+  If the command fails, the log says so, and the module stays open.
+- It goes through the same steps as a command that you choose. Moonglow
+  asks you to allow it the first time, and each time that its text
+  changes. The question says that it runs as the module opens.
+- If you click **Cancel**, the command does not run, and the log says so.
+  Moonglow keeps no answer. It asks again the next time that you open
+  the module.
+- After you allow it, it runs each time that the module opens, without a
+  question, until its text changes. Allowing it here also allows it from
+  the menu.
+- A command that you allowed from the menu is not allowed to run as the
+  module opens. If a team adds `on_open` for a command that you allowed
+  before, Moonglow asks you again before it runs as the module opens.
+- It runs once for each opening. The files that it changes are read
+  again, as for any command, and that does not run it again.
+- It runs only when you open the module. When Tools › Options changes
+  the game folder or the user folder, Moonglow opens the module again,
+  and the command does not run. When you recover unsaved work, the
+  command does not run.
+- `mg` never runs it.
 
 ## Recovering unsaved work
 
@@ -2708,7 +2754,8 @@ You can then look it over and save it.
   - **Find**, by name, or by type with a dot (`.mdl`). Ctrl+F with the
     pointer over the editor also goes to Find;
   - **Compile Models**, **Save**, and **Save As…**;
-  - **More**: Update from Folder, **Rename…** of the one resource
+  - **More**: Update from Folder, **Link to Source…** and **Update
+    Source** ([below](#a-haks-source)), **Rename…** of the one resource
     selected, and **Edit Table** of a selected 2DA;
   - at the header's end, **OK** and **Cancel**.
 
@@ -2727,7 +2774,9 @@ You can then look it over and save it.
   - Click to select. Ctrl+click adds to the selection. Shift+click
     selects from the one clicked last to this one.
   - Right-click for **View**, **Edit Table** (a 2DA), **Rename…**,
-    **Extract…**, and **Remove**.
+    **Extract…**, and **Remove**. If the row is selected, **Extract…**
+    and **Remove** apply to all the selected rows. If it is not
+    selected, they apply to that row only.
   - The table gets the keys when you click it, reach it with F6, or
     press Down from **Find** (which chooses its first row). Then Up,
     Down, Page Up, Page Down, Home, and End choose a resource, and Enter
@@ -2855,6 +2904,55 @@ You can then look it over and save it.
   - A hak that could not be written, or whose save was canceled, stops
     the save there. Its question is asked, and says why where the save
     failed. **Don't Save** goes on.
+
+### A hak's source
+
+A team can keep a hak's files in a nasher project, as it keeps the
+module's files. Then the hak editor's **Save** updates that source too,
+as the module's Save updates the module's source. (GitHub issue 60.)
+
+The link is in the project file, `[haks]`, so the whole team has it.
+The hak editor uses it when the hak is open together with the module
+whose project file has the link.
+
+- **Link to Source…** (in More) asks for the source folder. The folder
+  must be inside the module's project, and its `nasher.cfg` must have a
+  target whose file is the hak's file name (`cep_custom.hak`). Only a
+  `.hak` can have a link. A module kept in one file (`.mod`) cannot
+  keep links, because `[haks]` belongs to a module folder or a nasher
+  project. Moonglow
+  writes the link into the project file, and keeps the rest of the file
+  as written. To give another target, write `target` into the link
+  yourself.
+- **Save** writes the hak as before. The game, Test Module, and the
+  other tools read the hak. Then Moonglow updates the source with what
+  the save changed. It writes the files of the resources that you added
+  or changed, and removes the files of the resources that you took out.
+  New files go where the target's rules put them.
+- Moonglow compares the hak with the hak as you opened it, or as you
+  last saved it. It takes only what changed since then. A file changed
+  in the source since then (a pull, an edit by hand) stays as it is. If
+  a resource changed in the editor and also in the source, the editor's
+  version goes into the source.
+- Moonglow reads only the resources that changed, not the whole hak.
+  It reads them into memory, so after Update from Folder or a large
+  addition this can be much data. It also reads every file of the
+  source project, to compare them. The save's window says when it
+  updates the source. A save that changed no resource (only the
+  description) does not read the source.
+- The log says how many files were written and removed.
+- If the source cannot be updated (for example, its `nasher.cfg` has
+  no target for the hak), the hak stays saved. The log says why, and the
+  notice under the header says that the source was not updated.
+  **Update Source** (in More) tries again. The next Save also takes
+  what the failed update did not. **OK** does not close the tab then.
+  If you close the hak, what the source did not take is lost: use
+  `mg update-project` with `--base`, or update the source by hand.
+- Undo does not take a source update back. Use your version control.
+- A hak that has no link saves as before.
+
+[`mg update-project`](11-command-line.md) follows the same link from
+the command line.
   - If you ask for a second save while a hak is written, Moonglow
     refuses it, and the log says why.
 - **Reloading:** when you save a hak that the module uses, Moonglow

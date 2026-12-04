@@ -52,6 +52,8 @@ icons! {
     WALKMESH = Walkmesh;
     SELECT_TILES = SelectTiles;
     PAINT = Paint;
+    /// The area view's Ruler (its tool shelf's).
+    RULER = Ruler;
     /// The area header's Area Properties (the Module panel header's Module Properties
     /// is `module`: `area-properties` and `properties` are one drawing).
     AREA_PROPERTIES = AreaProperties;
@@ -80,6 +82,9 @@ icons! {
     SOUND_RANGES = SoundRanges;
     /// The area view's Minimap (the area's map in its corner).
     MINIMAP = Minimap;
+    /// The area view's Alignment guides (a line where a moved object's
+    /// box lines up with another's).
+    ALIGN_GUIDES = AlignGuides;
     /// An area another builder has claimed, one this builder has, and one
     /// merged (its Tag and ResRef kept): the module tree's marks.
     CLAIMED = Lock;
@@ -177,7 +182,7 @@ pub(crate) struct Tools {
 /// Header, the header's right-click menu), by the names the retired area
 /// toolbar gave them, kept so that a stored list keeps its meaning
 /// (`area_view::header`); the objects' filters are [`area_tool_kind`]'s.
-pub(crate) const AREA_TOOLS: [&str; 30] = [
+pub(crate) const AREA_TOOLS: [&str; 32] = [
     "Start",
     "All",
     "None",
@@ -193,6 +198,7 @@ pub(crate) const AREA_TOOLS: [&str; 30] = [
     "Shaders",
     "Grid",
     "Minimap",
+    "Alignment Guides",
     "Sounds",
     "Sound Ranges",
     "Ambient",
@@ -204,6 +210,7 @@ pub(crate) const AREA_TOOLS: [&str; 30] = [
     "Walkmesh…",
     "Select Tiles",
     "Paint",
+    "Ruler",
     "Area Properties",
     "Reorient Camera",
     "Go to Start Location",
@@ -343,6 +350,7 @@ mod tests {
             SOUNDS,
             SOUND_RANGES,
             MINIMAP,
+            ALIGN_GUIDES,
             AMBIENT,
             MUSIC,
             SNAP,

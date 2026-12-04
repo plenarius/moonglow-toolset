@@ -40,7 +40,7 @@ fn says_starting(h: &mut Harness<'_, Moonglow>, start: &str) {
 #[test]
 fn each_area_state_shows_its_hints() {
     let Some((mut h, area)) = area_harness("status-hints") else { return };
-    h.state_mut().settings.snap_grid = Some(50);
+    h.state_mut().settings.snapping.set_grid(Some(50));
     settle(&mut h);
     let counts = ["4 by 4 tiles", "2 objects"];
     let idle = ["Click: Select", "Drag: Move or box", "Ctrl, Drag: Move view"];
@@ -82,7 +82,10 @@ fn each_area_state_shows_its_hints() {
         h.hover_at(at + egui::vec2(8.0 * k as f32, 0.0));
         h.step();
     }
-    says(&mut h, &["Esc: Cancel", "Middle Drag: Turn view", "Snap 0.5 m"], &["Drag: Move"]);
+    // (Ctrl's flip of the snap before the view's Middle Drag, which the
+    // waypoint's long readout leaves no room for at this width.)
+    says(&mut h, &["Snap 0.5 m", "Ctrl: Move freely", "Esc: Cancel"], &["Drag: Move"]);
+    assert!(said(&h).iter().any(|s| s == "Middle Drag: Turn view"), "{:?}", said(&h));
     h.key_press(egui::Key::Escape);
     h.step();
     press(&h, at + egui::vec2(48.0, 0.0), false, egui::Modifiers::NONE);

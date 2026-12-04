@@ -3,7 +3,7 @@ type: Manual Page
 title: Writing plugins
 description: Writing plugins - a first plugin, how a plugin runs (events too, a resource's own around a save and the after-create hook), the manifest, reading and editing the module, commands on what is selected, the game's data, talking to the user, settings (ctx.settings, their scopes and where each is kept), files and haks outside the module, areas and terrain, exporters and importers, wizards, panels, checks and the fixes of their findings, several files, trying and testing (a plugin's own tests, mg plugin test), editor types, versions, sharing, and a project's own plugins.
 tags: [manual, plugins, luau]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-03T08:22:54Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-03T12:10:41Z }
 ---
 
 # Writing plugins
@@ -19,7 +19,7 @@ people who use them.
 You need a text editor and Moonglow. You do not compile or build
 anything.
 
-The plugin API is **experimental** (version 0.12). It may change in a
+The plugin API is **experimental** (version 0.14). It may change in a
 later release. The Versions section, below, says what that means for a
 plugin.
 
@@ -258,7 +258,7 @@ plugin adds.
 | `id` | Needed. The plugin's name for programs. It is the same wherever the plugin is installed: `author.plugin-name`, in lower-case letters, digits, `.`, `-`, and `_`. Moonglow keeps the settings and the keys under it, so do not change it between versions. |
 | `name` | Needed. The plugin's name for people. |
 | `version` | Needed. The plugin's own version, as you number it. |
-| `api` | Needed. The plugin API that the plugin was written for: `"0.12"`. A plugin that uses nothing added since an earlier API can give that earlier one (`"0.11"`, `"0.10"`, `"0.9"`, `"0.8"`, `"0.7"`, `"0.6"`, `"0.5"`, `"0.4"`, `"0.3"`, `"0.2"`, `"0.1"`). The plugin then runs in older versions of Moonglow too. |
+| `api` | Needed. The plugin API that the plugin was written for: `"0.14"`. A plugin that uses nothing added since an earlier API can give that earlier one (`"0.13"`, `"0.12"`, `"0.11"`, `"0.10"`, `"0.9"`, `"0.8"`, `"0.7"`, `"0.6"`, `"0.5"`, `"0.4"`, `"0.3"`, `"0.2"`, `"0.1"`). The plugin then runs in older versions of Moonglow too. |
 | `license` | Needed. The plugin's license, as an [SPDX](https://spdx.org/licenses/) name. Moonglow is GPL-3.0, and a plugin runs inside it. Thus choose a license that is compatible with the GPL (`GPL-3.0-or-later`, `MIT`, `Apache-2.0`…). |
 | `description` | One or two sentences on what the plugin does. The Plugins tab shows it. |
 | `author` | Who wrote the plugin. Repeat the line for each author. |
@@ -768,8 +768,10 @@ folder:files()                              -- { "tiles.set", "textures/grass.tg
 folder:text("tiles.set")                    -- a file of it; nothing outside it
 ```
 
-A plugin writes one kind of file: a hak in the user's hak folder. It
-writes only when the user has said that it may. Moonglow asks the user
+A plugin writes three kinds of file: a hak in the user's hak folder, a
+file in a folder that the user chose, and a cell of the project's claims
+table (from a command only). It writes only when the user has said that
+it may. Moonglow asks the user
 the first time that the job writes to each hak. If the user refuses, the
 job ends there.
 
@@ -809,6 +811,17 @@ Moonglow 3.3.0):
 
 A command that writes a hak and edits nothing has no step of Undo. Thus
 say what it writes in its title or in its form.
+
+A command can also set a cell of the project's claims table
+(`ctx.project:set_claim`, since API 0.14). Moonglow asks the user the
+first time that the job calls it. If the user refuses, the job ends
+there. Moonglow writes the cells when the command's edits go in. Undo
+does not take them back, as it does not take back **Claim This Area**
+([Setting a claim](17-plugin-api.md#setting-a-claim)).
+
+```lua
+local ok, why = ctx.project:set_claim("kz_square", "World", "barovia")
+```
 `folder:to_hak` copies a file of any size. `ctx.hak:write` is for what
 the plugin computed. Past 64 MB of such data, for all of a job's haks
 together, what the plugin writes waits in a scratch file, not in memory,

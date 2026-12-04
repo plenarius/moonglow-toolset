@@ -69,6 +69,11 @@ pub const TILE_SIZE: f32 = 10.0;
 /// the sounds in the shipped areas stand exactly this high).
 pub const SOUND_HEIGHT: f32 = 1.5;
 
+/// How near in the ground plane door hooks are to stand one above another
+/// ([`AreaModel::hook_stack`]), metres: doorways of two floors of a tile
+/// (`trm02`'s tile 331, 4 m apart in height, at one spot).
+pub const HOOK_STACK: f32 = 0.5;
+
 /// Why an area's tileset could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum AreaError {
@@ -904,19 +909,39 @@ impl AreaModel {
         changed
     }
 
-    /// The door hook nearest to `p` (in the ground plane) within `reach`
-    /// metres; of the tile `p` is on first (a doorway between two tiles
+    /// The door hook nearest to `p` within `reach` metres in the ground
+    /// plane; of the tile `p` is on first (a doorway between two tiles
     /// has a hook in each, facing opposite ways: Aurora takes the one of
-    /// the tile under the pointer).
+    /// the tile under the pointer); of hooks stacked one above another
+    /// (a tile of two floors), the one nearest `p`'s height.
     pub fn hook_near(&self, p: Vec3, reach: f32) -> Option<&DoorHook> {
+        self.hooks_near(p, reach).next()
+    }
+
+    /// Every door hook within `reach` metres of `p`, in the order
+    /// [`AreaModel::hook_near`] prefers them: those of the tile `p` is on
+    /// first, then the nearest.
+    pub fn hooks_near(&self, p: Vec3, reach: f32) -> impl Iterator<Item = &DoorHook> {
         let tile = tile_at(self.width, self.tiles.len(), p.x, p.y);
         let on_tile = |h: &DoorHook| tile == Some(h.tile);
-        self.hooks
+        let mut near: Vec<(&DoorHook, f32)> = self
+            .hooks
             .iter()
-            .map(|h| (h, (h.position - p).truncate().length()))
-            .filter(|(_, d)| *d <= reach)
-            .min_by(|a, b| on_tile(b.0).cmp(&on_tile(a.0)).then(a.1.total_cmp(&b.1)))
-            .map(|(h, _)| h)
+            .filter(|h| (h.position - p).truncate().length() <= reach)
+            .map(|h| (h, (h.position - p).length()))
+            .collect();
+        near.sort_by(|a, b| on_tile(b.0).cmp(&on_tile(a.0)).then(a.1.total_cmp(&b.1)));
+        near.into_iter().map(|(h, _)| h)
+    }
+
+    /// The door hooks stacked with `hook` (within [`HOOK_STACK`] of it in
+    /// the ground plane: it among them), the lowest first.
+    pub fn hook_stack(&self, hook: &DoorHook) -> Vec<&DoorHook> {
+        let mut stack: Vec<&DoorHook> = (self.hooks.iter())
+            .filter(|h| (h.position - hook.position).truncate().length() <= HOOK_STACK)
+            .collect();
+        stack.sort_by(|a, b| a.position.z.total_cmp(&b.position.z));
+        stack
     }
 
     /// The door hooks at `p` (within 5 cm).
