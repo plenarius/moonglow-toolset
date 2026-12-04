@@ -299,12 +299,12 @@ status = 409
 json = { detail = "crypt: The Forge has a newer export of fgcrypt than the one you fetched: fetch again and send again.", items = [{ kind = "area", key = "crypt", status = 409, detail = "The Forge has a newer export of fgcrypt than the one you fetched: fetch again and send again.", code = "forge_changed" }] }
 
 [[test]]
-name = "try on dev before the Forge's Try on dev: press it first"
+name = "a Forge area whose tile hak isn't in the hak folder: From the Forge brings it"
 command = "try"
 module = "forged"
 select = ["crypt.are"]
 signed_in = "alice"
-log = ["crypt: its fgcrypt tiles aren't on dev yet: press Try on dev in the Forge first"]
+log = ["crypt: its fgcrypt tiles aren't on dev, and its tile hak fgcrypt.hak isn't in your hak folder: bring it with Plugins › Layonara › From the Forge… (or press Try on dev in the Forge)"]
 [[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"

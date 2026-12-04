@@ -56,6 +56,15 @@ function api.download_failed(e)
   api.stop(`{text}\n\nTry again in a few minutes: a download that stopped goes on from where it was.`)
 end
 
+-- A failed upload of a tileset's tiles (refused, cut off) as a stop: what it said.
+function api.upload_failed(name: string, e)
+  local text = api.plain(e)
+  if string.find(text, "sign in again", 1, true) or string.find(text, "not signed in", 1, true) then
+    api.stop(SIGN_IN_AGAIN)
+  end
+  api.stop(`Try on Dev couldn't send the tiles of {name}.hak: {text}`)
+end
+
 -- A request with the sign-in's token: the answer, and its body decoded (nil if it is no JSON).
 function api.call(ctx, method: string, path: string, body: any?)
   local sent, r = pcall(function()

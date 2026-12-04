@@ -492,6 +492,18 @@ pub(crate) fn hak(lua: &Lua, sh: &Rc<Shared>) -> mlua::Result<Table> {
     )?;
     let s = sh.clone();
     t.set(
+        "upload",
+        lua.create_function(move |lua, (_, spec): (This, Table)| {
+            crate::upload::upload(lua, &s, &spec)
+        })?,
+    )?;
+    let s = sh.clone();
+    t.set(
+        "has",
+        lua.create_function(move |_, (_, hak): (This, String)| crate::upload::has(&s, &hak))?,
+    )?;
+    let s = sh.clone();
+    t.set(
         "attach",
         lua.create_function(move |_, (_, hak): (This, String)| {
             let hak = hak_name(&hak)?;

@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use mlua::{Lua, Table, Value as LuaValue};
@@ -55,6 +56,14 @@ pub trait Sink {
     fn bytes(&mut self, chunk: &[u8]) -> Result<(), String>;
 }
 
+/// A large request's body under way (`ctx.hak:upload`, Layonara API 2):
+/// the bytes of it sent so far, and whether to stop sending.
+#[derive(Debug, Default)]
+pub struct Upload {
+    pub sent: AtomicU64,
+    pub stop: AtomicBool,
+}
+
 /// What sends the requests: HTTPS with ureq in the window and `mg`
 /// ([`Http`]), a stub in tests.
 pub trait Transport: Send + Sync {
@@ -68,6 +77,16 @@ pub trait Transport: Send + Sync {
         let r = self.send(request)?;
         sink.head(r.status, &r.headers)?;
         sink.bytes(&r.body)
+    }
+
+    /// Sends a large body, counting what has gone in `progress` and
+    /// stopping when it says so, with no limit on its time but
+    /// [`STREAM_IDLE`] for the answer. A stub's [`Transport::send`] by
+    /// default.
+    fn upload(&self, request: &Request, progress: &Upload) -> Result<Response, String> {
+        let r = self.send(request)?;
+        progress.sent.store(request.body.len() as u64, Ordering::Relaxed);
+        Ok(r)
     }
 }
 
@@ -147,12 +166,16 @@ impl Url {
 pub(crate) struct NetJob {
     pub(crate) plugin_id: String,
     pub(crate) plugin_name: String,
+    /// Its manifest's `layonara_api` (empty: none).
+    pub(crate) layonara_api: String,
     pub(crate) hosts: Vec<String>,
     pub(crate) signins: Vec<SigninDecl>,
     /// It may (a command's or a wizard's job); else why not.
     pub(crate) open: Cell<bool>,
     pub(crate) allowed: RefCell<BTreeSet<String>>,
     pub(crate) sent: Cell<usize>,
+    /// The haks the user let the job send files of (`ctx.hak:upload`).
+    pub(crate) upload_leave: RefCell<BTreeSet<String>>,
 }
 
 impl NetJob {
@@ -161,6 +184,7 @@ impl NetJob {
         NetJob {
             plugin_id: m.id.clone(),
             plugin_name: m.name.clone(),
+            layonara_api: m.layonara_api.clone(),
             hosts: m.network.clone(),
             signins: m.signins.clone(),
             ..NetJob::default()
@@ -422,7 +446,7 @@ mod http {
     #[derive(Debug)]
     pub struct Http {
         agent: ureq::Agent,
-        /// For downloads: no time limit while bytes arrive.
+        /// For downloads and uploads: no time limit while bytes move.
         streams: ureq::Agent,
     }
 
@@ -503,6 +527,47 @@ mod http {
                 };
                 sink.bytes(&buf[..n])?;
             }
+        }
+
+        fn upload(&self, request: &Request, progress: &Upload) -> Result<Response, String> {
+            reachable(&request.url)?;
+            let mut b = ureq::http::Request::builder()
+                .method(request.method.as_str())
+                .uri(request.url.as_str())
+                .header("Content-Length", request.body.len().to_string());
+            for (n, v) in &request.headers {
+                b = b.header(n.as_str(), v.as_str());
+            }
+            let mut body = Counted { body: &request.body, at: 0, progress };
+            let built =
+                b.body(ureq::SendBody::from_reader(&mut body)).map_err(|e| e.to_string())?;
+            let mut res = self.streams.run(built).map_err(why_stream)?;
+            let status = res.status().as_u16();
+            let headers = headers_of(&res);
+            let body = (res.body_mut().with_config().limit(MAX_BODY as u64 + 1).read_to_vec())
+                .map_err(why)?;
+            Ok(Response { status, headers, body })
+        }
+    }
+
+    /// A body read out as it is sent, counted, and cut off on a stop.
+    struct Counted<'a> {
+        body: &'a [u8],
+        at: usize,
+        progress: &'a Upload,
+    }
+
+    impl std::io::Read for Counted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.progress.stop.load(Ordering::Relaxed) {
+                return Err(std::io::Error::other("canceled"));
+            }
+            // (In pieces of 64 KB at most, for the progress.)
+            let n = buf.len().min(self.body.len() - self.at).min(64 << 10);
+            buf[..n].copy_from_slice(&self.body[self.at..self.at + n]);
+            self.at += n;
+            self.progress.sent.fetch_add(n as u64, Ordering::Relaxed);
+            Ok(n)
         }
     }
 
@@ -603,6 +668,52 @@ mod tests {
         let mut far = get("/");
         far.url = "http://example.org/".into();
         assert!(Http::new(true).send(&far).is_err(), "plain HTTP elsewhere");
+    }
+
+    /// The window's transport sends a large body with its length, counted
+    /// as it goes, and stops sending when told.
+    #[cfg(feature = "net")]
+    #[test]
+    fn http_uploads_a_body_counted() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let body: Vec<u8> = (0..900_000u32).map(|i| (i % 253) as u8).collect();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut got = vec![0u8; length];
+            reader.read_exact(&mut got).unwrap();
+            tx.send(got).unwrap();
+            let mut stream = stream;
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+        });
+        let request = Request {
+            method: "POST".into(),
+            url: format!("http://127.0.0.1:{port}/blobs"),
+            headers: vec![("Content-Type".into(), "application/octet-stream".into())],
+            body: body.clone(),
+        };
+        let progress = Upload::default();
+        let r = Http::new(true).upload(&request, &progress).unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (200, b"ok".as_slice()));
+        assert_eq!(rx.recv().unwrap(), body, "sent whole, as its Content-Length says");
+        assert_eq!(progress.sent.load(Ordering::Relaxed), body.len() as u64);
+        let stopped = Upload::default();
+        stopped.stop.store(true, Ordering::Relaxed);
+        assert!(Http::new(true).upload(&request, &stopped).is_err(), "stopped");
     }
 
     /// The window's transport streams an answer to its sink in pieces,

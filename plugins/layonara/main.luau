@@ -4,6 +4,7 @@ local mg = require("@moonglow")
 local api = require("api")
 local res = require("res")
 local forge = require("forge")
+local tiles = require("tiles")
 local newmodule = require("newmodule")
 
 local KEEP_LIVE, TAKE_MINE = "Keep live's", "Take mine"
@@ -380,9 +381,10 @@ mg.command("try", api.command(function(ctx)
   api.signed_in(ctx)
   local items = items_of(ctx, chosen, false)
   folders_for(ctx, items)
+  tiles.send(ctx, chosen)
   local body = { items = items, note = `Moonglow: {names(chosen)}`, mode = "add" }
   local data, merged = send(ctx, "/trial", body, "Try on Dev", true, function(r, d)
-    forge.not_on_dev(ctx, r, d)
+    tiles.not_on_dev(ctx, r, d)
   end)
   if data then
     local commands = {}

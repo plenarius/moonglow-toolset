@@ -255,22 +255,4 @@ function forge.changed(r, data)
   end
 end
 
--- A refused trial of a Forge area whose tiles aren't on dev (Q4 a), as an error saying what to do.
-function forge.not_on_dev(ctx, r, data)
-  if r.status ~= 400 or type(data) ~= "table" then
-    return
-  end
-  for _, i in data.items or {} do
-    local from = i.key and forge.source(ctx, i.key)
-    if from then
-      for _, p in i.problems or {} do
-        if string.find(tostring(p), `no tileset {from.name}`, 1, true) then
-          api.log_problems(ctx, data)
-          api.stop(`{i.key}: its {from.name} tiles aren't on dev yet: press Try on dev in the Forge first, then Try on Dev here again`)
-        end
-      end
-    end
-  end
-end
-
 return forge

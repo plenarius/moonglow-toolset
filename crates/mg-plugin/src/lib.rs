@@ -35,6 +35,7 @@ pub mod signin;
 mod tables;
 mod terrain;
 mod testing;
+mod upload;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -870,6 +871,7 @@ pub struct HakWrite {
 pub use download::MAX_DOWNLOAD;
 pub use kept::{HELD_IN_MEMORY, HakWritten, Held, UNDO_FOLDER};
 pub use mg_module::hak_edit::Source as HakData;
+pub use upload::{MAX_BATCH, MAX_UPLOAD_FILE, MAX_UPLOAD_REQUESTS};
 
 impl HakWrite {
     /// Writes the resources into the hak in folder `dir`

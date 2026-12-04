@@ -4,14 +4,33 @@
 //! Level 1: `[network]`, `[signin]`, `mg.json`, the JSON of GFFs,
 //! `ctx.hak:download`, `[command] new = "module"`, `folder:unzip` and
 //! `folder:open`.
+//!
+//! Level 2: `ctx.hak:upload` and `ctx.hak:has`.
 
 use crate::manifest::Manifest;
 
 /// The Layonara API this Moonglow serves (a manifest's `layonara_api`).
-pub const API: &str = "1";
+pub const API: &str = "2";
 /// The Layonara APIs a plugin may be written for: each later one has all
 /// of the ones before.
-pub const APIS: [&str; 1] = ["1"];
+pub const APIS: [&str; 2] = ["1", "2"];
+
+/// Refuses a call of what Layonara API `level` added in a plugin whose
+/// manifest names an earlier one (`given`, empty: none).
+pub(crate) fn at_least(given: &str, level: &str, what: &str) -> mlua::Result<()> {
+    let at = |l: &str| APIS.iter().position(|a| *a == l);
+    if at(given).is_some_and(|g| at(level).is_some_and(|l| g >= l)) {
+        return Ok(());
+    }
+    let has = if given.is_empty() {
+        "has no layonara_api".to_string()
+    } else {
+        format!("says layonara_api = {given:?}")
+    };
+    crate::runtime::fail(format!(
+        "{what} is Layonara API {level}; the manifest {has} (layonara_api = \"{level}\")"
+    ))
+}
 
 /// A manifest's `layonara_api`: empty when it has none.
 pub(crate) fn parse(given: &str) -> Result<String, String> {
@@ -72,11 +91,28 @@ mod tests {
     /// additions are numbered apart.
     #[test]
     fn api_is_upstreams_and_layonara_api_the_forks() {
-        assert_eq!((crate::API, super::API), ("0.12", "1"));
+        assert_eq!((crate::API, super::API), ("0.12", "2"));
         let e = Manifest::parse(&PLUGIN.replace("0.10", "0.13")).unwrap_err();
         assert!(e.contains("plugin API 0.13"), "{e}");
-        let e = Manifest::parse(&PLUGIN.replace("layonara_api = \"1\"", "layonara_api = \"2\""));
-        assert!(e.unwrap_err().contains("Layonara API 2"));
+        let two = Manifest::parse(&PLUGIN.replace("layonara_api = \"1\"", "layonara_api = \"2\""));
+        assert_eq!(two.unwrap().layonara_api, "2");
+        let e = Manifest::parse(&PLUGIN.replace("layonara_api = \"1\"", "layonara_api = \"3\""));
+        assert!(e.unwrap_err().contains("Layonara API 3"));
+    }
+
+    /// What level 2 added is refused in a plugin written for level 1, or
+    /// for none, naming the key.
+    #[test]
+    fn level_2_needs_layonara_api_2() {
+        assert!(super::at_least("2", "2", "ctx.hak:upload").is_ok());
+        assert!(super::at_least("2", "1", "x").is_ok());
+        let e = super::at_least("1", "2", "ctx.hak:upload").unwrap_err().to_string();
+        assert!(
+            e.contains("ctx.hak:upload is Layonara API 2; the manifest says layonara_api = \"1\""),
+            "{e}"
+        );
+        let e = super::at_least("", "2", "ctx.hak:has").unwrap_err().to_string();
+        assert!(e.contains("has no layonara_api"), "{e}");
     }
 
     /// `new = "module"`, `[network]` and `[signin]` need `layonara_api`.

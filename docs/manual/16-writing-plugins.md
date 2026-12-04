@@ -242,7 +242,7 @@ running the plugin, to list what it adds.
 | `description` | One or two sentences on what it does, shown on the Plugins tab. |
 | `author` | Who wrote it. Repeat the line for each author. |
 | `entry` | The script that registers the handlers; `main.luau` unless given. A file of the plugin's folder. |
-| `layonara_api` | `"1"` for a plugin that uses what Moonglow's Layonara build adds, numbered apart from `api` (`[network]`, `[signin]`, `new = "module"`, `mg.json`, `ctx.hak:download`, `folder:unzip`, `folder:open`); left out, none of it. A manifest with `[network]`, `[signin]` or `new = "module"` and no `layonara_api` is refused, and so is a plugin with it in a Moonglow without the Layonara build. |
+| `layonara_api` | The Layonara API it was written for, for a plugin that uses what Moonglow's Layonara build adds, numbered apart from `api`: `"1"` (`[network]`, `[signin]`, `new = "module"`, `mg.json`, `ctx.hak:download`, `folder:unzip`, `folder:open`) or `"2"` (also `ctx.hak:upload` and `ctx.hak:has`); left out, none of it. A manifest with `[network]`, `[signin]` or `new = "module"` and no `layonara_api` is refused, `ctx.hak:upload` and `ctx.hak:has` fail in a plugin that doesn't say `"2"`, and a plugin with it is refused in a Moonglow without the Layonara build. |
 
 `[command]`, once for each command:
 
@@ -866,6 +866,40 @@ edits as a hak written does: Undo puts the old one back. `above_nwsync`
 names the hak in the builder's own `.moonglow/user.toml` (`[haks]
 above_nwsync`), which layers it over the NWSync content in Moonglow's
 game data (Moonglow's view only: the game reads the server's manifest).
+
+### Sending a hak's tile files
+
+A tileset's hak (hundreds of MB) goes to a service that keeps only what
+it lacks with `ctx.hak:upload` (since Layonara API 2): a plan, the
+missing files in batches, a commit. Moonglow reads the haks from the
+hak folder, never into the plugin's memory, and the service answers
+which files it lacks:
+
+```lua
+if ctx.hak:has("mytiles") then                -- in the hak folder
+  local got = ctx.hak:upload({
+    name = "mytiles",                         -- the tileset
+    haks = { files = "mytiles", library = "ls_textures" },
+    plan = "https://builders.example.org/v1/tiles/plan",
+    blobs = "https://builders.example.org/v1/tiles/blobs",
+    commit = "https://builders.example.org/v1/tiles/commit",
+    signin = "example",                       -- as ctx.net:request's
+  })
+  if not got.present then
+    ctx.log:info(got.uploaded .. " files sent, " .. got.skipped .. " there already")
+  end
+end
+```
+
+The plan is `{ name, files = [{ file, sha256, git, bytes }], ... }`,
+each group's tile files (`git` the file's git blob id); its answer's
+`present = true` (the service has the tileset) ends it there, and its
+`missing` (`[{ file, group }]`) is what goes to `blobs`, in batches of
+at most 44 MB (a file over 32 MB stops it before anything is sent).
+The commit sends the plan's body again; its answer is `got.commit`. One
+cut short (Cancel, the connection gone, 60 seconds without a byte, a
+refusal) is an error, and the next upload sends only what is still
+missing. The user is asked first, once a job for each hak.
 
 ## Areas and terrain
 
@@ -1560,7 +1594,7 @@ and says what is to come of it (each key may be left out):
 | `haks` | What the job puts into haks, by hak, every resource in any order (since Moonglow 3.3.0): `haks = { tiles = ["tiles.set", "grass.tga"] }`. Nothing is written. |
 | `downloaded` | The haks the job downloads (Layonara API 1), all of them, by name: `downloaded = ["tb_intro_"]`. Nothing is put in the hak folder. |
 | `above_nwsync` | The haks it puts over NWSync (Layonara API 1), all of them. |
-| `hak_folder` | A folder (from the test file's) whose files are in the test's scratch hak folder before the job (Layonara API 1): a hak there already, which a download of the same SHA-256 leaves as it is. |
+| `hak_folder` | A folder (from the test file's) whose files are in the test's scratch hak folder before the job (Layonara API 1): a hak there already, which a download of the same SHA-256 leaves as it is, `ctx.hak:has` finds and `ctx.hak:upload` reads (its plan, batches and commit answered by `[[test.reply]]`). |
 | `written` | The files the job writes into folders the user chose (`folder:write`, `folder:unzip` by their paths with `/`, or an export's `out:write`), by their names, every one in any order (since 3.3.0). Nothing is written. |
 | `opened`, `opened_as` | The folder the job opens as the module (`folder:open`, Layonara API 1), by its name in the test file's folder, and the nasher target it names (left out: none); `opened = ""`, none. A command that makes a module runs on an empty module. |
 | `content` | For an export: what the files it writes have, by name, each text part of the file (`content = { "creatures.csv" = ["guard,gate_guard"] }`; since API 0.6). |

@@ -1,5 +1,7 @@
 mod common;
 
+#[path = "../download.rs"]
+mod download;
 #[path = "../events.rs"]
 mod events;
 #[path = "../examples.rs"]
@@ -8,6 +10,8 @@ mod examples;
 mod kinds;
 #[path = "../layer.rs"]
 mod layer;
+#[path = "../network.rs"]
+mod network;
 #[path = "../nwsync.rs"]
 mod nwsync;
 #[path = "../outside.rs"]
@@ -20,3 +24,5 @@ mod plugins;
 mod project;
 #[path = "../timing.rs"]
 mod timing;
+#[path = "../upload.rs"]
+mod upload;

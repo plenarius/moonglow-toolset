@@ -1,5 +1,9 @@
 # Update log
 
+## 2026-12-04
+
+* **Update** (Layonara's fork): **Layonara API 2: `ctx.hak:upload` and `ctx.hak:has`**, and the Layonara plugin's Try on Dev sends an area's own tileset first ([the API's changes](plugins/CHANGES.md); [Plugin API reference](manual/17-plugin-api.md#ctxhak)). `ctx.hak:upload` reads the tile files of haks in the hak folder (`mg_resman::ErfContainer`, entry by entry), lists each with its SHA-256, git blob id and size, plans with the service, sends what it lacks in framed batches of at most 44 MB (`Transport::upload`: the body counted as it goes, stopped on Cancel; 60 seconds without a byte ends it; 3 tries a batch) and commits; its own 200 requests. The plugin (1.3.0, `layonara_api = "2"`) sends `<tileset>.hak` (with `ls_textures.hak`, and `ls_skies.hak` for a sky of row 32 and up) before the areas, says to reconnect when dev's files changed, and, where the hak isn't in the hak folder, says what puts it there. `download.rs` and `network.rs`, left out of the test group since it was made, are in it again. Tests: `upload` (stub service), `layonara::tests`, `net::tests::http_uploads_a_body_counted`, the plugin's `tiles.toml`.
+
 ## 2026-12-03
 
 * **Update** (Layonara's fork): Upstream Moonglow 5.13.0 merged in, the version `5.13.0-layonara.1` (`Cargo.toml`). The fork's one GPU place per test binary is kept on upstream's new slot count (`gpu::places`: 1 unless `MG_TEST_GPUS` is set), and `mg_resman` exports both the fork's `documents_dir` and upstream's `record` types.

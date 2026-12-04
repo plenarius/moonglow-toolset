@@ -44,6 +44,7 @@ ureq = { workspace = true, optional = true }
 net = ["dep:ureq", "dep:keyring"]
 
 [dev-dependencies]
+mg-erf.workspace = true
 mg-testkit.workspace = true
 png.workspace = true
 
