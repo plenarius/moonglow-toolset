@@ -1,0 +1,258 @@
+# Update Hak List…, and the check before Fetch Area and Try on Dev: the module's l64_ haks brought to live's list.
+# The fixture lists glenvd, l64_ls_skies, l64_pm_brownie, l64_config_2da, ls_textures, l64_pf_brownie, l64_creatures;
+# live (replies/haks-live.json) dropped the brownies and has l64_top and l64_new.
+module = "stale"
+root = false
+
+[[test]]
+name = "the brownies removed, live's new haks added in its order, the builder's own haks kept in place"
+command = "haks"
+signed_in = "alice"
+yes = true
+log = [
+  "Hak list: Remove (live no longer has them): l64_pm_brownie, l64_pf_brownie",
+  "Hak list: Add (live's, the module lacks them): l64_top, l64_new",
+  "The module's hak list is live's now (2 added, 2 removed)",
+]
+resources = ["module.ifo"]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+file = "replies/haks-live.json"
+[[test.request]]
+method = "GET"
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+signin = true
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[0]/Mod_Hak"
+value = "glenvd"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[1]/Mod_Hak"
+value = "l64_top"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[2]/Mod_Hak"
+value = "l64_ls_skies"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[3]/Mod_Hak"
+value = "l64_config_2da"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[4]/Mod_Hak"
+value = "l64_new"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[5]/Mod_Hak"
+value = "ls_textures"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[6]/Mod_Hak"
+value = "l64_creatures"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[7]"
+absent = true
+
+[[test]]
+name = "a no changes nothing"
+command = "haks"
+signed_in = "alice"
+log = ["Hak list: Remove (live no longer has them): l64_pm_brownie, l64_pf_brownie", "The hak list was left as it is"]
+edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+file = "replies/haks-live.json"
+
+[[test]]
+name = "the kept l64_ haks put in live's order, in their own places"
+command = "haks"
+signed_in = "alice"
+yes = true
+log = ["Hak list: Put the l64_ haks in live's order"]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee1", haks = ["l64_creatures", "l64_pf_brownie", "l64_config_2da", "l64_pm_brownie", "l64_ls_skies"] }
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[0]/Mod_Hak"
+value = "glenvd"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[1]/Mod_Hak"
+value = "l64_creatures"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[4]/Mod_Hak"
+value = "ls_textures"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[6]/Mod_Hak"
+value = "l64_ls_skies"
+
+[[test]]
+name = "the same l64_ haks as live's: nothing to change, and said so"
+command = "haks"
+signed_in = "alice"
+log = ["The module's hak list has live's Layonara haks already"]
+edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee1", haks = ["l64_ls_skies", "l64_pm_brownie", "l64_config_2da", "l64_pf_brownie", "l64_creatures", "l64_ls_skies"] }
+
+[[test]]
+name = "the route not deployed yet: nothing changed, and said so"
+command = "haks"
+signed_in = "alice"
+yes = true
+log = ["The hak list was left as it is: Layonara's builder service can't give live's hak list yet"]
+edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+status = 404
+json = { detail = "Not Found" }
+
+[[test]]
+name = "the service can't read the list: nothing changed, and what it said"
+command = "haks"
+signed_in = "alice"
+yes = true
+log = ["The hak list was left as it is: Live's hak list: The module's hak list could not be read; try again in a few minutes."]
+edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+status = 503
+json = { detail = "The module's hak list could not be read; try again in a few minutes." }
+
+[[test]]
+name = "unreachable: nothing changed"
+command = "haks"
+signed_in = "alice"
+yes = true
+log = ["The hak list was left as it is: Moonglow couldn't reach Layonara's builder service"]
+edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+fail = "connection reset"
+
+[[test]]
+name = "signed out: nothing asked of the service, nothing changed"
+command = "haks"
+log = ["Not signed in to Layonara (Plugins › Layonara › Sign In)"]
+request = []
+edits = 0
+
+[[test]]
+name = "Fetch Area offers the update first, then fetches"
+command = "fetch"
+signed_in = "alice"
+answers = { area = "well" }
+yes = true
+log = ["The module's hak list is live's now (2 added, 2 removed)", "well: fetched, live's revision 5"]
+resources = ["module.ifo", "well.are", "well.git"]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+file = "replies/haks-live.json"
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/area"
+file = "replies/areas.json"
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/area/well"
+file = "replies/well.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/res/area"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/res/area/well"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[0]/Mod_Hak"
+value = "glenvd"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[1]/Mod_Hak"
+value = "l64_top"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[2]/Mod_Hak"
+value = "l64_ls_skies"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[3]/Mod_Hak"
+value = "l64_config_2da"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[4]/Mod_Hak"
+value = "l64_new"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[5]/Mod_Hak"
+value = "ls_textures"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[6]/Mod_Hak"
+value = "l64_creatures"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[7]"
+absent = true
+
+[[test]]
+name = "Fetch Area declined the update: fetched anyway, and the no kept for live's commit"
+command = "fetch"
+signed_in = "alice"
+answers = { area = "well" }
+log = ["The hak list was left as it is", "Update Hak List… does it later", "well: fetched, live's revision 5"]
+set = { haks_skipped = "c0ffee1" }
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+file = "replies/haks-live.json"
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/area"
+file = "replies/areas.json"
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/area/well"
+file = "replies/well.json"
+[[test.field]]
+resource = "module.ifo"
+field = "/Mod_HakList[2]/Mod_Hak"
+value = "l64_pm_brownie"
+
+[[test]]
+name = "Try on Dev doesn't ask again for a commit declined"
+command = "try"
+select = ["crypt.are"]
+signed_in = "alice"
+yes = true
+settings = { haks_skipped = "c0ffee1" }
+log = ["crypt: on dev"]
+edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+file = "replies/haks-live.json"
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/trial"
+file = "replies/tried.json"
+
+[[test]]
+name = "Try on Dev with the list unavailable: tried all the same"
+command = "try"
+select = ["crypt.are"]
+signed_in = "alice"
+log = ["The hak list wasn't compared with live's", "crypt: on dev"]
+edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+status = 404
+json = { detail = "Not Found" }
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/trial"
+file = "replies/tried.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/trial"
