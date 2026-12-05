@@ -465,7 +465,11 @@ fn a_chip_names_the_handle_under_the_pointer() {
 
 /// Presses at the first of `path` (window points) and leads the pointer
 /// along the rest, `modifiers` held: a drag under way, not let go.
-fn drag_along(h: &mut Harness<'_, Moonglow>, path: &[egui::Pos2], modifiers: egui::Modifiers) {
+pub(crate) fn drag_along(
+    h: &mut Harness<'_, Moonglow>,
+    path: &[egui::Pos2],
+    modifiers: egui::Modifiers,
+) {
     h.event(egui::Event::ModifiersChanged(modifiers));
     h.hover_at(path[0]);
     h.run_steps(1);
@@ -495,7 +499,7 @@ fn drop_drag(h: &mut Harness<'_, Moonglow>, at: egui::Pos2) {
 
 /// The readout chips over the view: each its words, its chip's fill and
 /// its strip's color.
-fn chips(h: &Harness<'_, Moonglow>) -> Vec<(String, egui::Color32, egui::Color32)> {
+pub(crate) fn chips(h: &Harness<'_, Moonglow>) -> Vec<(String, egui::Color32, egui::Color32)> {
     let shapes = over_view(h);
     let rects: Vec<(egui::Rect, egui::Color32)> = shapes
         .iter()
@@ -750,14 +754,26 @@ fn a_turn_s_wedge_and_the_snap_s_ticks() {
             }
             None => {
                 assert!(at.is_empty(), "no snap, no ticks: {at:?}");
-                // Ctrl held after the drag began: it snaps, to the angle
-                // kept (25°), and the ticks show for as long.
-                h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
-                h.run_steps(2);
-                assert_eq!(ticks(&h).len(), 15, "with Ctrl, the ticks of 25°");
-                h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-                h.run_steps(2);
-                assert!(ticks(&h).is_empty(), "Ctrl let go: none");
+                // V held during the drag, Shift held too (the handles'):
+                // it snaps, to the angle kept (25°), and the ticks show
+                // for as long.
+                let v = |pressed, modifiers| egui::Event::Key {
+                    key: egui::Key::V,
+                    physical_key: Some(egui::Key::V),
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                };
+                for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+                    h.event(egui::Event::ModifiersChanged(modifiers));
+                    h.event(v(true, modifiers));
+                    h.run_steps(2);
+                    assert_eq!(ticks(&h).len(), 15, "with V ({modifiers:?}), the ticks of 25°");
+                    h.event(v(false, modifiers));
+                    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+                    h.run_steps(2);
+                    assert!(ticks(&h).is_empty(), "V let go: none");
+                }
             }
         }
         drop_drag(&mut h, path[6]);

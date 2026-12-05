@@ -3,7 +3,7 @@ type: Manual Page
 title: Areas
 description: Areas - the viewer's header and its popovers, minimaps and camera, selecting, arranging and placing objects, Setup Store, duplicate tags, claimed and protected areas, painting placeables, painting terrain, tiles, Area Properties, area sounds and making tilesets.
 tags: [manual, areas, terrain, tiles]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-04T06:08:02Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-05T05:48:13Z }
 ---
 
 # Areas
@@ -64,8 +64,8 @@ is in its tip) or in More:
   In the unfolded row:
   - **Day** and **Night** are side by side.
   - **Lighting**, **Shadows**, **Fog**, **Player's light**, **Grid**,
-    **Minimap**, **Alignment guides**, **Walkmesh**, and **Sound ranges**
-    show with their words.
+    **Minimap**, **Alignment guides**, **Traps**, **Walkmesh**, and
+    **Sound ranges** show with their words.
   - **Fade Geometry** is a list.
   - Animations, Grass, Tile border, Shaders, and the three Audio
     switches are icon toggles.
@@ -165,7 +165,7 @@ or a job's window is in front, because that window takes the keys.
   Both are off at first. **Snap** snaps moved and placed objects to the
   grid in its list. **Turn** snaps turned objects to the angle in its
   list. **Q** and **E** always turn by the angle in the **Turn** list.
-  To flip the snapping for one drag, hold Ctrl after the drag starts
+  To flip the snapping for one drag, hold V during the drag
   (see [Snapping](#selecting-and-arranging-objects)).
 - **Together** and **Onto Objects** (one group of two toggles):
   **Together** turns several selected objects about their middle as one.
@@ -549,6 +549,21 @@ The overlays are:
   - Each direction shows two guides at most, from the nearest objects.
   - The guides are on when you first use Moonglow. The check stays as you
     leave it, for the areas that you open after.
+- **Traps**: shows the doors and placeables that have a trap, as the game
+  shows a trap that a player found.
+  - A red box goes around each door and placeable with a trap (**Is
+    trapped** on the **Trap** page of its Properties). The red is the color
+    that the game uses for a trap that is not your own. A selected object
+    shows the yellow box of the selection.
+  - Put the pointer on a door or placeable with a trap. A red line above
+    the coordinates at the foot of the view gives the trap: its name (from
+    traps.2da), its detect DC, and its disarm DC. For example: "Trap: Holy
+    Trap, Average · detect DC 20 · disarm DC 25". If the view is too
+    narrow for this line, it shows a shorter line: "Trap: Holy Trap,
+    Average · DC 20 / 25".
+  - When you set or remove a trap, the box changes immediately.
+  - Traps is off when you first use Moonglow. The check stays as you
+    leave it, for the areas that you open after.
 - **Ground walkmesh** and **Object walkmeshes**:
   - **Ground walkmesh** shows the ground's walkmesh over the area
     (Aurora's Render AABB Nodes). Walkable faces are green, and the
@@ -700,6 +715,15 @@ the area, and it is not a step of Undo.
 3. Move the pointer. A line goes from the first point to the pointer.
 4. Click the second point.
 
+You can also measure with one drag:
+
+1. Push and hold the mouse button on the first point.
+2. Move the pointer. A line goes from the first point to the pointer.
+3. Release the button on the second point.
+
+If the pointer moves only a small distance between the push and the
+release, it is a click.
+
 Each point is on the surface under the pointer. This is the top of a
 placeable or a door (its model) when the pointer is on one. If not, it
 is the ground. Snapping does not move the points.
@@ -832,9 +856,11 @@ has the keys ([Conversations](06-conversations.md)).
 | G | Drop them to the ground. |
 | Shift+G | Drop them onto the placeable below. |
 | Page Up, Page Down | Move them up or down to the next flat surface: a placeable's top, a floor, the ground. This also applies to a blueprint that is about to be placed. For a door on a door hook with other hooks above or below it, choose the next hook up or down (see Doors, below). |
-| Alt + drag | Raise or lower them. This does not apply to creatures, which stand on the ground. |
-| Ctrl, held after a drag starts | Flip the snapping for that drag. When **Snap** or **Turn** is off, the drag snaps to the value in its list. When it is on, the drag moves or turns freely. Ctrl that you hold before the drag starts moves the camera. |
-| Delete | Delete them. |
+| Alt + drag | Raise or lower them. This does not apply to creatures, which stand on the ground. An object that is 0.25 m or less above the ground stands on the ground: when you drag, copy, or paste it, it goes on the ground under it. Raise it more than 0.25 m to keep it in the air. |
+| V, held during a drag | Flip the snapping for that drag. When **Snap** or **Turn** is off, the drag snaps to the value in its list. When it is on, the drag moves or turns freely. V also flips the snapping when you hold Shift for the handles. Ctrl during a drag moves the camera. |
+| Delete | Delete them. With the pointer on a corner of a selected trigger or encounter, Delete removes that corner (see [Reshaping a trigger or an encounter](#reshaping-a-trigger-or-an-encounter)). |
+| Drag a corner of a selected trigger or encounter | Move that corner over the ground. |
+| Double-click an edge of a selected trigger or encounter | Add a corner there. |
 | Escape | Select nothing. First, it drops a drag, a brush, or a paste. |
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste, in this area or in another. The copies follow the pointer, and each copy is outlined by the box of its model. Q and E turn them together before the click puts them down. |
 | Double-click | Open the object's Properties in the Properties panel of the Right Dock, with the object selected ([Blueprints](05-blueprints.md#instances)). On overlapping triggers and encounters, with one of them already selected, it opens the Properties of that one, and Moonglow takes back the cycling of the first click. A double-click on a row in the module tree or the Outliner focuses the camera on the object instead. A triple-click there opens its Properties in a tab or window. |
@@ -868,6 +894,8 @@ too.
   Lower**, **Tilt (Y Rotation)**, **Tilt (Z Rotation)**, **Scale**.
   - On an encounter's spawn point, the chip says **Turn Spawn Point**
     and **Move Spawn Point**.
+  - On a corner of a selected trigger or encounter, the chip says **Move
+    Corner**.
   - On the start location's marker, the chip says **Turn Start
     Location** and **Move Start Location**, and the marker's ring and
     arrow are lit and thicker.
@@ -903,7 +931,7 @@ What the drag has done shows too:
 
 - A turn fills a faint wedge from where the object faced to where it
   faces now, with a hollow triangle where the turn began. When the turn
-  snaps (**Turn** on, or **Turn** off and Ctrl held), small ticks show on
+  snaps (**Turn** on, or **Turn** off and V held), small ticks show on
   the ring of each object, at the facings that a snapped turn brings it
   to. The first selected object snaps to the
   angle, and the others turn by the same amount.
@@ -918,8 +946,8 @@ The Status Bar says the snap where the drag snaps:
 - the Turn snap, for a turn, a tilt, and the start location's turn;
 - the grid, for a move and for a scale. A scale goes in steps of 0.05.
 
-It also tells you what Ctrl does during the drag: "Snap", or "Move
-freely", "Turn freely", or "Scale freely". While you hold Ctrl, it says
+It also tells you what V does during the drag: "Snap", or "Move
+freely", "Turn freely", or "Scale freely". While you hold V, it says
 "Snapping" or "Free".
 
 The chips follow the light or dark theme. The handles look the same in
@@ -1247,13 +1275,14 @@ moves the view**. **Escape** drops the drag, and nothing moves.
 - **Turn** turns them in steps. Its list has 5°, 15°, 45°, and 90°, and
   **Other**, where you type a different number of degrees. The default
   is 15°. **Q** and **E** turn by this angle, also when **Turn** is off.
-- To flip the snapping for one drag, start the drag, then hold Ctrl.
+- To flip the snapping for one drag, hold V during the drag.
   When the snapping is off, the drag snaps to the values in the lists.
   When the snapping is on, the drag moves and turns freely. This applies
   to a move, a turn with the ring, a tilt, a scale, a move along an
   arrow, a blueprint that you drag onto the area, an encounter's spawn
-  point, and the start location. Release Ctrl to go back. If you hold Ctrl before the drag
-  starts, the drag moves the camera.
+  point, and the start location. V also works when you hold Shift for
+  the handles. Release V to go back. Ctrl, before or during the drag,
+  moves the camera.
 
 If several objects are selected, the first selected object snaps. The
 others keep their places and turns around it.
@@ -1516,7 +1545,8 @@ The menu has these items:
     Blueprint…**) is not locked.
 - Doors: **Reverse Door**, **Initial State** (open or closed, locked).
   Placeables: **Initial State** (open, active…). Sounds: **Mute** or
-  **Turn On**. Triggers and encounters: **Redraw Polygon**. Encounters:
+  **Turn On**. Triggers and encounters: **Redraw Polygon**, and **Remove
+  Corner** when you right-click a corner of a selected one. Encounters:
   **Add Spawn Point** (at the point that you right-clicked).
 - **Conversation**, **Inventory** (creatures, placeables with an
   inventory, stores).
@@ -1648,7 +1678,7 @@ area. You can also drag the blueprint onto the area from the palette or
 from the module tree. Until the object is placed, a see-through copy in a
 blue box follows the pointer and shows where the object would go. The
 copy is on the snapping grid when **Snap** is on. If you drag the
-blueprint, hold Ctrl during the drag to flip the snapping. A door is on
+blueprint, hold V during the drag to flip the snapping. A door is on
 the hook in reach (see below).
 Moonglow places and pastes nothing on the void around the area. No copy
 shows there. A drag leads what it moves no further than the edge of the
@@ -1736,12 +1766,14 @@ window. On those systems, let go of Alt first. Escape drops the outline,
 so that you can begin again point by point. If the rectangle is to lie
 another way, turn it after you place it, by its ring.
 
-However you click the corners, Moonglow saves a trigger as Aurora saves
-it:
+However you click the corners, Moonglow saves a trigger or an encounter
+as Aurora saves it:
 
 - Its corners run counterclockwise, seen from above, from the
-  westernmost corner.
-- The trigger itself stands at the first corner that you clicked.
+  westernmost corner. If two corners are equally far west, the corner
+  that you clicked first is the first.
+- The trigger or the encounter itself stands at the first corner that
+  you clicked.
 - Each corner is 0.025 m above the ground under it.
 
 This is important for area transitions. The game shows an area
@@ -1749,8 +1781,9 @@ transition under the pointer, and lets a player click it, only when its
 corners run that way and lie on the ground. A trigger that you draw, draw
 as a rectangle in any way, or redraw is always saved so.
 
-**Redraw Polygon** also puts the trigger itself at height 0, with every
-corner on the ground, as the Redraw Polygon of Aurora does. This is the
+**Redraw Polygon** also puts the trigger or the encounter itself at
+height 0, with every corner on the ground, as the Redraw Polygon of
+Aurora does. This is the
 cure for a transition that was raised or left off the ground. Verify's
 `transition-hidden` check finds the transitions saved clockwise. It also
 finds those left at another level, a meter or more off the ground (see
@@ -1768,6 +1801,55 @@ brush, a tile's height, Change Tileset), Moonglow leaves the trigger as
 it was, as Aurora does. For an area transition, run Verify then. Verify
 says which transitions are left at another level, where the game can
 hide them.
+
+### Reshaping a trigger or an encounter
+
+Select a trigger or an encounter to change its shape. A small square
+handle shows at each corner of its outline. The handles do not show on a
+locked object or in a read-only area.
+
+- **Move a corner:** drag its handle. The corner moves over the ground
+  and stays 0.025 m above the ground under it. The drag snaps to the grid
+  of **Snap**, as other drags do. Hold V to flip the snapping for the
+  drag.
+- **Add a corner:** double-click an edge. The new corner goes on the
+  edge, at the point nearest the pointer. When the pointer is on an
+  edge, a small hollow ring shows where the corner goes. Where an object
+  stands on the edge, such as a door or a waypoint, a click or a
+  double-click goes to that object.
+- **Remove a corner:** right-click its handle and choose **Remove
+  Corner**. Or put the pointer on the handle and press Delete. A trigger
+  or an encounter keeps at least three corners. At three corners, **Remove
+  Corner** is off, and Delete does nothing. The Status Bar tells you why.
+
+The Status Bar tells you what you can do where the pointer is: on a
+corner, **Drag: Move corner** and **Delete or Right Click: Remove
+corner**; on an edge, **Double Click: Add corner**.
+
+Each change is one step of Undo. Moonglow saves a trigger or an
+encounter after each change as **Redraw Polygon** saves it:
+
+- Its corners run counterclockwise, seen from above, from the
+  westernmost corner. If a moved corner becomes the westernmost, it
+  becomes the first. If two corners are equally far west, the corner
+  that was first before the change stays first.
+- The trigger or the encounter itself moves to its first corner. Its
+  corners are relative to that position, as Aurora writes them.
+- Every corner is put on the ground under it, and the trigger or the
+  encounter itself is put at height 0.
+
+Thus an area transition stays visible and clickable in the game, and
+Verify's `transition-hidden` check stays clean.
+
+Moonglow does not accept a change that makes the outline cross itself.
+The game cannot tell the inside of such an outline, and it does not show
+or click an area transition correctly. While you drag a corner to such
+a place, a red chip beside it says **Crosses itself**. When you release
+the corner, it goes back, and the Status Bar says why. The same applies
+when the removal of a corner would make the outline cross itself, and
+when a corner would be less than 5 cm from the next corner. An outline
+that already crosses itself accepts every change, so that you can
+untangle it.
 
 **Edit › Find Instance…** opens the Bottom Dock on **Search Results**.
 The search form is the header of the panel. It has these fields:
@@ -1831,7 +1913,9 @@ a group of placeables around.
   selection, and Ctrl+V in this area or in another. **Q** and **E** turn
   what you paste (a prefab too) about the place where it goes, before you
   put it down. Each copy keeps its height above the floor that the
-  original stands on. Some tiles have a higher face above the center of
+  original stands on. An original 0.25 m or less above that floor
+  stands on it, so its copy goes on the ground under it, also up and
+  down steps. Some tiles have a higher face above the center of
   the original, for example the block of a building behind a planter at
   the foot of its wall. Then the copy goes on the ground where you put it
   down. Copying leaves a line of text on the clipboard of the
