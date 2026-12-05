@@ -173,7 +173,16 @@ fn hints(
     } else if view.ruler_on {
         out.push(Hint::note("Ruler"));
         let second = view.ruler.is_some_and(|r| r.to.is_none());
-        out.push(Hint::keys(["Click"], if second { "Second point" } else { "First point" }));
+        // (A press held: a drag, whose release sets the second point.)
+        let held = ctx.input(|i| i.pointer.primary_down());
+        out.push(match (second, held) {
+            (true, true) => Hint::keys(["Release"], "Second point"),
+            (true, false) => Hint::keys(["Click"], "Second point"),
+            (false, _) => Hint::keys(["Click"], "First point"),
+        });
+        if !second {
+            out.push(Hint::keys(["Drag"], "Measure"));
+        }
         if view.ruler.is_some_and(|r| r.to.is_some()) {
             out.push(Hint::keys([k.ctrl(), "C"], "Copy the measure"));
         }
@@ -348,7 +357,7 @@ fn hints(
                 Drag::Scale { .. } => "Scale",
                 _ => "Move",
             };
-            out.push(flip_hint(view, ctrl, now, verb));
+            out.push(flip_hint(view, now, verb));
         }
         out.push(Hint::keys(["Esc"], "Cancel"));
         out.push(if app.settings.middle_drag_moves {
@@ -410,11 +419,11 @@ fn hints(
         out.extend(k.hint(Cmd::DropToGround, "Drop to ground"));
     }
     // A drag that is no handle's (a paint stroke, a blueprint dragged in
-    // from the palette): Ctrl's flip of the grid, after the first hint
+    // from the palette): V's flip of the grid, after the first hint
     // (what is being placed).
-    if view.drag.is_none() && view.ctrl_at_drag.is_some() {
+    if view.drag.is_none() && view.snap_dragging {
         let now = view.snap.0.is_some() || (view.paint.painting && view.snap.1.is_some());
-        let flip = flip_hint(view, ctrl, now, "Place");
+        let flip = flip_hint(view, now, "Place");
         out.insert(out.len().min(1), flip);
     }
     // (The tileset palette's rows or the Prefabs list with the keys: theirs
@@ -423,15 +432,15 @@ fn hints(
     out
 }
 
-/// What Ctrl does during a drag that snaps (`now`: it snaps as it is,
-/// `verb` what it does freely): held after the drag began, it flips the
-/// snapping for the drag.
-fn flip_hint(view: &AreaView, ctrl: &str, now: bool, verb: &str) -> Hint {
+/// What V does during a drag that snaps (`now`: it snaps as it is,
+/// `verb` what it does freely): held, it flips the snapping for the drag.
+fn flip_hint(view: &AreaView, now: bool, verb: &str) -> Hint {
+    let v = super::SNAP_FLIP.name();
     match (view.snap_flipped, now) {
-        (true, true) => Hint::new("Snapping").held(ctrl),
-        (true, false) => Hint::new("Free").held(ctrl),
-        (false, true) => Hint::new(format!("{verb} freely")).key(ctrl),
-        (false, false) => Hint::new("Snap").key(ctrl),
+        (true, true) => Hint::new("Snapping").held(v),
+        (true, false) => Hint::new("Free").held(v),
+        (false, true) => Hint::new(format!("{verb} freely")).key(v),
+        (false, false) => Hint::new("Snap").key(v),
     }
 }
 

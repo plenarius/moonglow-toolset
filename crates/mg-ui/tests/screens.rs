@@ -2069,6 +2069,38 @@ fn options_pages_whole() {
     eprintln!("{}", dir.display());
 }
 
+/// Options › Keyboard in a tall window and in a narrow, shorter one (as a
+/// builder's): the list of commands down to the buttons at the page's
+/// foot.
+#[test]
+#[ignore]
+fn options_keyboard_sizes() {
+    mg_testkit::gpu::hold();
+    let dir = mg_testkit::scratch_dir("screens-options-keyboard");
+    for (name, size) in [
+        ("tall", egui::vec2(1100.0, 1300.0)),
+        ("narrow", egui::vec2(960.0, 780.0)),
+        ("owner", egui::vec2(950.0, 740.0)),
+    ] {
+        let mut app = Moonglow::new(None, Box::new(NoDialogs::default()));
+        app.options = Some(mg_ui::OptionsDraft::from_settings(&app.settings));
+        app.options.as_mut().unwrap().page = mg_ui::OptionsPage::Keyboard;
+        // (A plugin's command with a long name: cut short, never wider than
+        // the page.)
+        app.options.as_mut().unwrap().plugin_commands.push((
+            "plugin.long".into(),
+            "A plugin's command with a name much longer than any of the window's own".into(),
+        ));
+        let mut h = Harness::builder()
+            .with_size(size)
+            .wgpu()
+            .build_ui_state(|ui, app: &mut Moonglow| app.ui(ui), app);
+        h.run();
+        shoot(&mut h, &dir, &format!("keyboard-{name}"));
+    }
+    eprintln!("{}", dir.display());
+}
+
 #[test]
 #[ignore]
 fn options_window() {
@@ -14029,6 +14061,9 @@ fn board_main_custom_light() {
     assert!(found, "no place near the pyre whose menu has Add Light Here");
     h.get_by_label_contains("Add Light Here").hover();
     h.run_steps(3);
+    // (The submenu open: each light's dot inside the menu's margin, as the
+    // other menus' icons are.)
+    shoot(&mut h, &board_dir(), "board_main_add_light_menu");
     h.get_by_label("Custom Light…").click();
     h.run_steps(5);
     assert_eq!(h.state().right_dock_shows(), Some(mg_ui::Panel::LightMaker));
@@ -14038,6 +14073,24 @@ fn board_main_custom_light() {
     h.run_steps(5);
     rest_pointer(&mut h);
     shoot(&mut h, &board_dir(), "board_main_custom_light_flicker");
+}
+
+/// `board_main` with the palette's Lights chosen: each light's row a dot
+/// of its color inside the row's padding, then its name (as the area
+/// menu's Add Light Here draws them), White chosen.
+#[test]
+#[ignore]
+fn board_main_palette_lights() {
+    mg_testkit::gpu::hold();
+    let root = mg_testkit::corpus!();
+    let mut h = board_window(&root, egui::vec2(1600.0, 900.0));
+    h.run_steps(3);
+    h.get_by_label("Palette types").get_by_label("Lights").click();
+    h.run_steps(3);
+    h.get_by_label("White").click();
+    h.run_steps(3);
+    rest_pointer(&mut h);
+    shoot(&mut h, &board_dir(), "board_main_palette_lights");
 }
 
 /// `board_main` with Problems open (M4's U28): Build Module's findings of
@@ -14128,6 +14181,73 @@ fn problems_copy_menus() {
     h.run_steps(5);
     assert!(h.query_by_label(mg_ui::problems::SAVE_AS).is_some(), "the heading's menu open");
     shoot(&mut h, &board_dir(), "problems_heading_menu");
+}
+
+/// `board_main` with Problems filtered (a builder's ask, BR57): Verify's
+/// and Build's findings, the filter's box holding "missing" and Warnings
+/// toggled off, the bar saying how many are shown of how many; at 1600 by
+/// 900, and in a window 480 wide, where the toggles fold to their icons.
+#[test]
+#[ignore]
+fn problems_filter() {
+    use mg_module::doctor::Severity;
+    use mg_ui::problems::{Go, Problem, Source};
+    mg_testkit::gpu::hold();
+    let root = mg_testkit::corpus!();
+    for (size, name) in [
+        (egui::vec2(1600.0, 900.0), "problems_filter"),
+        (egui::vec2(480.0, 760.0), "problems_filter_narrow"),
+    ] {
+        let mut h = board_window(&root, size);
+        let utp = |n: &str| ResKey::parse(n, ResType::UTP).unwrap();
+        let p = |severity, n: &str, message: &str, check: &str| {
+            let go = Some(Go::Resource(utp(n)));
+            let mut p = Problem::new(severity, format!("{n}.utp"), message.into(), go);
+            p.check = check.into();
+            p
+        };
+        let verify = vec![
+            p(
+                Severity::Error,
+                "chest_01",
+                "Model › chest_01.utp › Appearance: plc_x99 is missing",
+                "set-model",
+            ),
+            p(
+                Severity::Error,
+                "barrel_02",
+                "Script › barrel_02.utp › OnUsed: mg_gone is missing",
+                "script",
+            ),
+            p(
+                Severity::Warning,
+                "door_03",
+                "Portrait › door_03.utd: po_gone is missing",
+                "portrait",
+            ),
+            p(
+                Severity::Warning,
+                "crate_04",
+                "Tag › crate_04.utp: the tag is longer than 32",
+                "tag",
+            ),
+        ];
+        let build = vec![p(Severity::Error, "sign_05", "Unused (source and compiled)", "")];
+        let now = h.state().ws.as_ref().map(|ws| ws.revision());
+        h.state_mut().problems.replace(Source::Verify, verify, now);
+        h.state_mut().problems.replace(Source::Build, build, now);
+        h.state_mut().problems.filter.text = "missing".into();
+        h.state_mut().problems.filter.hide_warnings = true;
+        h.state_mut().settings.hide_log = false;
+        h.state_mut().settings.bottom_dock_height = Some(220);
+        h.run_steps(3);
+        if h.state().bottom_dock_shows() != Some(mg_ui::Panel::Problems) {
+            h.get_by_label("Status Bar").get_by_label("Problems").click();
+        }
+        h.run_steps(5);
+        assert!(h.query_by_label("2 of 5 shown").is_some(), "the count");
+        shoot(&mut h, &board_dir(), name);
+    }
 }
 
 /// The area editor at 1280 by 800, in front of Module Properties, a
