@@ -731,6 +731,10 @@ pub struct AreaView {
     /// door is moved, lines where its box lines up with those near it
     /// ([`guides`]).
     pub align_guides: bool,
+    /// The header's Traps (Overlays): each trapped door and placeable
+    /// outlined in the game's color for a found trap, and its trap named
+    /// in the readout while the pointer is on it ([`TRAP_COLOR`]).
+    pub traps: bool,
     /// The alignment guides drawn last frame (none while nothing moves).
     guides: Vec<guides::Guide>,
     /// The map, as last drawn ([`crate::minimap::of`]), and where it is
@@ -830,16 +834,15 @@ pub struct AreaView {
     /// The tile the area's menu was opened on, with no object there.
     menu_tile: Option<(u32, u32)>,
     /// Snapping as it applies now (the settings', copied each frame, each
-    /// flipped while Ctrl is held during a drag): grid in meters, angle in
+    /// flipped while F is held during a drag): grid in meters, angle in
     /// degrees, `None` where it is off.
     snap: (Option<f32>, Option<f32>),
     /// The Turn list's angle (degrees), on or off: what Q and E turn by.
     turn_step: f32,
-    /// Ctrl, held after the drag began, flips the snapping for the drag.
+    /// V, held during a drag, flips the snapping for the drag.
     snap_flipped: bool,
-    /// Whether Ctrl was held when the drag under way began (`None` with
-    /// no drag): held then, it is the camera's, and flips nothing.
-    ctrl_at_drag: Option<bool>,
+    /// A drag that snaps is under way (not a box): V flips its snapping.
+    snap_dragging: bool,
     /// Several selected objects turn about their middle as one
     /// (Options: the header's Together).
     turn_together: bool,
@@ -993,6 +996,7 @@ struct BoxesKey {
     colors: (Color32, Color32),
     ppp: f32,
     merchant_signs: bool,
+    traps: bool,
     adjusted: crate::area_tools::Previewed,
 }
 
@@ -1529,6 +1533,7 @@ impl AreaView {
             shadows_before: None,
             sound_ranges: false,
             align_guides: true,
+            traps: false,
             guides: Vec::new(),
             minimap: false,
             map: None,
@@ -1568,7 +1573,7 @@ impl AreaView {
             snap: (None, None),
             turn_step: f32::from(crate::settings::Snapping::ANGLE),
             snap_flipped: false,
-            ctrl_at_drag: None,
+            snap_dragging: false,
             turn_together: false,
             onto_objects: false,
             pointer: None,
@@ -1881,6 +1886,28 @@ impl AreaView {
         let Some(ground) = self.ground.as_ref().and_then(|g| g.hit(&ray)) else { return true };
         let along = (ground - ray.origin).length() / ray.dir.length().max(1e-6);
         scene.ray_hit(model, i, &ray).flatten().is_none_or(|t| t <= along)
+    }
+
+    /// The trap of the door or placeable under `pos`, for the view's
+    /// readout (Traps): its name (traps.2da's `TrapName`, else its
+    /// `Label`, else its row) and its detect and disarm DCs: "Trap: Holy
+    /// Trap, Average (detect DC 20, disarm DC 25)". `None` where the
+    /// object there has no trap.
+    pub fn trap_under(&self, game: &mg_rules::GameData, pos: Pos2) -> Option<TrapReadout> {
+        let o = &self.model.as_ref()?.objects[self.pick(pos)?];
+        let trap = o.trap?;
+        let row = usize::from(trap.kind);
+        let table = game.table("traps").ok();
+        let name = table
+            .as_ref()
+            .and_then(|t| {
+                let tlk = t.get(row, "TrapName")?.parse::<u32>().ok()?;
+                game.string(mg_core::StrRef(tlk))
+            })
+            .filter(|n| !n.trim().is_empty())
+            .or_else(|| table.as_ref().and_then(|t| t.get(row, "Label")).map(str::to_string))
+            .unwrap_or_else(|| format!("traps.2da row {row}"));
+        Some(TrapReadout { name, detect_dc: trap.detect_dc, disarm_dc: trap.disarm_dc })
     }
 
     /// The tile at a column and row, for the view's readout: its model's
@@ -3847,6 +3874,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui, area: ResRef) {
         view.sound_ranges = app.settings.sound_ranges;
         view.minimap = app.settings.area_minimap;
         view.align_guides = !app.settings.no_alignment_guides;
+        view.traps = app.settings.area_traps;
         view.hide_overlays = app.settings.hide_overlays;
         view.walkmesh = app.settings.area_ground_walkmesh;
         view.object_walkmesh = app.settings.area_object_walkmesh;
@@ -4440,6 +4468,7 @@ fn viewport(
     {
         let scene = view.scene.as_ref().expect("checked above");
         let colors = handles::Colors::of(&mg_uikit::tokens(ui.ctx()));
+        let traps = view.overlay(view.traps);
         let same = |key: &BoxesKey| {
             let adjusted = kept_poses.as_ref();
             (key.revision, key.generation, key.show, key.colors, key.ppp, key.merchant_signs)
@@ -4451,13 +4480,15 @@ fn viewport(
                     ppp,
                     scene.merchant_signs,
                 )
+                && key.traps == traps
                 && key.selection == view.selection
                 && adjusted == Some(&key.adjusted)
         };
         from.boxes = match &view.boxes_kept {
             Some((key, boxes)) if same(key) => boxes.clone(),
             _ => {
-                let made = object_boxes(scene, shown, &view.selection, view.show, &colors, ppp);
+                let lit = Lit { selection: &view.selection, show: view.show, traps };
+                let made = object_boxes(scene, shown, lit, &colors, ppp);
                 let boxes = PictureBoxes(made.into());
                 view.box_builds += 1;
                 view.boxes_kept = kept_poses.clone().map(|adjusted| {
@@ -4469,6 +4500,7 @@ fn viewport(
                         colors: (colors.edge, colors.turn.0),
                         ppp,
                         merchant_signs: scene.merchant_signs,
+                        traps,
                         adjusted,
                     };
                     (key, boxes.clone())
@@ -4665,21 +4697,45 @@ fn viewport(
         {
             text.push_str(&format!("   selected: {tile}"));
         }
+        // (With Traps on, the trap of the door or placeable the pointer is
+        // on, in the trap's color.)
+        let trap = view
+            .overlay(view.traps)
+            .then(|| view.trap_under(app.game.as_deref()?, view.pointer_over(ui)?))
+            .flatten();
         let font = egui::FontId::monospace(12.0);
         let at = view.rect.left_bottom() + egui::vec2(8.0, -8.0);
         // (Cut short before the map at the bottom right, where the view is
         // too narrow for both: as the map was drawn last frame.)
         let room = view.map_rect.map_or(f32::INFINITY, |m| m.left() - READOUT_GAP - at.x);
-        let mut job = egui::text::LayoutJob::simple_singleline(text, font, Color32::WHITE);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(0.0));
-        let galley = painter.layout_job(job);
-        let bg = Rect::from_min_size(
+        let line = |text: String, color: Color32| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text, font.clone(), color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(0.0));
+            painter.layout_job(job)
+        };
+        let galley = line(text, Color32::WHITE);
+        let mut bg = Rect::from_min_size(
             at - egui::vec2(3.0, galley.size().y + 2.0),
             galley.size() + egui::vec2(6.0, 4.0),
         );
+        // (The trap on a line of its own above, so that the tile's name
+        // does not push it off the view; in short where the long one does
+        // not fit, cut short after that.)
+        let trap = trap.map(|t| {
+            let long = line(t.long(), TRAP_COLOR);
+            if long.elided { line(t.short(), TRAP_COLOR) } else { long }
+        });
+        if let Some(trap) = &trap {
+            let size = trap.size() + egui::vec2(6.0, 2.0);
+            bg = bg.union(Rect::from_min_size(bg.left_top() - egui::vec2(0.0, size.y), size));
+        }
         painter.rect_filled(bg, 3.0, Color32::from_black_alpha(140));
         view.readout_rect = Some(bg);
-        painter.galley(at - egui::vec2(0.0, galley.size().y), galley, Color32::WHITE);
+        let top = at - egui::vec2(0.0, galley.size().y);
+        if let Some(trap) = trap {
+            painter.galley(top - egui::vec2(0.0, trap.size().y), trap, TRAP_COLOR);
+        }
+        painter.galley(top, galley, Color32::WHITE);
     }
     walkmesh_overlay(app, ui, view);
     object_walkmesh_overlay(app, ui, view);
@@ -5494,22 +5550,61 @@ fn marker_color(kind: ObjectKind) -> Color32 {
     }
 }
 
-/// The boxes of `shown`'s objects of the kinds shown (`show`) that have
-/// one ([`has_box`]), for the picture (`mg_render::Scene::boxes`): each
-/// round its model as `scene` draws it, posed where `shown` has it; a
-/// marker's in its kind's color 1.5 points wide, those of `selection` in
-/// the selection's color, thin over a dark edge, as the handles have
-/// them (`colors`); drawn after the markers' (their lines over them).
-/// `ppp`: so many of the picture's pixels a point; every line at least
-/// a pixel wide, the dark edge two wider than the line.
+/// The color the game draws a found trap in ("hostile": nwnplayer.ini's
+/// `[Trap Colors] HostileColor=255,0,0`, a trapped placeable's name in
+/// its popup `ff0101`; nwn.wiki's Colour Tokens and 1.69's notes): the
+/// Traps overlay's boxes and its name in the readout.
+/// The trap under the pointer, for its own line of the readout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrapReadout {
+    /// traps.2da's TrapName (or its label, or the row).
+    pub name: String,
+    pub detect_dc: u8,
+    pub disarm_dc: u8,
+}
+
+impl TrapReadout {
+    /// "Trap: Holy Trap, Average · detect DC 20 · disarm DC 25".
+    pub fn long(&self) -> String {
+        format!("Trap: {} · detect DC {} · disarm DC {}", self.name, self.detect_dc, self.disarm_dc)
+    }
+
+    /// Where the long line does not fit: "Trap: Holy Trap, Average · DC 20 / 25".
+    pub fn short(&self) -> String {
+        format!("Trap: {} · DC {} / {}", self.name, self.detect_dc, self.disarm_dc)
+    }
+}
+
+pub(crate) const TRAP_COLOR: Color32 = Color32::from_rgb(255, 0, 0);
+
+/// Which objects [`object_boxes`] boxes besides the markers: those of
+/// `selection` and, with `traps`, the trapped doors and placeables, of
+/// the kinds shown (`show`).
+#[derive(Clone, Copy)]
+struct Lit<'a> {
+    selection: &'a [(ObjectKind, usize)],
+    show: [bool; 9],
+    traps: bool,
+}
+
+/// The boxes of `shown`'s objects of the kinds shown that have one
+/// ([`has_box`], or a trap with Traps on), for the picture
+/// (`mg_render::Scene::boxes`): each round its model as `scene` draws
+/// it, posed where `shown` has it; a marker's in its kind's color 1.5
+/// points wide; those selected in the selection's color, thin over a
+/// dark edge, as the handles have them (`colors`); a trapped one not
+/// selected the same in [`TRAP_COLOR`]; drawn after the markers' (their
+/// lines over them), the selection's last. `ppp`: so many of the
+/// picture's pixels a point; every line at least a pixel wide, the dark
+/// edge two wider than the line.
 fn object_boxes(
     scene: &AreaScene,
     shown: &AreaModel,
-    selection: &[(ObjectKind, usize)],
-    show: [bool; 9],
+    lit: Lit,
     colors: &handles::Colors,
     ppp: f32,
 ) -> Vec<mg_render::BoxCopy> {
+    let Lit { selection, show, traps } = lit;
     // (At least a pixel of the picture wide: under one the renderer draws
     // a pixel that much fainter, and at a lower Area view resolution the
     // boxes faded. The owner's ruling of 26 November.)
@@ -5522,14 +5617,20 @@ fn object_boxes(
     // (The dark edge a pixel wider than the line on each side, however
     // small the picture: it shows either side of it.)
     edge.width = edge.width.max(line.width + 2.0);
+    let trap_line = mg_render::BoxStroke {
+        color: TRAP_COLOR.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0),
+        ..line
+    };
     let chosen = chosen_of(selection);
     let (mut markers, mut selected) = (Vec::new(), Vec::with_capacity(selection.len()));
+    let mut trapped = Vec::new();
     for (i, o) in shown.objects.iter().enumerate() {
         if !show[o.kind.index()] {
             continue;
         }
         let picked = chosen[o.kind.index()].get(o.index).copied().unwrap_or(false);
-        if !has_box(o.kind, picked, scene.draws(shown, i)) {
+        let trap = traps && o.trap.is_some();
+        if !trap && !has_box(o.kind, picked, scene.draws(shown, i)) {
             continue;
         }
         let (min, max) = scene.bounds(shown, i);
@@ -5544,11 +5645,14 @@ fn object_boxes(
         }
         if picked {
             selected.push(mg_render::BoxCopy { transform, line, edge: Some(edge) });
+        } else if trap {
+            trapped.push(mg_render::BoxCopy { transform, line: trap_line, edge: Some(edge) });
         } else {
             let line = stroke(Stroke::new(1.5, marker_color(o.kind)));
             markers.push(mg_render::BoxCopy { transform, line, edge: None });
         }
     }
+    markers.extend(trapped);
     markers.extend(selected);
     markers
 }
@@ -7152,10 +7256,7 @@ fn camera_input(
     } else if turning {
         o.yaw -= d.x * 0.01;
         o.pitch = (o.pitch + d.y * 0.01).clamp(0.05, MAX_PITCH);
-    } else if (command && held.by(egui::PointerButton::Primary) && view.ctrl_at_drag.is_none())
-        || camera_drag
-        || middle_pans
-    {
+    } else if (command && held.by(egui::PointerButton::Primary)) || camera_drag || middle_pans {
         // The ground follows the pointer, a closed hand showing it held.
         // (GitHub issue 25.)
         pan(o, Vec2::new(-d.x, d.y) * per_pixel);
@@ -7423,16 +7524,18 @@ fn place_door(app: &mut Moonglow, view: &mut AreaView, key: ResKey, door: DoorAt
 }
 
 /// The snapping that applies this frame ([`AreaView::snap`]): the
-/// settings', each flipped while Ctrl is held during a drag that began
-/// without it (a move, a turn, a handle's, the start location's, a
-/// blueprint dragged to be placed, a paint stroke; not a box).
+/// settings', each flipped while V ([`SNAP_FLIP`]) is held during a drag
+/// (a move, a turn, a handle's, the start location's, a blueprint dragged
+/// to be placed, a paint stroke; not a box), with Shift too (the
+/// handles'), not with Ctrl (Ctrl+V pastes).
 fn snapping(app: &Moonglow, ctx: &egui::Context, view: &mut AreaView) {
-    let ctrl = ctx.input(|i| i.modifiers.command);
     let placing = egui::DragAndDrop::has_any_payload(ctx) && view.ghost_shown.is_some();
-    let dragging =
+    view.snap_dragging =
         placing || view.paint.painting || view.drag.is_some_and(|d| !matches!(d, Drag::Box { .. }));
-    view.ctrl_at_drag = dragging.then(|| view.ctrl_at_drag.unwrap_or(ctrl));
-    view.snap_flipped = dragging && ctrl && view.ctrl_at_drag == Some(false);
+    let typing = ctx.memory(|m| m.focused().is_some());
+    view.snap_flipped = view.snap_dragging
+        && !typing
+        && ctx.input(|i| i.key_down(SNAP_FLIP) && !i.modifiers.command);
     let s = app.settings.snapping;
     let flip = view.snap_flipped;
     view.snap = (
@@ -7441,6 +7544,12 @@ fn snapping(app: &Moonglow, ctx: &egui::Context, view: &mut AreaView) {
     );
     view.turn_step = f32::from(s.angle);
 }
+
+/// The key that flips the snapping while it is held during a drag, Shift
+/// held or not: the owner's choice for 5.15.2 (5.15.0 had Ctrl, which
+/// moves the camera; 5.15.1 F, which is Focus Selection's too). V is free
+/// in the area view with and without Shift.
+pub(crate) const SNAP_FLIP: egui::Key = egui::Key::V;
 
 /// The turn keys and how far each turns (radians, anticlockwise): Q and E
 /// by the Turn list's angle, on or off, Shift + Q and E by 90°.
@@ -9415,28 +9524,30 @@ fn lights_of(table: &mg_2da::TwoDa, colors: &[Color32]) -> (Vec<StockLight>, Vec
 
 /// A light's row in a menu: its color and its name.
 fn light_button(ui: &mut egui::Ui, light: &StockLight) -> egui::Response {
-    light_row(ui, light, |ui| ui.button(&light.name))
+    light_row(ui, light, None)
 }
 
-/// A light's row: a dot of its color, then what `named` puts beside it
-/// (its name, as a button or as a choice).
-fn light_row(
-    ui: &mut egui::Ui,
-    light: &StockLight,
-    named: impl FnOnce(&mut egui::Ui) -> egui::Response,
-) -> egui::Response {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+/// A light's row: one button, a dot of its color inside its padding as an
+/// icon is (not at the menu's very edge), then its name; with `on`, a
+/// choice, filled while chosen. Its accessible name is the name alone.
+fn light_row(ui: &mut egui::Ui, light: &StockLight, on: Option<bool>) -> egui::Response {
+    let id = egui::IdSalt::new("mg-light-dot");
+    let atoms = (egui::Atom::custom(id, egui::vec2(12.0, 12.0)), light.name.as_str());
+    let button = match on {
+        Some(on) => egui::Button::selectable(on, atoms),
+        None => egui::Button::new(atoms),
+    };
+    let drawn = button.atom_ui(ui);
+    if let Some(rect) = drawn.rect(id) {
         ui.painter().circle_filled(rect.center(), 5.0, light.color);
-        named(ui)
-    })
-    .inner
+    }
+    drawn.response
 }
 
 /// A light's row in the palette: its color and its name, chosen (`on`)
 /// while it is about to be placed.
 pub(crate) fn light_toggle(ui: &mut egui::Ui, light: &StockLight, on: bool) -> egui::Response {
-    light_row(ui, light, |ui| ui.selectable_label(on, &light.name))
+    light_row(ui, light, Some(on))
 }
 
 /// Puts light `light` over the ground point `at`: a plain, static
@@ -9795,13 +9906,26 @@ const SUNK: f32 = 1.0;
 /// the block of a building is over a planter set against its wall. (The
 /// face nearest its height was that block's, 3 to 9 m up on Medieval
 /// City 2, and a paste put the copy as far under the street.)
+///
+/// Up to [`ON_GROUND`] above that floor, it stands on it (0): a post put
+/// on the drawn treads of steps a little over their walkmesh's ramp, or
+/// left so by another program, otherwise floated as far over the gravel
+/// when copied there (the owner's report, 5.16.0).
 fn lift_over(ground: Option<&Ground>, o: &mg_area::AreaObject) -> Option<f32> {
     let floor = ground?.floor_under(o.position.truncate(), o.position.z, SUNK)?;
+    let lift = o.position.z - floor;
     Some(match o.kind {
         ObjectKind::Creature => 0.0,
-        _ => o.position.z - floor,
+        _ if lift > 0.0 && lift <= ON_GROUND => 0.0,
+        _ => lift,
     })
 }
+
+/// How high above the floor under it an object still stands on it, for
+/// a drag, a paste, the module tree's Copy and a prefab (the owner's
+/// rule, 5.16.0): higher, it keeps its height above the floor, as one
+/// raised with Alt does.
+pub(crate) const ON_GROUND: f32 = 0.25;
 
 /// An area's ground, read for an area whose view isn't open (the module
 /// tree's Copy, which carries an object's height above it): its tiles'
