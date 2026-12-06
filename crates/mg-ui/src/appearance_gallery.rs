@@ -15,6 +15,7 @@
 //! ([`shown`]).
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use mg_core::ResType;
 use mg_edit::{Command, Edit, GffPath};
@@ -60,7 +61,7 @@ impl Kind {
             Kind::Creature => "creature",
             Kind::Door => "door",
         };
-        if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+        crate::text::count(n, one)
     }
 
     /// Its table, and the columns its rows are named by.
@@ -109,11 +110,18 @@ impl Kind {
     /// Why row `row` has no model to draw, if it has none
     /// ([`mg_rules::appearance`], as the Properties and Verify say it).
     fn problem(self, game: &mg_rules::GameData, row: usize) -> Option<String> {
+        let (kind, object) = self.row_object(row);
+        game.appearance_problem(kind, &object).map(|p| p.to_string())
+    }
+
+    /// An object of row `row`: its kind and the fields that give it the
+    /// row.
+    fn row_object(self, row: usize) -> (mg_area::ObjectKind, mg_gff::Struct) {
         let mut object = mg_gff::Struct::default();
         for (label, value) in self.fields(row as i64) {
             object.set(label, value);
         }
-        game.appearance_problem(self.object(), &object).map(|p| p.to_string())
+        (self.object(), object)
     }
 
     /// The wizard a double click starts with the appearance.
@@ -229,6 +237,10 @@ pub(crate) struct Drawn {
     /// appearances", "12 of 838 appearances").
     pub(crate) count: String,
     pub(crate) grid: Option<egui::Id>,
+    /// The rows kept though they have no model: the current appearance
+    /// and the one taken to place (the header's count, drawn before they
+    /// are known, goes by the last frame's).
+    pub(crate) kept: [Option<i64>; 2],
 }
 
 /// What a click on a picture does, as the gallery is: the hint strip's
@@ -295,12 +307,24 @@ struct Clicked {
 struct Rows {
     name: &'static str,
     table: std::sync::Arc<mg_2da::TwoDa>,
+    /// The rows shown: the table's, less those hidden.
     all: std::sync::Arc<Vec<mg_rules::Choice>>,
+    /// How many rows Hide rows with no model leaves out ([`shown_rows`]).
+    hidden: usize,
     found: std::sync::Arc<Vec<usize>>,
 }
 
 impl Rows {
-    fn of(app: &Moonglow, ctx: &egui::Context, kind: Kind, filter: &str) -> Option<Rows> {
+    /// The kind's rows, those with no model left out (Hide rows with no
+    /// model) but `kept`: the current appearance and the one taken to
+    /// place.
+    fn of(
+        app: &Moonglow,
+        ctx: &egui::Context,
+        kind: Kind,
+        filter: &str,
+        kept: [Option<i64>; 2],
+    ) -> Option<Rows> {
         let game = app.game.as_deref()?;
         let (name, cols) = kind.table();
         let table = game.table(name).ok()?;
@@ -310,8 +334,12 @@ impl Rows {
         if kind == Kind::Creature {
             all = crate::blueprint::by_name_kept(ctx, "gallery", &all);
         }
+        let id = egui::Id::unique(("appearance-gallery-rows", kind));
+        let object = |row: usize| Some(kind.row_object(row));
+        let (all, hidden) =
+            shown_rows(app, ctx, (id.with("without"), id.with("shown")), &all, kept, object);
         let found = crate::blueprint::found_kept(ctx, "gallery", &all, filter);
-        Some(Rows { name, table, all, found })
+        Some(Rows { name, table, all, hidden, found })
     }
 
     fn row(&self, i: usize) -> &mg_rules::Choice {
@@ -331,14 +359,62 @@ impl Rows {
 
 /// The count the header and the Status Bar show: "838 appearances
 /// (appearance.2da)", "12 of 838 appearances (appearance.2da)" while Find
-/// leaves some out.
+/// leaves some out, and how many have no model and are hidden: "485
+/// appearances, 212 hidden (genericdoors.2da)".
 fn count_words(rows: &Rows, table: bool) -> String {
-    let (found, all) = (rows.found.len(), rows.all.len());
-    let words = match found == all {
+    let (found, shown, hidden) = (rows.found.len(), rows.all.len(), rows.hidden);
+    let all = shown + hidden;
+    let mut words = match found == shown {
         true => format!("{all} appearances"),
         false => format!("{found} of {all} appearances"),
     };
+    if hidden > 0 {
+        words.push_str(&format!(", {hidden} hidden"));
+    }
     if table { format!("{words} ({}.2da)", rows.name) } else { words }
+}
+
+/// `choices` (a list of a table's rows) less the rows with no model of
+/// their own ([`mg_rules::GameData::appearance_row_problem`] of the object
+/// `object` makes of a row; `None`: never hidden), but those in `kept`
+/// (the current value), and how many were left out: what the Appearance
+/// Gallery and the Properties' appearance lists show while Hide rows with
+/// no model is on (`Settings::show_rows_without_model` off). Which rows
+/// have no model is found once for the list and the load order, the list
+/// without them once for those and `kept`: not each frame. `ids`: what
+/// each is kept under (the first one list's, shared by the windows that
+/// show it; the second a window's own, as its `kept` is).
+pub(crate) fn shown_rows(
+    app: &Moonglow,
+    ctx: &egui::Context,
+    ids: (egui::Id, egui::Id),
+    choices: &std::sync::Arc<Vec<mg_rules::Choice>>,
+    kept: [Option<i64>; 2],
+    object: impl Fn(usize) -> Option<(mg_area::ObjectKind, mg_gff::Struct)>,
+) -> (std::sync::Arc<Vec<mg_rules::Choice>>, usize) {
+    use std::sync::Arc;
+    let Some(game) = app.game.as_deref() else { return (choices.clone(), 0) };
+    if app.settings.show_rows_without_model {
+        return (choices.clone(), 0);
+    }
+    let load_order = app.load_order;
+    let without = crate::blueprint::kept_for(ctx, ids.0, choices, &load_order, || {
+        let rows = choices.iter().filter(|c| {
+            object(c.row).is_some_and(|(k, o)| game.appearance_row_problem(k, &o).is_some())
+        });
+        Arc::new(rows.map(|c| c.row).collect::<std::collections::HashSet<usize>>())
+    });
+    if without.is_empty() {
+        return (choices.clone(), 0);
+    }
+    let key = (Arc::as_ptr(&without) as usize, load_order, kept);
+    let shown = crate::blueprint::kept_for(ctx, ids.1, choices, &key, || {
+        let keep =
+            |c: &&mg_rules::Choice| !without.contains(&c.row) || kept.contains(&Some(c.row as i64));
+        Arc::new(choices.iter().filter(keep).cloned().collect::<Vec<_>>())
+    });
+    let hidden = choices.len() - shown.len();
+    (shown, hidden)
 }
 
 /// The grid: the kind's rows found, as pictures, opening at `current` (the
@@ -378,18 +454,30 @@ fn grid(
         .keys_allowed(keys)
         .name(kind.name());
     if count == 0 {
-        let what = match rows.all.is_empty() {
-            true => format!("No {} in {name}.2da", kind.name().to_lowercase()),
-            false => format!("No {} found", kind.name().to_lowercase()),
+        let things = kind.name().to_lowercase();
+        let (what, why, button) = match (rows.all.is_empty(), rows.hidden > 0) {
+            (true, true) => (
+                format!("No {things} with a model in {name}.2da"),
+                Some("Every row's model is missing."),
+                Some("Show Rows with No Model"),
+            ),
+            (true, false) => (format!("No {things} in {name}.2da"), None, None),
+            (false, _) => {
+                (format!("No {things} found"), Some("No appearance matches."), Some("Clear Find"))
+            }
         };
         let mut empty = mg_uikit::dialog::EmptyState::new(icon, what);
-        if !rows.all.is_empty() {
-            empty = empty
-                .why("No appearance matches.")
-                .button(mg_uikit::KitButton::new(None, "Clear Find"));
+        if let Some(why) = why {
+            empty = empty.why(why);
+        }
+        if let Some(button) = button {
+            empty = empty.button(mg_uikit::KitButton::new(None, button));
         }
         if empty.show(ui).first().is_some_and(egui::Response::clicked) {
-            state.filter.clear();
+            match rows.all.is_empty() {
+                true => app.settings.show_rows_without_model = true,
+                false => state.filter.clear(),
+            }
         }
         return pick;
     }
@@ -624,13 +712,31 @@ fn header(app: &mut Moonglow, ui: &mut egui::Ui, state: &mut Gallery, count: &st
     let words = |ui: &mut egui::Ui| {
         ui.add(egui::Label::new(egui::RichText::new(count).color(color)).truncate());
     };
+    // Hide rows with no model (Options keep it; the Properties' appearance
+    // lists follow it too).
+    let hide = Cell::new(!app.settings.show_rows_without_model);
+    let hide_width = {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let s = ui.spacing();
+        let (icon, gap) = (s.icon_width, s.icon_spacing);
+        let text = ui.fonts_mut(|f| f.layout_no_wrap(HIDE.into(), font, color)).size().x;
+        (icon + gap + text).ceil() + 2.0
+    };
+    let check = |ui: &mut egui::Ui| {
+        let mut on = hide.get();
+        ui.checkbox(&mut on, HIDE).on_hover_text(HIDE_TIP);
+        hide.set(on);
+    };
     EditorHeader::new(HEADER)
         .left(Item::custom(KIND, switch_width, switch).more(switch_width, switch).primary())
         .left(Item::custom("Find", FIND_WIDTH, find).more(FIND_WIDTH, find).primary())
         .right(Item::custom(SIZE, SLIDER_WIDTH, slider).more(SLIDER_WIDTH, slider))
         .right(Item::separator())
         .right(Item::custom(COUNT, count_width, words).more(count_width, words))
+        .right(Item::separator())
+        .right(Item::custom(HIDE, hide_width, check).more(hide_width, check))
         .show(ui);
+    app.settings.show_rows_without_model = !hide.get();
     state.filter = filter.into_inner();
     state.down |= down.get();
     if let Some(s) = moved.get() {
@@ -649,6 +755,11 @@ const KIND: &str = "Kind";
 /// The size slider's and the count's names in the header's record.
 const SIZE: &str = "Picture size";
 const COUNT: &str = "Count";
+/// The header's check box that hides the rows with no model, and its
+/// tooltip.
+pub const HIDE: &str = "Hide rows with no model";
+const HIDE_TIP: &str =
+    "Leaves out rows whose model is missing, here and in the Properties' appearance lists.";
 /// Find's width and the slider's (the board's 180 and 120).
 const FIND_WIDTH: f32 = 180.0;
 const SLIDER_WIDTH: f32 = 120.0;
@@ -735,19 +846,10 @@ fn hint_strip(ui: &mut egui::Ui, kind: Kind, mode: Mode, words: (String, usize))
 pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
     let mut state = app.placeable_gallery.take().unwrap_or_default();
     let ctx = ui.ctx().clone();
-    let rows = Rows::of(app, &ctx, state.kind, &state.filter);
+    let rows = Rows::of(app, &ctx, state.kind, &state.filter, state.drawn.kept);
     let count = rows.as_ref().map_or(String::new(), |r| count_words(r, true));
     header(app, ui, &mut state, &count);
-    // (The kind or Find changed in the header: the rows as they are now.)
-    let rows = Rows::of(app, &ctx, state.kind, &state.filter);
     let kind = state.kind;
-    // (Down out of Find: the grid has the keys, its cursor on the first
-    // picture shown.)
-    let found = rows.as_ref().map_or(0, |r| r.found.len());
-    if std::mem::take(&mut state.down) && found > 0 {
-        (state.entry, state.top) = (Some((0, found)), true);
-        ctx.memory_mut(|m| m.request_focus(grid_id(kind)));
-    }
     // The one object it was opened for, as it is now.
     let one = state.target.clone().and_then(|(key, path)| {
         let Moonglow { ws: Some(ws), thumbnails, .. } = app else { return None };
@@ -770,6 +872,18 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
         (None, Some((_, _, now, dressed, _))) => (*now, *dressed),
         _ => (None, None),
     };
+    let taking = app.palette.placing_appearance.as_ref().map(|a| a.row as i64);
+    // (The kind, Find or Hide rows with no model changed in the header:
+    // the rows as they are now, the current appearance kept.)
+    let kept = [current, taking];
+    let rows = Rows::of(app, &ctx, kind, &state.filter, kept);
+    // (Down out of Find: the grid has the keys, its cursor on the first
+    // picture shown.)
+    let found = rows.as_ref().map_or(0, |r| r.found.len());
+    if std::mem::take(&mut state.down) && found > 0 {
+        (state.entry, state.top) = (Some((0, found)), true);
+        ctx.memory_mut(|m| m.request_focus(grid_id(kind)));
+    }
     // (Nothing to give where every object it is given to has it: the
     // first's alone was looked at, and a click on its appearance did
     // nothing for the others selected with it.)
@@ -792,7 +906,6 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
     if hint_strip(ui, kind, mode, words) {
         state.target = None;
     }
-    let taking = app.palette.placing_appearance.as_ref().map(|a| a.row as i64);
     let clicked = match &rows {
         Some(rows) => {
             grid(app, ui, &mut state, rows, (current, taking), dressed, places && chosen.is_some())
@@ -823,6 +936,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
         mode,
         count: rows.as_ref().map_or(String::new(), |r| count_words(r, false)),
         grid: Some(grid_id(kind)),
+        kept,
     };
     // A double click: a blueprint of it, by its kind's wizard, its
     // Properties opened after (as a palette's blueprint opens them).
@@ -1025,6 +1139,12 @@ pub(crate) fn facts(app: &mut Moonglow, ui: &mut egui::Ui, editor: Option<&crate
         say(ui, "The table has no such row.");
         return;
     };
+    // (The textures read once for the row, on a thread of their own.)
+    let stamp = (app.ws.as_ref().map(|w| w.revision()), app.load_order);
+    let (ctx, at_once) = (ui.ctx().clone(), app.background_jobs);
+    let textures = app
+        .gallery_textures
+        .get((kind, row, stamp), || read_textures(game.clone(), kind, row, ctx, at_once));
     let t = mg_uikit::tokens(ui.ctx());
     egui::ScrollArea::vertical().id_salt("appearance-facts").auto_shrink([false, false]).show(
         ui,
@@ -1054,9 +1174,193 @@ pub(crate) fn facts(app: &mut Moonglow, ui: &mut egui::Ui, editor: Option<&crate
                     let text = if mono { text.monospace() } else { text };
                     child.add(egui::Label::new(text).truncate());
                 }
+                textures_ui(ui, textures.as_deref());
             });
         },
     );
+}
+
+/// What the Appearance panel lists of a row's textures: what the game
+/// loads to draw the row as the Preview draws it, or why it can't be read.
+type Listed = Result<mg_preview::files::Textures, String>;
+
+/// The row (its kind and number) and what its textures were read for: the
+/// module's revision and the load order ([`Moonglow::load_order`]; not the
+/// game data's address, which Reload Resources leaves as it was).
+type TexturesKey = (Kind, usize, (Option<u64>, u64));
+
+/// The textures of the row the Appearance panel shows, read once for each
+/// row chosen (and again where the module or the load order changes), on a
+/// thread of their own.
+#[derive(Debug, Default)]
+pub struct TexturesCache {
+    key: Option<TexturesKey>,
+    /// Where the thread reading them puts what it read, while it reads.
+    reading: Option<Arc<Mutex<Option<Listed>>>>,
+    read: Option<Arc<Listed>>,
+    /// How many reads were started (for the tests: once for a row).
+    started: usize,
+}
+
+impl TexturesCache {
+    /// The textures for `key` where they are read; `start` starts reading
+    /// them where `key` is not the one asked for last (a thread's slot,
+    /// filled when it is done).
+    fn get(
+        &mut self,
+        key: TexturesKey,
+        start: impl FnOnce() -> Arc<Mutex<Option<Listed>>>,
+    ) -> Option<Arc<Listed>> {
+        if self.key != Some(key) {
+            self.key = Some(key);
+            self.read = None;
+            self.reading = Some(start());
+            self.started += 1;
+        }
+        if let Some(slot) = &self.reading {
+            let done = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(listed) = done {
+                self.read = Some(Arc::new(listed));
+                self.reading = None;
+            }
+        }
+        self.read.clone()
+    }
+
+    /// Whether a row's textures are being read (its slot still empty:
+    /// one done while the panel is not drawn waits for no frame).
+    pub(crate) fn reading(&self) -> bool {
+        self.reading.as_ref().is_some_and(|s| s.lock().unwrap_or_else(|e| e.into_inner()).is_none())
+    }
+
+    /// How many times a row's textures were read (for the tests).
+    #[doc(hidden)]
+    pub fn started(&self) -> usize {
+        self.started
+    }
+}
+
+/// Reads row `row`'s textures on a thread of its own; the slot is filled
+/// however the thread ends (a read that panics, or no thread to be had,
+/// says so), so the window does not wait for ever.
+fn read_textures(
+    game: Arc<mg_rules::GameData>,
+    kind: Kind,
+    row: usize,
+    ctx: egui::Context,
+    at_once: bool,
+) -> Arc<Mutex<Option<Listed>>> {
+    let slot = Arc::new(Mutex::new(None));
+    let out = slot.clone();
+    let work = move || {
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            textures_of(&game, kind, row)
+        }));
+        let listed = read.unwrap_or_else(|_| Err("The textures can't be read.".into()));
+        *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(listed);
+        crate::jobs::wake(&ctx, at_once);
+    };
+    let spawned = std::thread::Builder::new().name("moonglow gallery textures".into()).spawn(work);
+    if spawned.is_err() {
+        let no = Err("The textures can't be read: no thread to read them.".into());
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(no);
+    }
+    slot
+}
+
+/// Row `row`'s textures: what the game loads to draw it as the Preview
+/// draws it (a creature a plain body, its part models with it), as `mg
+/// model-files` walks it (the models emitters throw and what materials
+/// and TXIs name; supermodels' files, not their textures).
+fn textures_of(game: &mg_rules::GameData, kind: Kind, row: usize) -> Listed {
+    let none = || "The row has no model.".to_string();
+    let (restype, object) = object_of(kind.restype(), row as u32).ok_or_else(none)?;
+    let object_kind = mg_rules::ObjectKind::from_restype(restype).ok_or_else(none)?;
+    let preview = mg_preview::of_object(game, object_kind, &object, &|_| None, Default::default())
+        .ok_or_else(none)?
+        .map_err(|e| e.to_string())?;
+    Ok(mg_preview::files::textures(game, &preview))
+}
+
+/// What a texture is, in a line: its file's type and where it loads from,
+/// and its material's; missing where it is found nowhere.
+fn texture_words(t: &mg_preview::files::GatheredTexture) -> String {
+    if t.missing {
+        return "Missing: found nowhere in the load order".into();
+    }
+    let mut parts = Vec::new();
+    if let Some((restype, layer)) = &t.image {
+        let ext = restype.extension().unwrap_or("?").to_ascii_uppercase();
+        parts.push(format!("{ext} from {}", crate::images::origin_name(layer)));
+    }
+    if let Some(layer) = &t.material {
+        parts.push(format!("{}.mtr from {}", t.name, crate::images::origin_name(layer)));
+    }
+    if parts.is_empty() {
+        parts.push("TXI only".into());
+    }
+    parts.join(" · ")
+}
+
+/// The Appearance panel's Textures: a row each texture, its name in the
+/// code font (in the error color where it is missing), what it is and
+/// where it loads from under it; long lines cut, whole in their tips; a
+/// right click copies the name or every name.
+fn textures_ui(ui: &mut egui::Ui, listed: Option<&Listed>) {
+    let t = mg_uikit::tokens(ui.ctx());
+    ui.add_space(12.0);
+    let title = match listed {
+        Some(Ok(l)) => match l.textures.iter().filter(|t| t.missing).count() {
+            0 => format!("Textures ({})", l.textures.len()),
+            m => format!("Textures ({}, {m} missing)", l.textures.len()),
+        },
+        _ => "Textures".to_string(),
+    };
+    mg_uikit::section_heading(ui, title);
+    let quiet = |ui: &mut egui::Ui, words: &str, color: egui::Color32| {
+        ui.add(egui::Label::new(egui::RichText::new(words).color(color)).wrap());
+    };
+    let l = match listed {
+        None => return quiet(ui, "Reading the textures…", t.text_3),
+        Some(Err(e)) => return quiet(ui, e, t.text_3),
+        Some(Ok(l)) => l,
+    };
+    for m in &l.missing_models {
+        quiet(ui, &format!("Missing model: {m}"), t.error);
+    }
+    if l.textures.is_empty() {
+        return quiet(ui, "The model draws no textures.", t.text_3);
+    }
+    let all = || l.textures.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join("\n");
+    let mono = egui::FontId::monospace(12.0);
+    for tex in &l.textures {
+        let words = texture_words(tex);
+        let color = if tex.missing { t.error } else { t.text };
+        let name = egui::RichText::new(&tex.name).font(mono.clone()).color(color);
+        ui.add_space(4.0);
+        let name = ui.add(egui::Label::new(name).truncate().sense(egui::Sense::click()));
+        let name = name.on_hover_text(format!("{}\n{words}", tex.name));
+        mg_uikit::context_menu(&name, |ui| {
+            if ui.button("Copy Name").clicked() {
+                ui.ctx().copy_text(tex.name.clone());
+                ui.close();
+            }
+            if ui.button("Copy All Names").clicked() {
+                ui.ctx().copy_text(all());
+                ui.close();
+            }
+        });
+        let color = if tex.missing { t.error } else { t.text_3 };
+        let line = egui::Label::new(egui::RichText::new(&words).color(color)).truncate();
+        ui.add(line).on_hover_text(&words);
+    }
+}
+
+/// How many times the Appearance panel has read a row's textures (for the
+/// tests: once for a row shown, not each frame).
+#[doc(hidden)]
+pub fn textures_read(app: &Moonglow) -> usize {
+    app.gallery_textures.started()
 }
 
 /// Where the count of the Appearance panel's reads is kept (the window's
@@ -1245,5 +1549,39 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(app.creature_wizard, Some(expected));
+    }
+
+    /// A row's textures are read once for it, however many frames ask:
+    /// again for another row, or where the module or the load order
+    /// changes; what a read made is taken when it is done, and a read for
+    /// a row let go of is not shown for the next.
+    #[test]
+    fn a_row_s_textures_are_read_once_for_it() {
+        let mut cache = TexturesCache::default();
+        let slots: std::cell::RefCell<Vec<Arc<Mutex<Option<Listed>>>>> = Default::default();
+        let start = || {
+            let slot = Arc::new(Mutex::new(None));
+            slots.borrow_mut().push(slot.clone());
+            slot
+        };
+        let door = (Kind::Door, 3, (Some(1), 7));
+        for _ in 0..5 {
+            assert!(cache.get(door, start).is_none(), "nothing until it is read");
+        }
+        assert_eq!((cache.started(), cache.reading()), (1, true));
+        let read = mg_preview::files::Textures::default();
+        *slots.borrow()[0].lock().unwrap() = Some(Ok(read.clone()));
+        assert!(!cache.reading(), "done, though not yet taken");
+        assert_eq!(cache.get(door, start).as_deref(), Some(&Ok(read.clone())));
+        assert!(!cache.reading(), "done");
+        assert_eq!(cache.get(door, start).as_deref(), Some(&Ok(read)));
+        assert_eq!(cache.started(), 1, "read once for the row");
+        // Another row, then the module changed: read again each time; the
+        // first row's late read is not the second's.
+        assert!(cache.get((Kind::Door, 4, (Some(1), 7)), start).is_none());
+        assert!(cache.get((Kind::Door, 4, (Some(2), 7)), start).is_none());
+        *slots.borrow()[1].lock().unwrap() = Some(Err("late".into()));
+        assert!(cache.get((Kind::Door, 4, (Some(2), 7)), start).is_none());
+        assert_eq!(cache.started(), 3);
     }
 }

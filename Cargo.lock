@@ -2683,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "mg"
-version = "5.16.0"
+version = "5.19.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2710,7 +2710,6 @@ dependencies = [
  "mg-script",
  "mg-serve",
  "mg-set",
- "mg-ssf",
  "mg-testkit",
  "mg-tlk",
  "mg-ui",
@@ -3193,7 +3192,6 @@ dependencies = [
  "mg-tlk",
  "mg-uikit",
  "mg-update",
- "notify",
  "png",
  "ron",
  "rustix 1.1.5",
@@ -3314,7 +3312,7 @@ dependencies = [
 
 [[package]]
 name = "moonglow"
-version = "5.16.0"
+version = "5.19.0"
 dependencies = [
  "eframe",
  "egui",

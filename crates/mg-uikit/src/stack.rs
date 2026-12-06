@@ -82,11 +82,6 @@ impl<P: Copy + PartialEq> StackLayout<P> {
         None
     }
 
-    /// The panels, from the first column's top.
-    pub fn panels(&self) -> impl Iterator<Item = P> + '_ {
-        self.columns.iter().flatten().flatten().copied()
-    }
-
     /// Without `p`: the sections and columns it leaves empty dropped.
     pub fn without(&self, p: P) -> Self {
         let columns = (self.columns.iter())
@@ -466,8 +461,8 @@ fn seam_dragged(rects: &[Rect], leasts: &[f32], index: usize, y: f32) -> SeamDra
 /// The seam between two columns at `x` in `pane` (a drag alone, 3 points
 /// left of the line and 4 right, from its top to its bottom): the first
 /// column's width dragged to this frame, each column at least `least`
-/// (the first less where the pane has not the room), the line between
-/// them 1 point.
+/// (where the pane has not the room for both, the first keeps `least`
+/// and the second gives way), the line between them 1 point.
 pub fn column_seam(ui: &egui::Ui, id: egui::Id, pane: Rect, x: f32, least: f32) -> Option<f32> {
     let grip = Rect::from_x_y_ranges(x - 3.0..=x + 4.0, pane.y_range());
     let seam = ui.interact(grip, id, egui::Sense::DRAG);
@@ -476,7 +471,7 @@ pub fn column_seam(ui: &egui::Ui, id: egui::Id, pane: Rect, x: f32, least: f32) 
     }
     let at = seam.interact_pointer_pos().filter(|_| seam.dragged())?;
     let most = (pane.width() - 1.0 - least).max(least);
-    Some((at.x - pane.left()).clamp(least.min(most), most).round())
+    Some((at.x - pane.left()).clamp(least, most).round())
 }
 
 /// What a dock keeps of its arrangement for one kind of editor, by the

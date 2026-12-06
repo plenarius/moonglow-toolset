@@ -3,7 +3,7 @@ type: Manual Page
 title: Blueprints
 description: Blueprints - the palettes in the Right Dock (types, Standard and Custom, search, List and Gallery, Group by, categories, the right-click menu), the Appearance Gallery, the blueprint editors (header with OK and Cancel, the page rail and pages on one scroll, sections in columns, each kind's pages including a creature's Sound set and Faction on Basic), the wizards, Update Instances, and instances in the Properties panel.
 tags: [manual, blueprints, palettes]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-05T01:06:23Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-06T05:35:11Z }
 ---
 
 # Blueprints
@@ -70,6 +70,9 @@ from the top:
   grayed. In the very narrow pane, the two arrows that open and close
   every category are at the end of the Group by row. They are not at the
   start of the toolbar.
+- **Filter**: this is under Group by, where the project groups the
+  palette another way. It shows only the blueprints of the groups that
+  you choose ([below](#only-some-groups-filter)).
 
 - **Standard**: the game's blueprints and the blueprints of the
   module's haks, in the game's categories.
@@ -138,6 +141,63 @@ second. `mg find
 --palette-group Kind/Tables` lists the blueprints of a group on the
 [command line](11-command-line.md).
 
+### Only some groups (Filter)
+
+**Filter** shows only the blueprints of the groups that you choose. You
+can choose groups from more than one grouping. For example, choose
+Kind: Tables and Property: Large to see the large tables. Filter is
+under Group by. It shows where the project has a grouping for the type
+shown.
+
+1. Click **Filter**. A list opens. It has each grouping of the palette,
+   with its groups and **Other**.
+2. Click the groups that you want. Each group shows how many blueprints
+   you see if you choose it.
+3. Click outside the list to close it.
+
+The palette then shows:
+
+- **The blueprints in one of the groups you chose in each grouping.**
+  Two groups of one grouping (Tables and Seats) show the blueprints of
+  both. Groups of two groupings (Tables and Large) show the blueprints
+  that are in both.
+- **Other** is a group that you can choose. Kind: Other shows the
+  blueprints that no group of Kind takes.
+- **A chip for each group that you chose**, after Filter. Its cross takes
+  the group out. **Filter** shows how many groups you chose, for example
+  **Filter (2)**. **Clear Filter**, at the end of the list, takes them all
+  out.
+- **The count**: the toolbar shows how many blueprints you see, of all
+  the blueprints of the palette (`25 of 31346 items`). Each category and
+  group counts the blueprints that it shows.
+
+Filter works with the rest of the palette:
+
+- **Group by** puts what the filter lets through in its groups. A
+  blueprint that is in two groups shows under both, also when you chose
+  only one of them in the filter.
+- **The search** looks only in what the filter lets through.
+- **The Gallery**, the arrow keys, the right-click menu, and drag work
+  as without the filter.
+- **Favorites** and **Recent** show only the blueprints that the filter
+  lets through.
+- If the filter hides the blueprint that you are placing, you can still
+  place it.
+- Each type has its own filter. The Standard and Custom palettes of a
+  type use the same one. Moonglow keeps it for the next start.
+- If a group that you chose is no longer in the project (a change to
+  the rules or the list renamed it or took it out), its chip shows
+  grayed. That group matches no blueprint. If it is the only group of
+  its grouping that you chose, the palette is empty, and the list says
+  which groups you chose. **Clear Filter** is under that message.
+
+Moonglow sorts the blueprints into groups when the palette or the
+project's rules change. When you change the filter, Moonglow uses those
+groups again. With TDoD's 31,346 placeables, a change of the filter takes
+about two thousandths of a second. `mg find` with more than one
+`--palette-group` lists the same blueprints on the [command
+line](11-command-line.md).
+
 ### Custom palettes and categories
 
 **The custom palettes change only where you change a blueprint.** A
@@ -199,6 +259,22 @@ list also offer **Add Category…**. This opens the Categories window
 category, in that group, or at the top. Type its name, then click
 **Add Category** and OK. A project's own groups (Group by) do not offer
 this command.
+
+**Delete Category** is on the right-click menu of a category that the
+module added (a category of the module's own list that the game and the
+haks do not have). The game's categories do not show this command. If
+none of the module's blueprints are in the category, Moonglow deletes it
+immediately. If blueprints are in it, Moonglow asks first. The question
+tells how many blueprints move, and the category that they move to. A
+group holds no blueprints, thus they cannot go to the group of the
+category. At first, Moonglow chooses the first other category of that
+group (or the first category of the list, if the group has no other).
+You can choose a different category. Click **Delete** to move the
+blueprints there and delete the category. Click **Cancel** to change
+nothing. Undo puts back the category and the category of each
+blueprint, as one step. To delete a group, use **Remove** in the
+Categories window (below). If the Categories window has changes, click
+OK or Cancel there first.
 
 **Categories…** (under **More**) edits the categories that the
 blueprints of the type shown go in. Its commands are **Add Category**,
@@ -457,12 +533,23 @@ The Appearance Gallery is a tab. Its header holds:
 - **Find**.
 - The size slider.
 - The count: "838 appearances (appearance.2da)", or "12 of 838" while
-  Find narrows it.
+  Find narrows it. When rows are hidden, the count says how many, as in
+  "485 appearances, 212 hidden (genericdoors.2da)".
+- **Hide rows with no model**: on, the tab does not show the rows that
+  have no model to draw (see "An appearance with no model" below). Such
+  a row names no model, is reserved (`USER`), or names a model that is
+  not in the game, its haks, the module, or the override. The label of
+  the row has no effect: a row labeled `OS_RESERVED` whose model is
+  there stays. The row of the object that the tab gives appearances to
+  stays too, and so does the placeable that you took to place. This
+  check box is on by default, and Moonglow keeps your setting. The
+  Appearance lists in Properties use the same setting.
 
-If the tab is narrow, the slider and the count go into the header's
-**…** (More). Under the header, a line says what a click does. Where the
-tab was opened for one object, the line has **Use the Selection**. For
-example, with a placeable selected in the area and the Placeables shown,
+If the tab is narrow, the slider, the count, and the check box go into
+the header's **…** (More). Under the header, a line says what a click
+does. Where the tab was opened for one object, the line has **Use the
+Selection**. For example, with a placeable selected in the area and the
+Placeables shown,
 the line says: "A click takes a placeable to place. Right click gives it
 to the 1 placeable selected." If Find leaves no appearance, the line
 says "No appearance matches."
@@ -475,7 +562,43 @@ in two panels of the Right Dock:
   creature, it also shows the model type, size, movement rate, personal
   space, height, and blood color. For a placeable, it shows the sound,
   shadow size, and static. For a door, it shows the sound and whether
-  the door blocks sight.
+  the door blocks sight. Under the row, **Textures** lists the textures
+  of the model.
+
+**Textures** lists each texture that the game loads to draw the
+appearance, as the Preview draws it. The list has these textures:
+
+- The textures that the model names.
+- The textures of the models that its emitters throw.
+- For a creature, the textures of each part model of the plain body.
+- The textures that a material (`.mtr`) or a TXI file names.
+
+The list does not include the textures of the model's supermodels. The
+game uses a supermodel for its animations and its skeleton, and does not
+draw the meshes of the supermodel. For example, `a_ba` names 39
+textures, and the game has files for only 2 of them.
+
+The list does not include `standardmaterial`, in any case of letters.
+3D tools write this default name into a model, and the game ignores it.
+`mg model-files` also leaves it out.
+
+Under the name of each texture, a line gives the file type (DDS, TGA, or
+PLT) and where the file loads from: **Game data**, **Hak:** and the name
+of the hak, **Module**, or **Override folder**. If the texture has a
+material, the line also gives where `name.mtr` loads from. A texture
+that is in no part of the load order shows in red, with the words
+"Missing: found nowhere in the load order". The heading gives the count,
+for example "Textures (7, 2 missing)". A model that is found nowhere
+shows in red above the list.
+
+A long line is cut short. Hold the pointer on it to see all of it.
+Right-click a name to copy it (**Copy Name**), or to copy all the names,
+one on each line (**Copy All Names**). Moonglow reads the textures one
+time for each appearance that you choose. It reads them again when the
+game data changes, for example when you add a hak or use **Reload
+Resources**. Like the Preview, the list shows the module's files as the
+game data has them. The list is the same as the list that
+`mg model-files` gives for the model.
 
 When the tab floats, it takes the two panels into its own window.
 
@@ -525,7 +648,10 @@ says. You can dock it beside the area or maximize it.
 - You can choose here a model that the palettes do not offer.
 - A picture framed in red and marked **No model** is a row with no
   model to draw (see "An appearance with no model" below). When the
-  pointer rests on it, a tooltip says why.
+  pointer rests on it, a tooltip says why. With **Hide rows with no
+  model** on, you see such a picture only for the current appearance.
+  If every row of the table has no model, the tab says so and gives
+  **Show Rows with No Model**.
 
 **Down** in Find gives the arrow keys to the pictures, with the cursor
 on the first picture shown. Enter or Space takes the picture, as a click
@@ -1223,8 +1349,8 @@ Shared parts:
     rows as with a short one.
   - The lists take the arrow keys when you click them or reach them
     with Tab. Up and Down choose the row before and after. Page Up and
-    Page Down go ten rows away. Home and End go to the first and the
-    last row.
+    Page Down go one page away: the rows that the open list shows, less
+    one. Home and End go to the first and the last row.
   - Every other dropdown takes the arrow keys in the same way: a
     creature's Alignment, the Mouse cursor, and the Text bubble. Also
     the dropdowns of Options, Module Properties, the conversation, NUI,
@@ -1335,7 +1461,14 @@ Shared parts:
     cannot be read, with the reason: "Unreadable model: plc_crate9
     (placeables.2da row 451, ModelName) is there and can't be read: …".
   - The Appearance lists mark each such row "(no model)" after its
-    name, so you see it before you choose it. The palette's Gallery
+    name, so you see it before you choose it. While **Hide rows with no
+    model** in the Appearance Gallery's header is on (the default), the
+    lists do not show these rows. This applies to a placeable's, a
+    creature's, and a waypoint's Appearance type, and a door's
+    Appearance type and Generic appearance. The object's current
+    appearance stays in the list, with its mark. A door's generic type
+    (`doortypes.2da` row 0) always stays. A creature that is a body of
+    parts stays when only a part's model is missing. The palette's Gallery
     marks a blueprint whose appearance has no model with **No model** in
     a red frame where its picture would be.
 

@@ -149,11 +149,18 @@ pub const USER_DIR: &str = ".moonglow";
 pub const USER_FILE: &str = "user.toml";
 
 /// Names matched by globs (`TDOD_START_*`, `lamp_[0-9]*`, `{a,b}_*`),
-/// whatever their case.
+/// whatever their case: `*` any run, `?` one character, `[abc]`, `[a-z]`
+/// and `[!...]` sets, `{a,b}` alternatives, each on the whole name. The one
+/// glob rule of `[used]`, `[make_static]`, `[tilesets] hidden` and what
+/// Verify leaves out ([`crate::doctor::Skip`]).
 #[derive(Debug, Clone, Default)]
 pub struct Patterns {
     pub globs: Vec<String>,
     regexes: Vec<Regex>,
+    /// All of them in one: a name most match none of is tried once, not
+    /// once a glob (Verify's leave-outs over a module's tens of thousands
+    /// of resources).
+    any: Option<Regex>,
 }
 
 impl PartialEq for Patterns {
@@ -167,10 +174,16 @@ impl Patterns {
     /// said, and left out.
     pub fn new(globs: &[&str]) -> Result<Patterns, String> {
         let mut p = Patterns::default();
+        let mut bodies = Vec::new();
         for g in globs {
             let rx = crate::nasher::glob::to_regex(g, true)?;
             p.regexes.push(Regex::new(&rx).map_err(|e| format!("{g}: {e}"))?);
             p.globs.push(g.to_string());
+            // (Each is `^(?i)...$`: the parts between, joined.)
+            bodies.push(format!("(?:{})", &rx["^(?i)".len()..rx.len() - 1]));
+        }
+        if p.globs.len() > 1 {
+            p.any = Regex::new(&format!("^(?i)(?:{})$", bodies.join("|"))).ok();
         }
         Ok(p)
     }
@@ -181,7 +194,15 @@ impl Patterns {
 
     /// The glob a name matches first.
     pub fn matching(&self, name: &str) -> Option<&str> {
-        self.regexes.iter().position(|r| r.is_match(name)).map(|i| self.globs[i].as_str())
+        self.hits(name).next().map(|i| self.globs[i].as_str())
+    }
+
+    /// The indices of the globs a name matches, in their order.
+    pub fn hits<'a>(&'a self, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+        let maybe = self.any.as_ref().is_none_or(|any| any.is_match(name));
+        (self.regexes.iter().enumerate())
+            .filter(move |(_, r)| maybe && r.is_match(name))
+            .map(|(i, _)| i)
     }
 
     pub fn matches(&self, name: &str) -> bool {
@@ -420,7 +441,14 @@ pub struct ProjectCommand {
     pub run: Option<String>,
     /// Whether it may write the module's files (`writes = false`: it
     /// writes none, as a submit, so the haks stay open while it runs).
+    /// The module's files are read again after it either way.
     pub writes: bool,
+    /// Whether the module's haks are closed while it runs, so that it may
+    /// write over them (`releases_haks = false`: kept open, as a command
+    /// that changes the module's files but no hak, an update by git, has
+    /// them). The module's files are read again after it either way, and
+    /// the haks follow a changed hak list then.
+    pub releases_haks: bool,
     /// The keys it asks for (`key = "Ctrl+Shift+U"`), as a plugin's
     /// command does: the builder's own in Options › Keyboard win.
     pub key: Option<String>,
@@ -429,6 +457,19 @@ pub struct ProjectCommand {
     /// question it asks answered there). Else its input is closed, so a
     /// question it asks has its answer empty at once rather than waiting.
     pub input: bool,
+    /// Whether it is given a picture of the area view (`view_picture =
+    /// true`): Moonglow writes the view shown last to a PNG before it
+    /// runs, and names the file in `MOONGLOW_VIEW_PNG`.
+    pub view_picture: bool,
+}
+
+impl ProjectCommand {
+    /// Whether the module's haks are closed while it runs: not for one
+    /// that writes none of the module's files (`writes = false`) nor one
+    /// that keeps them open (`releases_haks = false`).
+    pub fn lets_haks_go(&self) -> bool {
+        self.writes && self.releases_haks
+    }
 }
 
 /// `[nwsync] upload`: the command Build › Publish to NWSync runs to send
@@ -678,6 +719,10 @@ pub struct ProjectFile {
     pub store: Option<StoreRules>,
     /// `[used]`: what the Unused report counts as used.
     pub used: UsedRules,
+    /// `[verify] skip`: what Verify leaves out for the whole team, the
+    /// words of Options › Verify's Also leave out and `mg verify --skip`
+    /// ([`crate::doctor::Skip`]), in lower case; besides the builder's own.
+    pub verify_skip: Vec<String>,
     /// `[tilesets] hidden`: the tilesets (resrefs, globs) the Area Wizard
     /// and Change Tileset leave out of their lists, unless the builder
     /// shows them; they stay in the game's load order, and an area on one
@@ -924,6 +969,31 @@ impl<'a> Reader<'a> {
         Some(Patterns::new(&globs).expect("each read"))
     }
 
+    /// `[verify] skip`: a list of what Verify leaves out
+    /// ([`crate::doctor::Skip`]'s words and globs); a word Verify can't
+    /// read is said, with its line, and left out.
+    fn skip_words(&mut self, (key, value): Entry) -> Vec<String> {
+        let DeValue::Array(items) = value.get_ref() else {
+            let message = format!(
+                "{} is to be a list of what Verify leaves out: [\"tilesets\", \"ashto_*.mdl\"]",
+                key.get_ref()
+            );
+            self.warn(value.span().start, message);
+            return Vec::new();
+        };
+        let mut words = Vec::new();
+        for item in items.iter() {
+            match item.get_ref() {
+                DeValue::String(s) => match crate::doctor::Skip::parse(&[s.as_ref()]) {
+                    Ok(skip) => words.extend(skip.words().iter().cloned()),
+                    Err(e) => self.warn(item.span().start, e),
+                },
+                _ => self.warn(item.span().start, format!("{}: not text", key.get_ref())),
+            }
+        }
+        words
+    }
+
     /// A command's table: its `run` for this system (`windows` or `unix`
     /// before `run`), `input` set from its key, and each other key given
     /// to `other`, in the file's order.
@@ -960,12 +1030,21 @@ impl<'a> Reader<'a> {
             return None;
         }
         let label = label_of(&name);
-        let mut c =
-            ProjectCommand { label, name, run: None, writes: true, key: None, input: false };
+        let mut c = ProjectCommand {
+            label,
+            name,
+            run: None,
+            writes: true,
+            releases_haks: true,
+            key: None,
+            input: false,
+            view_picture: false,
+        };
         match value.get_ref() {
             DeValue::String(s) => c.run = Some(s.to_string()),
             DeValue::Table(t) => {
                 let (label, writes, key, name) = (&mut c.label, &mut c.writes, &mut c.key, &c.name);
+                let (view_picture, releases_haks) = (&mut c.view_picture, &mut c.releases_haks);
                 c.run = self.run_table(t, &mut c.input, |r, e| match e.0.get_ref().as_ref() {
                     "label" => {
                         if let Some(l) = r.text(e).filter(|l| !l.trim().is_empty()) {
@@ -977,6 +1056,14 @@ impl<'a> Reader<'a> {
                         _ => r.warn(e.1.span().start, "writes is true or false"),
                     },
                     "key" => *key = r.text(e).filter(|k| !k.trim().is_empty()),
+                    "releases_haks" => match e.1.get_ref() {
+                        DeValue::Boolean(b) => *releases_haks = *b,
+                        _ => r.warn(e.1.span().start, "releases_haks is true or false"),
+                    },
+                    "view_picture" => match e.1.get_ref() {
+                        DeValue::Boolean(b) => *view_picture = *b,
+                        _ => r.warn(e.1.span().start, "view_picture is true or false"),
+                    },
                     _ => r.unknown(&format!("commands.{name}"), e),
                 });
             }
@@ -1593,6 +1680,14 @@ impl ProjectFile {
                         }
                     }
                 }
+                ("verify", false) => {
+                    for e in r.section(entry) {
+                        match e.0.get_ref().as_ref() {
+                            "skip" => self.verify_skip = r.skip_words(e),
+                            _ => r.unknown(section, e),
+                        }
+                    }
+                }
                 ("tilesets", false) => {
                     for e in r.section(entry) {
                         match e.0.get_ref().as_ref() {
@@ -1800,7 +1895,7 @@ impl ProjectFile {
                 }
                 (
                     "make_static" | "tags" | "store" | "resrefs" | "used" | "claims" | "commands"
-                    | "pack" | "talk" | "palette" | "bake" | "tilesets" | "haks",
+                    | "pack" | "talk" | "palette" | "bake" | "tilesets" | "haks" | "verify",
                     true,
                 ) => r.warn(
                     key.span().start,
@@ -2116,18 +2211,12 @@ impl ProjectFile {
             .collect()
     }
 
-    /// The claims table's file, where the project names one.
     /// The source folder of the hak named `hak` (its file name, `.hak`
     /// or not; any case), and the target that packs it where `[haks]`
     /// names one: `None` where the project does not link the hak.
     pub fn hak_source(&self, hak: &str) -> Option<(PathBuf, Option<String>)> {
         let root = self.path.as_deref()?.parent()?;
-        let name = hak.trim();
-        let name = name
-            .len()
-            .checked_sub(4)
-            .filter(|&n| name.is_char_boundary(n) && name[n..].eq_ignore_ascii_case(".hak"))
-            .map_or(name, |n| &name[..n]);
+        let name = mg_core::text::strip_suffix_ascii_ci(hak.trim(), ".hak");
         let link = self.haks.get(&name.to_ascii_lowercase())?;
         let dir = match link.path.as_str() {
             "" | "." => root.to_path_buf(),
@@ -2170,6 +2259,7 @@ impl ProjectFile {
         crate::write_replacing(&file, text.as_bytes())
     }
 
+    /// The claims table's file, where the project names one.
     pub fn claims_path(&self) -> Option<PathBuf> {
         let root = self.path.as_deref()?.parent()?;
         self.claims.path_in(root)
@@ -3353,7 +3443,9 @@ keeper_variable = "tdod_store"
              only_windows = { windows = \"x.cmd\" }\n\"two words\" = \"x\"\nbad = 3\nempty = \"\"\n\
              review = { run = \"bin/review\", writes = false, key = \"Ctrl+Shift+R\" }\n\
              odd = { run = \"x\", writes = \"no\" }\n\
-             ask = { run = \"bin/ask\", input = true }\nodder = { run = \"x\", input = 1 }\n",
+             ask = { run = \"bin/ask\", input = true }\nodder = { run = \"x\", input = 1 }\n\
+             shot = { run = \"bin/shot\", view_picture = true }\n\
+             blurry = { run = \"x\", view_picture = \"yes\" }\n",
         );
         assert_eq!(
             p.warnings,
@@ -3363,8 +3455,12 @@ keeper_variable = "tdod_store"
                  label = \"…\" }",
                 "moonglow.toml:10: writes is true or false",
                 "moonglow.toml:12: input is true or false",
+                "moonglow.toml:14: view_picture is true or false",
             ]
         );
+        let shot = p.commands.iter().find(|c| c.name == "shot").unwrap();
+        assert!(shot.view_picture);
+        assert!(p.commands.iter().filter(|c| c.name != "shot").all(|c| !c.view_picture));
         let ask = p.commands.iter().find(|c| c.name == "ask").unwrap();
         assert!(ask.input);
         assert!(p.commands.iter().filter(|c| c.name != "ask").all(|c| !c.input), "closed");
@@ -3390,6 +3486,8 @@ keeper_variable = "tdod_store"
                 ("odd", "Odd", Some("x")),
                 ("ask", "Ask", Some("bin/ask")),
                 ("odder", "Odder", Some("x")),
+                ("shot", "Shot", Some("bin/shot")),
+                ("blurry", "Blurry", Some("x")),
             ]
         );
         // What was allowed is never read from the project's files, the
@@ -3406,6 +3504,33 @@ keeper_variable = "tdod_store"
                 p.warnings
             );
         }
+    }
+
+    /// `releases_haks = false` keeps the haks open for a command that
+    /// still writes the module's files; `writes = false` keeps them open
+    /// too; a bad value is warned of and leaves the default.
+    #[test]
+    fn releases_haks_is_read_apart_from_writes() {
+        let p = read(
+            "[commands]\nupdate = \"bin/update\"\n\
+             merge = { run = \"bin/update\", releases_haks = false }\n\
+             submit = { run = \"bin/submit\", writes = false }\n\
+             library = { run = \"bin/library\", releases_haks = true }\n\
+             odd = { run = \"x\", releases_haks = \"no\" }\n",
+        );
+        assert_eq!(p.warnings, ["moonglow.toml:6: releases_haks is true or false"]);
+        let got: Vec<(&str, bool, bool)> =
+            p.commands.iter().map(|c| (&*c.name, c.writes, c.lets_haks_go())).collect();
+        assert_eq!(
+            got,
+            [
+                ("update", true, true),
+                ("merge", true, false),
+                ("submit", false, false),
+                ("library", true, true),
+                ("odd", true, true),
+            ]
+        );
     }
 
     /// `[commands] on_open` (plugin API 0.13's request) names a command;
@@ -3808,6 +3933,56 @@ keeper_variable = "tdod_store"
         assert_eq!(
             p.warnings,
             [".moonglow/user.toml:1: [used] is the team's: it goes in moonglow.toml"]
+        );
+    }
+
+    /// `[used]` takes the glob rule Verify's leave-outs take: sets, ranges,
+    /// `[!...]` and `{a,b}` too.
+    #[test]
+    fn used_takes_sets_and_alternatives() {
+        let p =
+            read("[used]\nscripts = [\"{ai,on}_[a-c]*\", \"x_[!0-9]\"]\nblueprints = [\"[\"]\n");
+        assert_eq!(p.warnings, ["moonglow.toml:3: [: missing ']'"]);
+        let rr = |s| ResRef::from_str(s).unwrap();
+        let u = &p.used;
+        assert_eq!(u.marking(rr("AI_Bash"), ResType::NCS), Some("{ai,on}_[a-c]*"));
+        assert_eq!(u.marking(rr("on_combat"), ResType::NSS), Some("{ai,on}_[a-c]*"));
+        assert_eq!(u.marking(rr("ai_fight"), ResType::NSS), None);
+        assert_eq!(u.marking(rr("x_a"), ResType::NSS), Some("x_[!0-9]"));
+        assert_eq!(u.marking(rr("x_1"), ResType::NSS), None);
+        assert!(u.blueprints.is_empty());
+    }
+
+    /// `[verify] skip`: Verify's words and globs, in lower case; a word it
+    /// can't read is said with its line, the rest kept; the team's file
+    /// alone.
+    #[test]
+    fn verify_skip_reads_words_and_globs() {
+        let p = read(
+            "[verify]\nskip = [\n  \"Tilesets\",\n  \"ashto_*.mdl\",\n  \"[tz\",\n  \"tiles\",\n  \
+             \"{a,b}.2da\",\n  3,\n]\nother = 1\n",
+        );
+        assert_eq!(p.verify_skip, ["tilesets", "ashto_*.mdl", "{a,b}.2da"]);
+        assert_eq!(p.warnings.len(), 4, "{:?}", p.warnings);
+        assert!(
+            p.warnings[0].starts_with("moonglow.toml:5: [tz: a glob is matched"),
+            "{:?}",
+            p.warnings
+        );
+        assert!(
+            p.warnings[1].starts_with("moonglow.toml:6: not something Verify can leave out: tiles")
+        );
+        assert_eq!(p.warnings[2], "moonglow.toml:8: skip: not text");
+        assert_eq!(p.warnings[3], "moonglow.toml:10: \"other\" is not a key of [verify]");
+        let p = read("[verify]\nskip = \"tilesets\"\n");
+        assert!(p.verify_skip.is_empty());
+        assert!(p.warnings[0].contains("skip is to be a list"), "{:?}", p.warnings);
+        let mut p = ProjectFile::default();
+        p.apply(".moonglow/user.toml", "[verify]\nskip = [\"tilesets\"]\n", true);
+        assert!(p.verify_skip.is_empty());
+        assert_eq!(
+            p.warnings,
+            [".moonglow/user.toml:1: [verify] is the team's: it goes in moonglow.toml"]
         );
     }
 

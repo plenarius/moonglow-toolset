@@ -45,6 +45,31 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="5.19.0" date="2026-12-06">
+      <description>
+        <p>The palette can be narrowed by groups of several groupings at
+        once. The area grid can be divided into smaller squares. Verify's
+        leave-outs take wildcards, and a project can list them in
+        moonglow.toml. The title bars of dialogs and floating windows are
+        a step lighter than their bodies. The Textures list no longer
+        shows the textures of a model's supermodels.</p>
+      </description>
+    </release>
+    <release version="5.18.0" date="2026-12-05">
+      <description>
+        <p>The Appearance Gallery lists the textures of a model and hides
+        rows that have no model. You can delete a category of your own
+        from the Custom palette.</p>
+      </description>
+    </release>
+    <release version="5.17.0" date="2026-12-05">
+      <description>
+        <p>Corner handles change the shape of triggers and encounters in
+        the area view. A Sky button shows or hides the area's skybox.
+        Areas and blueprints have separate options to list them by name.
+        This release also has the fixes from a full review of the code.</p>
+      </description>
+    </release>
     <release version="5.16.0" date="2026-12-04">
       <description>
         <p>A Traps overlay shows trapped doors and placeables, and Problems

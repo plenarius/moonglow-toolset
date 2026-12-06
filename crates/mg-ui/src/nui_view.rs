@@ -19,6 +19,7 @@
 //! set when the field is left (a drag: when let go; `fields`), a source
 //! page's text likewise, and text that doesn't read as JSON is kept in the
 //! module as typed, where Undo takes it back.
+use crate::text::count;
 use crate::{Action, Moonglow, Tab, widgets};
 use egui::Ui;
 use mg_core::ResType;
@@ -992,19 +993,22 @@ pub(crate) fn walks(state: &State) -> Walks {
     state.walks
 }
 
-/// Whether the window is the one the last frame drew: [`end`] found it
-/// unchanged then, on a frame with no input, and nothing in this frame
-/// could have changed it before the canvas draws it (no input, no field
-/// held, no popup, nothing dragged). Otherwise a new generation. Once a
-/// frame, before the canvas.
-fn settle(ctx: &egui::Context, state: &mut State) {
-    let proven = state.settled.take() == Some((state.copies, state.edit_view.clone()));
-    let quiet = ctx.memory(|m| m.focused().is_none())
-        && !egui::Popup::is_any_open(ctx)
-        && !mg_uikit::popover::Popover::any_open(ctx)
-        && ctx.dragged_id().is_none()
-        && !egui::DragAndDrop::has_any_payload(ctx)
-        && ctx.data(|d| d.get_temp::<bool>(mutated_id()).is_none())
+/// Whether something of the window holds what a frame could change: a
+/// field with the keys, a popup or a popover open, something dragged.
+fn ui_held(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.focused().is_some())
+        || egui::Popup::is_any_open(ctx)
+        || mg_uikit::popover::Popover::any_open(ctx)
+        || ctx.dragged_id().is_some()
+        || egui::DragAndDrop::has_any_payload(ctx)
+}
+
+/// Whether nothing in this frame could have changed the window: nothing
+/// held ([`ui_held`]), no input but the pointer moving, no button or key
+/// down. The one check of both [`settle`] and [`end`]'s proof, which
+/// must agree (a window kept across frames wrongly otherwise).
+fn quiet_frame(ctx: &egui::Context) -> bool {
+    !ui_held(ctx)
         && ctx.input(|i| {
             i.events
                 .iter()
@@ -1013,7 +1017,17 @@ fn settle(ctx: &egui::Context, state: &mut State) {
                 && !i.pointer.any_pressed()
                 && !i.pointer.any_released()
                 && i.keys_down.is_empty()
-        });
+        })
+}
+
+/// Whether the window is the one the last frame drew: [`end`] found it
+/// unchanged then, on a frame with no input, and nothing in this frame
+/// could have changed it before the canvas draws it (no input, no field
+/// held, no popup, nothing dragged). Otherwise a new generation. Once a
+/// frame, before the canvas.
+fn settle(ctx: &egui::Context, state: &mut State) {
+    let proven = state.settled.take() == Some((state.copies, state.edit_view.clone()));
+    let quiet = quiet_frame(ctx) && ctx.data(|d| d.get_temp::<bool>(mutated_id()).is_none());
     state.proven_in = (proven && quiet).then(|| ctx.cumulative_pass_nr());
     if !(proven && quiet) {
         unsettle(state);
@@ -1169,22 +1183,9 @@ fn end(app: &mut Moonglow, ctx: &egui::Context, key: ResKey, state: &mut State, 
         state.settled = None;
         if let Some(Source { window: Ok(was), settings: Ok(was_settings), .. }) = &state.source {
             let has_unset = fields::has_unset(ctx);
-            let has_active_ui = ctx.memory(|m| m.focused().is_some())
-                || egui::Popup::is_any_open(ctx)
-                || mg_uikit::popover::Popover::any_open(ctx)
-                || ctx.dragged_id().is_some()
-                || egui::DragAndDrop::has_any_payload(ctx);
-            let quiet_input = ctx.input(|i| {
-                i.events
-                    .iter()
-                    .all(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone))
-                    && !i.pointer.any_down()
-                    && !i.pointer.any_pressed()
-                    && !i.pointer.any_released()
-                    && i.keys_down.is_empty()
-            });
+            let has_active_ui = ui_held(ctx);
             let can_skip_diff =
-                work.verified_clean && !had_pending && !has_unset && !has_active_ui && quiet_input;
+                work.verified_clean && !had_pending && !has_unset && quiet_frame(ctx);
             if can_skip_diff {
                 state.settled = Some((state.copies, state.edit_view.clone()));
             }
@@ -3016,11 +3017,6 @@ pub(crate) fn stale_windows(module: &mg_module::Module) -> Vec<String> {
             (!mg_nui::is_current(module, &name, &window, &settings)).then_some(name)
         })
         .collect()
-}
-
-/// "1 error", "2 errors".
-fn count(n: usize, what: &str) -> String {
-    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 /// A property's row in Properties (the board's form): its label in its

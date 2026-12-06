@@ -1251,8 +1251,6 @@ impl Id {
     }
 }
 
-/// The interface size in use, per cent (Options › General › Interface
-/// size; 100 where none was chosen).
 /// The interface size in use: the setting's, within the sizes offered (a
 /// settings file's 0 or 60000 would break the window) and no larger than
 /// the screen holds ([`largest_fitting_ui_scale`]).
@@ -1327,7 +1325,7 @@ fn set_ui_scale(app: &mut Moonglow, scale: u16) {
 
 /// The area the commands about "the area" mean: the one shown last, while
 /// its view is open.
-fn shown_area(app: &Moonglow) -> Option<mg_core::ResRef> {
+pub(crate) fn shown_area(app: &Moonglow) -> Option<mg_core::ResRef> {
     app.palette.area.filter(|a| app.area_views.contains_key(a))
 }
 

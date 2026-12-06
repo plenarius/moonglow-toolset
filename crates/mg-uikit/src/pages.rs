@@ -44,8 +44,6 @@
 //! # });
 //! ```
 
-use std::ops::Range;
-
 use egui::{Color32, Rect, Response, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
 
 use crate::icons::{ButtonState, Icon};
@@ -360,13 +358,6 @@ impl PageList {
         self
     }
 
-    /// The pages in view on the scroll beside it (marked, the page at the
-    /// top aside): [`PageScroll::seen`].
-    pub fn in_view(mut self, pages: Range<usize>) -> Self {
-        self.in_view = pages.collect();
-        self
-    }
-
     /// The pages in view on the scroll beside it, each named (marked, the
     /// page at the top aside): [`Seen::pages_in_view`], which in columns
     /// need not follow one another.
@@ -476,12 +467,7 @@ fn list_row_ui(ui: &mut Ui, icon: Icon, name: &str, on: bool, marked: bool) -> R
             painter.rect_filled(mark, 0.0, t.line_soft);
         }
         if response.has_focus() {
-            let (ring_rect, stroke) = if on {
-                (rect.shrink(1.5), Stroke::new(1.5, t.on_fill))
-            } else {
-                (rect.shrink(0.5), Stroke::new(1.0, t.accent))
-            };
-            painter.rect_stroke(ring_rect, metrics::RADIUS, stroke, egui::StrokeKind::Inside);
+            crate::icons::paint_focus_ring(painter, &t, rect, metrics::RADIUS, on, 0.5);
         }
         let x = rect.left() + PAGE_ROW_INDENT;
         let square = Rect::from_center_size(
@@ -559,11 +545,8 @@ impl PageBar {
 pub struct Seen {
     /// The page at the top of the scroll.
     pub top: usize,
-    /// The pages in view, in part or whole: from the first to the last
-    /// (in columns, [`PageScroll::columns`], some between them may be out
-    /// of view: [`Seen::pages_in_view`]).
-    pub in_view: Range<usize>,
-    /// The pages in view, in part or whole, in order.
+    /// The pages in view, in part or whole, in order (in columns,
+    /// [`PageScroll::columns`], they need not follow one another).
     pub pages_in_view: Vec<usize>,
 }
 
@@ -937,17 +920,7 @@ impl PageScroll {
                 }
                 let r = child.min_rect();
                 // (The group's bounds: the part of the page in sight.)
-                let seen = r.intersect(viewport_screen);
-                let seen =
-                    if seen.is_positive() { seen } else { Rect::from_min_size(r.min, Vec2::ZERO) };
-                ui.ctx().accesskit_node_builder(child.unique_id(), |node| {
-                    node.set_bounds(egui::accesskit::Rect {
-                        x0: seen.min.x.into(),
-                        y0: seen.min.y.into(),
-                        x1: seen.max.x.into(),
-                        y1: seen.max.y.into(),
-                    });
-                });
+                set_seen_bounds(ui, child.unique_id(), r, viewport_screen);
                 let (was, _) = kept.widths[i];
                 kept.widths[i] = (r.width(), was);
                 if (r.width() - was).abs() < 0.5 {
@@ -1027,8 +1000,7 @@ impl PageScroll {
             y += h;
         }
         let first = first.unwrap_or(top);
-        let seen =
-            Seen { top, in_view: first..last + 1, pages_in_view: (first..last + 1).collect() };
+        let seen = Seen { top, pages_in_view: (first..last + 1).collect() };
         if seen != kept.seen || new_anchor != kept.anchor {
             ui.ctx().request_repaint();
         }
@@ -1160,17 +1132,7 @@ impl PageScroll {
                     focus_moved = Some(i);
                 }
                 let r = child.min_rect();
-                let seen = r.intersect(viewport_screen);
-                let seen =
-                    if seen.is_positive() { seen } else { Rect::from_min_size(r.min, Vec2::ZERO) };
-                ui.ctx().accesskit_node_builder(child.unique_id(), |node| {
-                    node.set_bounds(egui::accesskit::Rect {
-                        x0: seen.min.x.into(),
-                        y0: seen.min.y.into(),
-                        x1: seen.max.x.into(),
-                        y1: seen.max.y.into(),
-                    });
-                });
+                set_seen_bounds(ui, child.unique_id(), r, viewport_screen);
                 let measured = r.height().max(PAGE_BAR).round();
                 drawn[i] = Some(Rect::from_min_size(r.min, vec2(column_w, measured)));
                 // (What places the pages: what a page measures, or for one
@@ -1249,9 +1211,7 @@ impl PageScroll {
         };
         let new_anchor = (top, at - layout.tops[top]);
         let pages_in_view: Vec<usize> = (0..n).filter(|&p| in_view(p)).collect();
-        let first = pages_in_view.first().copied().unwrap_or(top);
-        let last = pages_in_view.last().copied().unwrap_or(top);
-        let seen = Seen { top, in_view: first..last + 1, pages_in_view };
+        let seen = Seen { top, pages_in_view };
         if seen != kept.seen
             || (new_anchor.0 != kept.anchor.0)
             || (new_anchor.1 - kept.anchor.1).abs() > 0.5
@@ -1359,6 +1319,21 @@ impl ColumnLayout {
     }
 }
 
+/// The accessibility bounds of the group `id` drawn in `r`: the part of
+/// it in `viewport` (a point at its corner where none is in sight).
+fn set_seen_bounds(ui: &Ui, id: egui::Id, r: Rect, viewport: Rect) {
+    let seen = r.intersect(viewport);
+    let seen = if seen.is_positive() { seen } else { Rect::from_min_size(r.min, Vec2::ZERO) };
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_bounds(egui::accesskit::Rect {
+            x0: seen.min.x.into(),
+            y0: seen.min.y.into(),
+            x1: seen.max.x.into(),
+            y1: seen.max.y.into(),
+        });
+    });
+}
+
 /// The page with the keyboard after a pass: where it came this pass,
 /// else where it was while it stays on the same widget; and the widget
 /// with it. One the keyboard came to out of sight, by a key, is brought
@@ -1428,12 +1403,7 @@ fn page_ui(ui: &mut Ui, icon: Icon, name: &str, on: bool) -> Response {
         let painter = ui.painter();
         painter.rect(rect, metrics::RADIUS, fill, Stroke::NONE, egui::StrokeKind::Inside);
         if response.has_focus() {
-            let (ring_rect, stroke) = if on {
-                (rect.shrink(1.5), Stroke::new(1.5, t.on_fill))
-            } else {
-                (rect, Stroke::new(1.0, t.accent))
-            };
-            painter.rect_stroke(ring_rect, metrics::RADIUS, stroke, egui::StrokeKind::Inside);
+            crate::icons::paint_focus_ring(painter, &t, rect, metrics::RADIUS, on, 0.0);
         }
         let square = Rect::from_center_size(rect.center(), vec2(metrics::ICON, metrics::ICON));
         icon.paint(painter, square, color);
@@ -1616,7 +1586,8 @@ mod tests {
             .build_ui(move |ui| {
                 crate::apply(ui.ctx(), crate::Theme::Dark);
                 let names = ["One", "Two", "Three", "Four", "Five", "Six"];
-                let seen = PageScroll::seen(ui.ctx(), "form").map(|s| s.in_view).unwrap_or(0..0);
+                let seen =
+                    PageScroll::seen(ui.ctx(), "form").map(|s| s.pages_in_view).unwrap_or_default();
                 let mut top = page.get();
                 let mut room = ui.available_rect_before_wrap();
                 if extras {
@@ -1638,7 +1609,7 @@ mod tests {
                     egui::UiBuilder::new()
                         .max_rect(Rect::from_min_size(room.min, vec2(PAGE_LIST, room.height()))),
                 );
-                let mut list = PageList::new("form-list").in_view(seen);
+                let mut list = PageList::new("form-list").pages_in_view(seen);
                 let mut scroll = PageScroll::new("form");
                 for n in names {
                     list = list.page(Icon::Info, n);
@@ -1684,7 +1655,7 @@ mod tests {
         let seen = PageScroll::seen(&h.ctx, "form").unwrap();
         assert_eq!(
             seen,
-            Seen { top: 0, in_view: 0..3, pages_in_view: vec![0, 1, 2] },
+            Seen { top: 0, pages_in_view: vec![0, 1, 2] },
             "300 high: three of 120 in view"
         );
         let _ = h.get_by_label(PAGES);

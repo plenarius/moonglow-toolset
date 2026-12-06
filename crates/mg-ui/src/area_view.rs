@@ -766,6 +766,9 @@ pub struct AreaView {
     /// last (cut short before the map).
     pub readout_rect: Option<Rect>,
     pub grid: bool,
+    /// Overlays › Subdivide: the squares across each tile's side of the
+    /// grid, one of [`GRID_SQUARES`] (1: the tiles alone).
+    pub grid_squares: u8,
     /// The header's Overlays switch is off: the grid, the minimap, the
     /// walkmeshes, the sound ranges and the alignment guides are not
     /// drawn, each kept as it was ticked ([`AreaView::overlay`]).
@@ -914,6 +917,9 @@ pub struct AreaView {
     /// while that stays as it is, the picture is kept, and drawn anew only
     /// as the animations step ([`AreaView::animation_step`]).
     drawn: Option<(Drawn, f64)>,
+    /// Its picture, drawn last, waits for textures, programs or shadow
+    /// volumes still being made ([`AreaView::drawn_whole`]).
+    waits: bool,
     /// How many times the picture has been drawn.
     pub pictures: u64,
     /// How long the GPU takes over the pictures, where it can say
@@ -961,7 +967,8 @@ struct Drawn {
     orbit: Orbit,
     /// (Its time left at 0.)
     settings: View,
-    grid: bool,
+    /// The grid's squares across a tile, while it is drawn.
+    grid: Option<u8>,
     background: Option<[u8; 3]>,
     merchant_signs: bool,
     follows: bool,
@@ -1331,6 +1338,39 @@ impl AreaView {
         self.drawn = None;
     }
 
+    /// Whether its picture was drawn whole: drawn, nothing of it waiting
+    /// (models read, textures and the game's programs ready). A picture
+    /// of it for a command waits for this (`project_commands::run`).
+    pub(crate) fn drawn_whole(&self) -> bool {
+        self.drawn.is_some() && self.targets.is_some() && !self.waits && !self.reading()
+    }
+
+    /// Whether its picture is being drawn: the area being read, or its
+    /// targets held and its picture not yet drawn whole. (A view behind
+    /// another tab, its targets let go of, is drawn no more.)
+    pub(crate) fn being_drawn(&self) -> bool {
+        self.reading() || self.targets.is_some() && !self.drawn_whole()
+    }
+
+    /// Its picture as it was drawn last (camera, objects, lighting, and
+    /// the boxes and outlines drawn in it), read back from its targets:
+    /// rows top first, opaque. None where none is drawn whole (its targets
+    /// let go of, not drawn into yet, or drawn with something still
+    /// waiting: [`AreaView::drawn_whole`]); `Err` where the GPU failed to
+    /// give it back.
+    pub(crate) fn read_picture(
+        &self,
+        gpu: &mg_render::Gpu,
+    ) -> Option<Result<mg_image::Rgba, String>> {
+        let (targets, _) = self.targets.as_ref().filter(|_| self.drawn_whole())?;
+        Some(gpu.try_read_rgba(&targets.color).map(|mut picture| {
+            // (The scene's alpha is not what the window shows: it puts the
+            // picture down opaque.)
+            picture.data.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+            picture
+        }))
+    }
+
     /// The size its picture is drawn at, pixels, while its targets are held.
     pub fn picture_size(&self) -> Option<(u32, u32)> {
         self.targets.as_ref().map(|(t, _)| t.size)
@@ -1413,7 +1453,8 @@ pub(crate) fn let_go_of_unseen(app: &mut Moonglow, now: f64) {
     let Some(vp) = app.viewport.as_mut() else { return };
     let after = crate::model_view::UNSEEN_AFTER;
     for (area, view) in app.area_views.iter_mut() {
-        if view.last_frame.is_some_and(|t| now - t <= after) {
+        // (Held, the picture is all they show: `Moonglow::areas_held`.)
+        if app.areas_held || view.last_frame.is_some_and(|t| now - t <= after) {
             continue;
         }
         if view.targets.is_some() {
@@ -1560,6 +1601,7 @@ impl AreaView {
             corner_rect: None,
             readout_rect: None,
             grid: true,
+            grid_squares: 1,
             hide_overlays: false,
             show: [true; 9],
             show_start: true,
@@ -1611,6 +1653,7 @@ impl AreaView {
             set_name: None,
             targets: None,
             drawn: None,
+            waits: false,
             pictures: 0,
             gpu_timer: None,
             gpu_ms_given: None,
@@ -1800,7 +1843,12 @@ impl AreaView {
     /// it with objects posed. By the places kept as the model was shown;
     /// where an object is not at its place (the model changed since, by
     /// a reading of one object), by going through them.
-    fn place_in(&self, model: &AreaModel, kind: ObjectKind, index: usize) -> Option<usize> {
+    pub(crate) fn place_in(
+        &self,
+        model: &AreaModel,
+        kind: ObjectKind,
+        index: usize,
+    ) -> Option<usize> {
         let is = |o: &mg_area::AreaObject| o.kind == kind && o.index == index;
         let kept = self.places.get(&(kind, index)).copied();
         kept.filter(|&i| model.objects.get(i).is_some_and(is))
@@ -1845,6 +1893,12 @@ impl AreaView {
 
     /// The object under the pointer.
     pub fn pick(&self, pos: Pos2) -> Option<usize> {
+        // (Locked objects can't be picked: a click passes them by.)
+        self.pick_by(pos, &|o| !o.locked)
+    }
+
+    /// The nearest object shown under `pos` that `keep` takes.
+    fn pick_by(&self, pos: Pos2, keep: &dyn Fn(&mg_area::AreaObject) -> bool) -> Option<usize> {
         let (model, scene, ray) = (self.model.as_ref()?, self.scene.as_ref()?, self.ray(pos)?);
         // (By the models themselves: a click through the empty part of a
         // wide box reaches what is behind it.)
@@ -1853,8 +1907,7 @@ impl AreaView {
             &ray,
             &|i| scene.bounds(model, i),
             &|i| scene.ray_hit(model, i, &ray),
-            // (Locked objects can't be picked: a click passes them by.)
-            &|o| self.show[o.kind.index()] && !o.locked,
+            &|o| self.show[o.kind.index()] && keep(o),
         )
     }
 
@@ -1911,9 +1964,10 @@ impl AreaView {
     /// readout (Traps): its name (traps.2da's `TrapName`, else its
     /// `Label`, else its row) and its detect and disarm DCs: "Trap: Holy
     /// Trap, Average (detect DC 20, disarm DC 25)". `None` where the
-    /// object there has no trap.
+    /// object there has no trap. A locked object, which a click passes by,
+    /// is named too: its red box is drawn (review 5.16 AV3).
     pub fn trap_under(&self, game: &mg_rules::GameData, pos: Pos2) -> Option<TrapReadout> {
-        let o = &self.model.as_ref()?.objects[self.pick(pos)?];
+        let o = &self.model.as_ref()?.objects[self.pick_by(pos, &|_| true)?];
         let trap = o.trap?;
         let row = usize::from(trap.kind);
         let table = game.table("traps").ok();
@@ -2177,11 +2231,7 @@ impl AreaView {
         let along = (ground - ray.origin).length() / ray.dir.length().max(1e-6);
         // The nearest placeable or door the ray meets before the ground,
         // low enough to stand on.
-        let on = (0..model.objects.len())
-            .filter(|&j| self.surface_kind(model, j))
-            .filter_map(|j| scene.ray_hit(model, j, &ray).flatten())
-            .filter(|t| *t >= 0.0 && *t < along)
-            .min_by(f32::total_cmp)
+        let on = (self.surface_hit(model, scene, &ray, along, &|_| false))
             .map(|t| ray.origin + ray.dir * t)
             .filter(|p| {
                 let below = self.ground.as_ref().and_then(|g| g.height(p.truncate(), p.z));
@@ -2239,17 +2289,52 @@ impl AreaView {
         matches!(k, ObjectKind::Placeable | ObjectKind::Door) && self.show[k.index()]
     }
 
+    /// How far along `ray` (from 0, before `before`) it first meets the
+    /// model of a placeable or door shown (not those `except` names). An
+    /// object whose box the ray misses there is passed by without its
+    /// meshes being met (with 5,000 placeables, a point each frame took
+    /// 1.8 ms, debug).
+    fn surface_hit(
+        &self,
+        model: &AreaModel,
+        scene: &AreaScene,
+        ray: &Ray,
+        before: f32,
+        except: &dyn Fn(usize) -> bool,
+    ) -> Option<f32> {
+        (0..model.objects.len())
+            .filter(|&j| {
+                !except(j)
+                    && self.surface_kind(model, j)
+                    && Self::box_met(model, scene, ray, j, before)
+            })
+            .filter_map(|j| scene.ray_hit(model, j, ray).flatten())
+            .filter(|t| *t >= 0.0 && *t < before)
+            .min_by(f32::total_cmp)
+    }
+
+    /// Whether `ray` meets object `j`'s model box (a hair wider) before
+    /// `before`, or the object has no box: an object whose box the ray
+    /// misses need not have its meshes met.
+    fn box_met(model: &AreaModel, scene: &AreaScene, ray: &Ray, j: usize, before: f32) -> bool {
+        // (A hair wider: a face on the box's side is met as without it.)
+        const PAD: Vec3 = Vec3::splat(1e-3);
+        match scene.model_bounds(model, j) {
+            Some((min, max)) => {
+                (ray.hits_box(min - PAD, max + PAD, model.objects[j].model_transform()))
+                    .is_some_and(|t| t < before)
+            }
+            None => true,
+        }
+    }
+
     /// The height of the first surface straight below `from`: the top of a
     /// placeable or door there (their models; not those `except` names),
     /// else the ground.
     fn surface_below(&self, from: Vec3, except: &dyn Fn(usize) -> bool) -> Option<f32> {
         let (model, scene) = (self.model.as_ref()?, self.scene.as_ref()?);
         let ray = Ray { origin: from, dir: Vec3::NEG_Z };
-        let on_object = (0..model.objects.len())
-            .filter(|&j| !except(j) && self.surface_kind(model, j))
-            .filter_map(|j| scene.ray_hit(model, j, &ray).flatten())
-            .filter(|t| *t >= 0.0)
-            .min_by(f32::total_cmp);
+        let on_object = self.surface_hit(model, scene, &ray, f32::INFINITY, except);
         let on_ground = self.ground.as_ref().and_then(|g| g.hit(&ray)).map(|p| from.z - p.z);
         let t = match (on_object, on_ground) {
             (Some(a), Some(b)) => a.min(b),
@@ -2268,7 +2353,9 @@ impl AreaView {
             // (From well above anything placed, straight down.)
             let top = model.objects.iter().map(|o| o.position.z).fold(0.0_f32, f32::max) + 100.0;
             let ray = Ray { origin: at.extend(top), dir: Vec3::NEG_Z };
-            for j in (0..model.objects.len()).filter(|&j| !except(j) && self.surface_kind(model, j))
+            let meets = |j| Self::box_met(model, scene, &ray, j, f32::INFINITY);
+            for j in (0..model.objects.len())
+                .filter(|&j| !except(j) && self.surface_kind(model, j) && meets(j))
             {
                 let crossings = scene.ray_crossings(model, j, &ray).unwrap_or_default();
                 let tops = crossings.into_iter().filter(|(_, n)| n.z >= mg_area::walk::FLAT);
@@ -3407,9 +3494,7 @@ fn refresh(app: &mut Moonglow, view: &mut AreaView, ctx: &egui::Context) {
         };
         step(&format!("{} of its objects read again", changed.len()));
         view.read_since.extend(changed.iter().map(|(o, _)| *o));
-        if let Some(g) = &mut view.ground {
-            g.update(&game, &model);
-        }
+        // (The ground, the tiles' alone, is kept as it is.)
         if let (Some(s), Some(vp)) = (&mut view.scene, &app.viewport) {
             s.update_objects(&vp.gpu, &game, &model, &at);
         }
@@ -3468,9 +3553,7 @@ fn refresh(app: &mut Moonglow, view: &mut AreaView, ctx: &egui::Context) {
             let git = ws.doc(&view.git()).cloned().unwrap_or_else(|_| Gff::new(*b"GIT "));
             let at = model.read_objects(&game, &git.root, &changed);
             step(&format!("{} of its objects read again", changed.len()));
-            if let Some(g) = &mut view.ground {
-                g.update(&game, &model);
-            }
+            // (The ground, the tiles' alone, is kept as it is.)
             if let (Some(s), Some(vp)) = (&mut view.scene, &app.viewport) {
                 s.update_objects(&vp.gpu, &game, &model, &at);
             }
@@ -3974,6 +4057,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui, area: ResRef) {
         view.walkmesh = app.settings.area_ground_walkmesh;
         view.object_walkmesh = app.settings.area_object_walkmesh;
         view.grid = !app.settings.no_area_grid;
+        view.grid_squares = grid_squares_of(app.settings.grid_squares);
         view.fog = app.settings.area_fog;
         view.shadows_before = app.settings.shadows_before;
         view.fade = Fade::of(app.settings.fade_geometry);
@@ -4255,22 +4339,107 @@ pub(crate) fn start_area(app: &mut Moonglow) -> Option<mg_core::ResRef> {
 
 /// The tiles' outlines (Display Grid), drawn in the scene so that what
 /// stands on the ground hides them: at each tile's ground, and at the
-/// area's foot under a tile that is raised.
-fn grid_lines(view: &AreaView, shown: &AreaModel) -> Vec<mg_render::Line> {
-    // Faint from above, where it lies over the ground; Aurora's red, and
-    // plain to see, as the view comes down to look along the ground from
-    // the area's edge (where the grid is what tiles are counted by).
+/// area's foot under a tile that is raised; with Subdivide, each tile's
+/// smaller squares too, at its ground. `size` is the picture's, pixels.
+fn grid_lines(view: &AreaView, shown: &AreaModel, size: (u32, u32)) -> Vec<mg_render::Line> {
     let pitch = view.orbit.as_ref().map_or(MAX_PITCH, |o| o.pitch);
-    let low = ((GRID_FAINT_FROM - pitch) / (GRID_FAINT_FROM - GRID_RED_AT)).clamp(0.0, 1.0);
-    let mix = |faint: f32, red: f32| faint + (red - faint) * low;
-    let color = [1.0, mix(1.0, 0.0), mix(1.0, 0.0), mix(40.0 / 255.0, 0.9)];
-    let mut out = Vec::new();
-    for (i, t) in shown.tiles.iter().enumerate() {
+    let tiles = shown.tiles.iter().enumerate().map(|(i, t)| {
         // At the tile's ground, which some tilesets build above the tile's
         // height.
         let level = view.ground.as_ref().and_then(|g| g.tile_level(i));
-        let c = t.position.truncate().extend(level.unwrap_or(t.position.z));
-        let h = TILE_SIZE / 2.0;
+        t.position.truncate().extend(level.unwrap_or(t.position.z))
+    });
+    let screen = view.orbit.map(|o| {
+        let camera = o.camera();
+        let aspect = size.0 as f32 / size.1.max(1) as f32;
+        GridScreen {
+            matrix: camera.projection(aspect) * camera.view(),
+            near: camera.near,
+            size: Vec2::new(size.0 as f32, size.1 as f32),
+        }
+    });
+    tile_grid(tiles, view.grid_squares, pitch, screen.as_ref())
+}
+
+/// The Subdivide choices: squares across a tile's side (10 m, 5 m, 2.5 m,
+/// 2 m and 1 m squares).
+pub const GRID_SQUARES: [u8; 5] = [1, 2, 4, 5, 10];
+
+/// A kept Subdivide (`Settings::grid_squares`) as squares across a tile's
+/// side: one of [`GRID_SQUARES`], else one (the tiles alone).
+pub fn grid_squares_of(kept: Option<u8>) -> u8 {
+    kept.filter(|n| GRID_SQUARES.contains(n)).unwrap_or(1)
+}
+
+/// The side of a grid's square (meters) with `squares` across a tile.
+pub fn grid_square_side(squares: u8) -> f32 {
+    TILE_SIZE / f32::from(squares.max(1))
+}
+
+/// How points come to the picture: the camera's projection and view, its
+/// near plane and the picture's size in pixels.
+struct GridScreen {
+    matrix: glam::Mat4,
+    near: f32,
+    size: Vec2,
+}
+
+impl GridScreen {
+    /// The pixels between a tile's middle `c` and a point `step` meters
+    /// from it, along x and along y, the fewer of the two. Where a point is
+    /// not in front of the camera (the tile under or behind the eye),
+    /// none: as close as can be.
+    fn gap(&self, c: Vec3, step: f32) -> Option<f32> {
+        let at =
+            |p: Vec3| mg_area::pick::project_by(self.matrix, self.near, p).map(|q| q * self.size);
+        let middle = at(c)?;
+        let x = at(c + Vec3::new(step, 0.0, 0.0))?;
+        let y = at(c + Vec3::new(0.0, step, 0.0))?;
+        Some(middle.distance(x).min(middle.distance(y)))
+    }
+}
+
+/// How much of a subdivision's line is drawn where the squares are `gap`
+/// pixels apart: none closer than [`GRID_SPARSE_FROM`], all from
+/// [`GRID_DENSE_UNTIL`], in proportion between (so that close lines do
+/// not run together into a gray sheet as the view draws away).
+fn grid_density(gap: f32) -> f32 {
+    ((gap - GRID_SPARSE_FROM) / (GRID_DENSE_UNTIL - GRID_SPARSE_FROM)).clamp(0.0, 1.0)
+}
+
+/// The pixels between subdivisions' lines below which they are not drawn,
+/// and from which they are drawn whole.
+const GRID_SPARSE_FROM: f32 = 6.0;
+const GRID_DENSE_UNTIL: f32 = 14.0;
+
+/// The grid's lines over tiles whose middles are `tiles` (at their
+/// ground), with `squares` across each tile, from a view `pitch` radians
+/// above the ground, put on the picture by `screen` (none: subdivisions
+/// drawn whole).
+fn tile_grid(
+    tiles: impl Iterator<Item = Vec3>,
+    squares: u8,
+    pitch: f32,
+    screen: Option<&GridScreen>,
+) -> Vec<mg_render::Line> {
+    // Faint from above, where it lies over the ground; Aurora's red, and
+    // plain to see, as the view comes down to look along the ground from
+    // the area's edge (where the grid is what tiles are counted by).
+    let low = ((GRID_FAINT_FROM - pitch) / (GRID_FAINT_FROM - GRID_RED_AT)).clamp(0.0, 1.0);
+    let mix = |faint: f32, red: f32| faint + (red - faint) * low;
+    // (Subdivided, the tiles' lines stronger, to stand out among the
+    // squares' fainter ones.)
+    let squares = squares.max(1);
+    let faint = if squares > 1 { GRID_TILE_SUBDIVIDED } else { 40.0 / 255.0 };
+    let color = [1.0, mix(1.0, 0.0), mix(1.0, 0.0), mix(faint, 0.9)];
+    // The squares' lines fade as the grid turns red: low down, they would
+    // crowd the tiles that are counted by it.
+    let square_alpha = GRID_TILE_SUBDIVIDED * GRID_SQUARE_SHARE * (1.0 - low);
+    let step = grid_square_side(squares);
+    let mut out = Vec::new();
+    let mut inner = Vec::new();
+    let h = TILE_SIZE / 2.0;
+    for c in tiles {
         let corners = [(-h, -h), (h, -h), (h, h), (-h, h)].map(|(x, y)| c + Vec3::new(x, y, 0.0));
         for k in 0..4 {
             out.push(mg_render::Line { from: corners[k], to: corners[(k + 1) % 4], color });
@@ -4284,7 +4453,31 @@ fn grid_lines(view: &AreaView, shown: &AreaModel) -> Vec<mg_render::Line> {
                 out.push(mg_render::Line { from: foot[k], to: foot[(k + 1) % 4], color });
             }
         }
+        if squares == 1 || square_alpha <= 0.0 {
+            continue;
+        }
+        // The squares, at the tile's ground alone (none at the foot).
+        let density = screen.map_or(1.0, |s| s.gap(c, step).map_or(1.0, grid_density));
+        let alpha = square_alpha * density;
+        if alpha <= 0.0 {
+            continue;
+        }
+        let color = [color[0], color[1], color[2], alpha];
+        for k in 1..squares {
+            let d = -h + f32::from(k) * step;
+            inner.push(mg_render::Line {
+                from: c + Vec3::new(d, -h, 0.0),
+                to: c + Vec3::new(d, h, 0.0),
+                color,
+            });
+            inner.push(mg_render::Line {
+                from: c + Vec3::new(-h, d, 0.0),
+                to: c + Vec3::new(h, d, 0.0),
+                color,
+            });
+        }
     }
+    out.extend(inner);
     out
 }
 
@@ -4292,6 +4485,11 @@ fn grid_lines(view: &AreaView, shown: &AreaModel) -> Vec<mg_render::Line> {
 /// faint, and at which it is Aurora's red (in between, something of each).
 const GRID_FAINT_FROM: f32 = 0.6;
 const GRID_RED_AT: f32 = 0.2;
+
+/// The tiles' lines' opacity from above while the grid is subdivided (else
+/// 40 of 255), and the squares' lines' share of it.
+const GRID_TILE_SUBDIVIDED: f32 = 0.35;
+const GRID_SQUARE_SHARE: f32 = 0.6;
 
 /// How far a tile's ground is from the area's foot before the grid is
 /// drawn at both, meters.
@@ -4341,6 +4539,7 @@ fn viewport(
         creature_shadows: view.creature_shadows,
         light_shadows: view.light_shadows,
         border: app.settings.tile_border,
+        sky: !app.settings.no_sky,
         show: view.show,
         animate: !app.settings.still_objects,
         fade: view.fade.now(view.tile_mode || crate::terrain_mode::active(app, view).is_some()),
@@ -4506,7 +4705,7 @@ fn viewport(
         size: (w, h),
         orbit,
         settings: View { time: 0.0, ..settings },
-        grid: view.overlay(view.grid),
+        grid: view.overlay(view.grid).then_some(view.grid_squares),
         background: app.settings.area_background,
         merchant_signs,
         follows,
@@ -4615,11 +4814,15 @@ fn viewport(
     let read_all = vp.renderer.drawn.textures_pending > 0
         && vp.renderer.textures_still_read() == 0
         && vp.renderer.textures_read() != view.textures_drawn;
-    let kept = !follows
-        && !read_all
-        && view.targets.as_ref().is_some_and(|(t, _)| t.size == (w, h))
-        && view.drawn.as_ref().is_some_and(|(was, _)| *was == from)
-        && since.is_some_and(|s| (0.0..view.animation_step()).contains(&s));
+    // (While a command holds the haks closed, the picture drawn with them,
+    // at the size it has: `Moonglow::areas_held`.)
+    let held = app.areas_held && view.targets.is_some() && view.drawn.is_some();
+    let kept = held
+        || !follows
+            && !read_all
+            && view.targets.as_ref().is_some_and(|(t, _)| t.size == (w, h))
+            && view.drawn.as_ref().is_some_and(|(was, _)| *was == from)
+            && since.is_some_and(|s| (0.0..view.animation_step()).contains(&s));
     // (Textures read apart since the picture was drawn: shown at the next
     // step, a frame asked for then.)
     if kept
@@ -4642,7 +4845,9 @@ fn viewport(
     } else {
         Vec::new()
     };
-    vp.size_targets(&mut view.targets, w, h);
+    if !held {
+        vp.size_targets(&mut view.targets, w, h);
+    }
     let (targets, id) = view.targets.as_ref().expect("made above");
     if !kept {
         let scene = view.scene.as_ref().expect("checked above");
@@ -4668,13 +4873,14 @@ fn viewport(
         }
         view.particles_shown = frame.particles.iter().map(|b| b.vertices.len() / 4).sum();
         frame.fog = frame.fog.map(|f| view_fog(f, orbit.distance));
-        let added = view.layers.placed(scene, shown);
+        let place = |kind, index| view.place_in(shown, kind, index);
+        let added = view.layers.placed(scene, shown, &place);
         frame.instances.extend(mg_area::placed_models(&settings, &added));
         frame.instances.extend(ghost_instances);
         frame.instances.extend(paint_instances);
         frame.instances.extend(preview_instances);
         if view.overlay(view.grid) {
-            frame.lines = grid_lines(view, shown);
+            frame.lines = grid_lines(view, shown, (w, h));
         }
         let placed: Vec<(usize, Vec3)> = if sound_ranges.is_empty() {
             Vec::new()
@@ -4738,6 +4944,11 @@ fn viewport(
     // (What the picture still waits for: drawn again when it comes.)
     let drawn = &vp.renderer.drawn;
     let pending = drawn.textures_pending > 0 || drawn.game_pending > 0 || drawn.volumes_pending > 0;
+    // (The renderer's count is of the picture drawn last, which is this
+    // view's only where it drew this frame.)
+    if !kept {
+        view.waits = pending;
+    }
     let watch_failed = view.watching.read(vp, &view.area.to_string());
     let response = ui.add(
         egui::Image::new(egui::load::SizedTexture::new(*id, size))
@@ -7254,7 +7465,10 @@ fn input(app: &mut Moonglow, ui: &egui::Ui, view: &mut AreaView, response: &egui
                 if !matches!(drag, Drag::Turn { .. } | Drag::Spin { .. }) {
                     view.key_turn = None;
                 }
-                commit_moves(app, view, &moved, label);
+                match label {
+                    "Raise" => commit_hand_moves(app, view, &moved, label),
+                    _ => commit_moves(app, view, &moved, label),
+                }
             }
             None => {}
         }
@@ -7631,6 +7845,13 @@ fn append_object(
     what: String,
     by: &'static str,
 ) -> bool {
+    // (Put down onto an object, or stepped by Page Up and Page Down: a
+    // small height set by hand, marked so: review 5.16 AV4.)
+    let mut item = item;
+    let at = ["XPosition", "YPosition", "ZPosition"].map(|l| item.float(l).unwrap_or(0.0));
+    if hand_lifted(view.ground.as_ref(), kind, Vec3::from(at)) {
+        item.set(mg_area::LIFTED, mg_gff::Value::Byte(1));
+    }
     let Some(ws) = app.ws.as_mut() else { return false };
     let git = view.git();
     let index = ws.doc(&git).ok().and_then(|g| g.root.list(kind.list())).map_or(0, <[_]>::len);
@@ -7791,24 +8012,8 @@ fn fan(mesh: &mut egui::Mesh, points: &[Pos2], color: Color32) {
 /// The twelve edges of the box `min`–`max` placed by `t`.
 fn box_edges(t: glam::Mat4, min: Vec3, max: Vec3) -> impl Iterator<Item = (Vec3, Vec3)> {
     let c = mg_render::box_corners(min, max).map(|p| t.transform_point3(p));
-    BOX_EDGES.into_iter().map(move |(a, b)| (c[a], c[b]))
+    mg_render::BOX_EDGES.into_iter().map(move |(a, b)| (c[a], c[b]))
 }
-
-/// A box's edges by its corners (`mg_render::box_corners`).
-const BOX_EDGES: [(usize, usize); 12] = [
-    (0, 1),
-    (1, 3),
-    (3, 2),
-    (2, 0),
-    (4, 5),
-    (5, 7),
-    (7, 6),
-    (6, 4),
-    (0, 4),
-    (1, 5),
-    (2, 6),
-    (3, 7),
-];
 
 /// The farthest the game's camera stands from the player (metres; the
 /// camera as a player enters, NWScript's SetCameraFacing): the view's fog
@@ -8004,9 +8209,51 @@ fn raise(o: &mut Orbit, by: f32) {
 /// One command that puts each object (by its position in the model) where
 /// the drag left it.
 fn commit_moves(app: &mut Moonglow, view: &AreaView, moved: &[(usize, Vec3, f32)], label: &str) {
-    if let Some(command) = moves_command(app, view, moved, label) {
+    if let Some(command) = moves_command(app, view, moved, label, false) {
         app.actions.push(Action::Apply(command));
     }
+}
+
+/// [`commit_moves`] for a height set by hand (Alt + drag, Page Up and
+/// Page Down, Drop onto Object, Drop to Ground): each object's small lift
+/// is marked so ([`hand_lift_edit`]).
+fn commit_hand_moves(
+    app: &mut Moonglow,
+    view: &AreaView,
+    moved: &[(usize, Vec3, f32)],
+    label: &str,
+) {
+    if let Some(command) = moves_command(app, view, moved, label, true) {
+        app.actions.push(Action::Apply(command));
+    }
+}
+
+/// The edit that marks object `o`, standing at `to` with its height set
+/// by hand, as lifted so ([`mg_area::LIFTED`]): where its height above
+/// the floor under it is over 0 and up to [`ON_GROUND`], which a drag or
+/// a copy would otherwise put on the floor; the mark taken away where it
+/// is anywhere else. `None` where the mark is as it should be already.
+pub(crate) fn hand_lift_edit(
+    ground: Option<&Ground>,
+    git: ResKey,
+    o: &mg_area::AreaObject,
+    to: Vec3,
+) -> Option<mg_edit::Edit> {
+    let want = hand_lifted(Some(ground?), o.kind, to);
+    (want != o.lifted).then(|| mg_edit::Edit::SetField {
+        key: git,
+        path: mg_edit::GffPath::root().item(o.kind.list(), o.index),
+        label: mg_area::LIFTED.into(),
+        value: want.then_some(mg_gff::Value::Byte(1)),
+    })
+}
+
+/// Whether an object of `kind` standing at `to`, its height set by hand,
+/// is marked lifted ([`mg_area::LIFTED`]): it is over 0 and up to
+/// [`ON_GROUND`] above the floor under it.
+fn hand_lifted(ground: Option<&Ground>, kind: ObjectKind, to: Vec3) -> bool {
+    let lift = ground.and_then(|g| g.floor_under(to.truncate(), to.z, SUNK)).map(|f| to.z - f);
+    lifts(kind) && lift.is_some_and(|l| l > 0.0 && l <= ON_GROUND)
 }
 
 /// The command that stands each object (by its place in the model) where
@@ -8016,6 +8263,7 @@ fn moves_command(
     view: &AreaView,
     moved: &[(usize, Vec3, f32)],
     label: &str,
+    hand: bool,
 ) -> Option<Command> {
     let (Some(model), Some(ws)) = (&view.model, app.ws.as_mut()) else { return None };
     let git = view.git();
@@ -8027,6 +8275,9 @@ fn moves_command(
         let o = &model.objects[i];
         let Some(s) = doc.root.list(o.kind.list()).and_then(|l| l.get(o.index)) else { continue };
         edits.extend(mg_area::edit::move_edits_on(git, o, s, position, rotation, Some(&on)));
+        if hand {
+            edits.extend(hand_lift_edit(view.ground.as_ref(), git, o, position));
+        }
     }
     (!edits.is_empty()).then(|| Command::new(label, edits))
 }
@@ -8677,7 +8928,7 @@ fn commit_key_turn(app: &mut Moonglow, view: &mut AreaView, now: bool) {
     let selected = std::mem::replace(&mut view.selection, k.selection);
     let moved = view.turned(k.by);
     view.selection = selected;
-    if let Some(command) = moves_command(app, view, &moved, "Rotate") {
+    if let Some(command) = moves_command(app, view, &moved, "Rotate", false) {
         if !now {
             app.actions.push(Action::Apply(command));
         } else if let Err(e) = app.apply(command) {
@@ -8800,7 +9051,7 @@ fn drop_to_ground(app: &mut Moonglow, view: &AreaView) {
             ((z - o.position.z).abs() > 1e-4).then_some((i, xy.extend(z), o.rotation))
         })
         .collect();
-    commit_moves(app, view, &moved, "Drop to Ground");
+    commit_hand_moves(app, view, &moved, "Drop to Ground");
 }
 
 /// How far above an object Drop onto Object looks for a surface, meters:
@@ -8834,7 +9085,7 @@ fn drop_onto_objects(app: &mut Moonglow, view: &AreaView) {
             ))
         })
         .collect();
-    commit_moves(app, view, &moved, "Drop onto Object");
+    commit_hand_moves(app, view, &moved, "Drop onto Object");
 }
 
 /// How near a surface an object counts as standing on it, meters (what
@@ -8881,7 +9132,7 @@ fn step_to_surface(app: &mut Moonglow, view: &AreaView, up: bool) {
         .map(|(o, &i)| (i, o.position + Vec3::Z * by, o.rotation))
         .collect();
     let label = if up { "Raise to Surface" } else { "Lower to Surface" };
-    commit_moves(app, view, &moved, label);
+    commit_hand_moves(app, view, &moved, label);
 }
 
 /// Page Up and Page Down while placing: the blueprint about to be placed
@@ -10263,13 +10514,16 @@ const SUNK: f32 = 1.0;
 /// Up to [`ON_GROUND`] above that floor, it stands on it (0): a post put
 /// on the drawn treads of steps a little over their walkmesh's ramp, or
 /// left so by another program, otherwise floated as far over the gravel
-/// when copied there (the owner's report, 5.16.0).
+/// when copied there (the owner's report, 5.16.0). Not one whose height
+/// was set so by hand ([`mg_area::LIFTED`], [`hand_lift_edit`]): it keeps
+/// it (the owner's ruling on review 5.16's AV4).
 fn lift_over(ground: Option<&Ground>, o: &mg_area::AreaObject) -> Option<f32> {
     let floor = ground?.floor_under(o.position.truncate(), o.position.z, SUNK)?;
     let lift = o.position.z - floor;
     Some(match o.kind {
         ObjectKind::Creature => 0.0,
-        _ if lift > 0.0 && lift <= ON_GROUND => 0.0,
+        // (Unless its height was set so by hand: review 5.16 AV4.)
+        _ if lift > 0.0 && lift <= ON_GROUND && !o.lifted => 0.0,
         _ => lift,
     })
 }
@@ -10379,7 +10633,7 @@ pub(crate) fn resources_used(view: &AreaView) -> Vec<(&'static str, String)> {
             ("Object models", u.object_models.to_string()),
             ("Meshes", u.meshes.to_string()),
             ("Triangles", u.triangles.to_string()),
-            ("Model memory", format!("{:.1} MB", u.buffer_bytes as f64 / 1048576.0)),
+            ("Model memory", crate::text::megabytes(u.buffer_bytes)),
             ("Textures", u.textures.to_string()),
         ]);
     }
@@ -10593,6 +10847,165 @@ fn clock_of(seconds: f64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The grid as 5.18.0 drew it (its \`grid_lines\` copied, the tiles
+    /// given): what Subdivide at 10 m must still draw, line for line.
+    fn grid_before_subdivide(tiles: &[Vec3], pitch: f32) -> Vec<mg_render::Line> {
+        let low = ((GRID_FAINT_FROM - pitch) / (GRID_FAINT_FROM - GRID_RED_AT)).clamp(0.0, 1.0);
+        let mix = |faint: f32, red: f32| faint + (red - faint) * low;
+        let color = [1.0, mix(1.0, 0.0), mix(1.0, 0.0), mix(40.0 / 255.0, 0.9)];
+        let mut out = Vec::new();
+        for &c in tiles {
+            let h = TILE_SIZE / 2.0;
+            let corners =
+                [(-h, -h), (h, -h), (h, h), (-h, h)].map(|(x, y)| c + Vec3::new(x, y, 0.0));
+            for k in 0..4 {
+                out.push(mg_render::Line { from: corners[k], to: corners[(k + 1) % 4], color });
+            }
+            if c.z.abs() > GRID_FOOT_APART {
+                let foot = corners.map(|p| p.truncate().extend(0.0));
+                for k in 0..4 {
+                    out.push(mg_render::Line { from: foot[k], to: foot[(k + 1) % 4], color });
+                }
+            }
+        }
+        out
+    }
+
+    /// Some tiles: flat, raised and sunk.
+    fn grid_tiles() -> Vec<Vec3> {
+        vec![
+            Vec3::new(5.0, 5.0, 0.0),
+            Vec3::new(15.0, 5.0, 5.0),
+            Vec3::new(5.0, 15.0, -2.5),
+            Vec3::new(15.0, 15.0, 0.01),
+        ]
+    }
+
+    /// A camera's screen over the tiles: \`distance\` meters from the
+    /// middle of the four, \`pitch\` radians above the ground, on a
+    /// 1920×1080 picture.
+    fn grid_screen(distance: f32, pitch: f32) -> GridScreen {
+        let o = Orbit { target: Vec3::new(10.0, 10.0, 0.0), distance, yaw: -2.2, pitch };
+        let camera = o.camera();
+        GridScreen {
+            matrix: camera.projection(1920.0 / 1080.0) * camera.view(),
+            near: camera.near,
+            size: Vec2::new(1920.0, 1080.0),
+        }
+    }
+
+    /// Subdivide at 10 m (one square a tile) draws the grid exactly as
+    /// before it was added, at every pitch and with or without a camera.
+    #[test]
+    fn the_grid_at_10_m_is_the_grid_as_it_was() {
+        let tiles = grid_tiles();
+        for pitch in [MAX_PITCH, 0.85, 0.6, 0.4, 0.2, 0.05] {
+            let before = grid_before_subdivide(&tiles, pitch);
+            let screen = grid_screen(30.0, pitch);
+            for s in [None, Some(&screen)] {
+                assert_eq!(tile_grid(tiles.iter().copied(), 1, pitch, s), before, "{pitch}");
+            }
+        }
+        assert_eq!(grid_before_subdivide(&tiles, MAX_PITCH).len(), 4 * 4 + 2 * 4, "the foot too");
+    }
+
+    /// At 2.5 m (four squares a tile), from above: the tiles' lines as
+    /// before but stronger, and three lines each way across each tile at
+    /// its own ground (none at the foot), faint.
+    #[test]
+    fn the_grid_at_2_5_m_adds_three_lines_each_way_a_tile() {
+        let tiles = grid_tiles();
+        let lines = tile_grid(tiles.iter().copied(), 4, MAX_PITCH, None);
+        let before = grid_before_subdivide(&tiles, MAX_PITCH);
+        let (outline, squares) = lines.split_at(before.len());
+        for (a, b) in outline.iter().zip(&before) {
+            assert_eq!((a.from, a.to), (b.from, b.to));
+            assert_eq!(a.color, [1.0, 1.0, 1.0, GRID_TILE_SUBDIVIDED], "stronger");
+        }
+        assert_eq!(squares.len(), tiles.len() * 2 * 3);
+        for (t, c) in tiles.iter().enumerate() {
+            let mine = &squares[t * 6..t * 6 + 6];
+            for l in mine {
+                assert_eq!(l.color, [1.0, 1.0, 1.0, GRID_TILE_SUBDIVIDED * GRID_SQUARE_SHARE]);
+                assert!(l.from.z == c.z && l.to.z == c.z, "at the tile's ground");
+                assert!((l.from.distance(l.to) - TILE_SIZE).abs() < 1e-4, "across the tile");
+            }
+            let mut xs: Vec<f32> = (mine.iter().step_by(2)).map(|l| l.from.x - c.x).collect();
+            xs.sort_by(f32::total_cmp);
+            assert_eq!(xs, [-2.5, 0.0, 2.5]);
+            let mut ys: Vec<f32> =
+                (mine.iter().skip(1).step_by(2)).map(|l| l.from.y - c.y).collect();
+            ys.sort_by(f32::total_cmp);
+            assert_eq!(ys, [-2.5, 0.0, 2.5]);
+        }
+        // (The other choices: so many lines.)
+        for (n, each) in [(2, 1), (5, 4), (10, 9)] {
+            let lines = tile_grid(tiles.iter().copied(), n, MAX_PITCH, None);
+            assert_eq!(lines.len() - before.len(), tiles.len() * 2 * each, "{n}");
+        }
+    }
+
+    /// The squares fade below 14 pixels apart and are gone below 6; low
+    /// enough to turn the grid red, they are gone too; a tile under the eye
+    /// (its middle behind the camera) keeps them whole.
+    #[test]
+    fn the_grid_s_squares_fade_when_dense_and_low() {
+        assert_eq!(grid_density(0.0), 0.0);
+        assert_eq!(grid_density(GRID_SPARSE_FROM), 0.0);
+        assert_eq!(grid_density(10.0), 0.5);
+        assert_eq!(grid_density(GRID_DENSE_UNTIL), 1.0);
+        assert_eq!(grid_density(100.0), 1.0);
+        let tiles = grid_tiles();
+        let squares = |n, distance, pitch| {
+            let screen = grid_screen(distance, pitch);
+            let lines = tile_grid(tiles.iter().copied(), n, pitch, Some(&screen));
+            lines.into_iter().skip(grid_before_subdivide(&tiles, pitch).len()).collect::<Vec<_>>()
+        };
+        // Close: all of them, whole.
+        let close = squares(4, 30.0, 0.85);
+        assert_eq!(close.len(), tiles.len() * 6);
+        assert!(close.iter().all(|l| l.color[3] == GRID_TILE_SUBDIVIDED * GRID_SQUARE_SHARE));
+        // Far: none (1 m squares 1,000 m away are a pixel or so apart).
+        assert!(squares(10, 1000.0, 0.85).is_empty());
+        // In between: some fainter.
+        let gap = |d| grid_screen(d, 0.85).gap(Vec3::new(5.0, 5.0, 0.0), 1.0).unwrap();
+        let d = (10..2000).map(|d| d as f32).find(|d| gap(*d) < 10.0).unwrap();
+        let mid = squares(10, d, 0.85);
+        assert!(mid.iter().any(|l| l.color[3] < GRID_TILE_SUBDIVIDED * GRID_SQUARE_SHARE));
+        // Red: none; halfway to red, half as strong.
+        assert!(squares(4, 30.0, GRID_RED_AT).is_empty());
+        let half = squares(4, 30.0, (GRID_FAINT_FROM + GRID_RED_AT) / 2.0);
+        assert!(
+            half.iter()
+                .all(|l| l.color[3] <= GRID_TILE_SUBDIVIDED * GRID_SQUARE_SHARE / 2.0 + 1e-6)
+        );
+        // A tile behind the camera: whole, not lost.
+        let screen = grid_screen(30.0, 0.85);
+        let eye =
+            Orbit { target: Vec3::new(10.0, 10.0, 0.0), distance: 30.0, yaw: -2.2, pitch: 0.85 }
+                .camera()
+                .eye;
+        // (A tile raised to the eye's height, behind it.)
+        let behind = eye + (eye - Vec3::new(10.0, 10.0, 0.0)).with_z(0.0).normalize() * 20.0;
+        assert_eq!(screen.gap(behind, 2.5), None);
+        let lines = tile_grid(std::iter::once(behind), 4, 0.85, Some(&screen));
+        assert_eq!(lines.len(), 4 + 4 + 6, "its lines, at the foot too, and its squares");
+    }
+
+    /// A kept Subdivide reads as one of its choices, anything else as the
+    /// tiles alone.
+    #[test]
+    fn a_kept_subdivide_reads_as_a_choice() {
+        assert_eq!(grid_squares_of(None), 1);
+        for n in GRID_SQUARES {
+            assert_eq!(grid_squares_of(Some(n)), n);
+        }
+        for n in [0, 3, 6, 11, 255] {
+            assert_eq!(grid_squares_of(Some(n)), 1, "{n}");
+        }
+        assert_eq!(GRID_SQUARES.map(grid_square_side), [10.0, 5.0, 2.5, 2.0, 1.0]);
+    }
 
     /// The view's clock kept for days steps as finely as in its first
     /// hour: a frame's step at 144 frames a second moves it a frame on

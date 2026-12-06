@@ -38,6 +38,14 @@ use mg_mdl::Animation;
 /// round at its length.
 pub const REBASE: f32 = 3600.0;
 
+/// How many whole rounds of a loop one step hears the events of, at
+/// most: a loop far shorter than the step (a hak's model can give any
+/// length above zero) would otherwise repeat its events without end.
+/// It is far above what a real loop and a long step come to (a loop of
+/// a second stepped by a quarter of an hour is 900 rounds, and each
+/// event of each is heard: `mg-area`'s `a_time_kept_for_days_stays_fine`).
+const LOOP_ROUNDS_HEARD: usize = 4096;
+
 /// What follows an animation played once ([`Mode::Once`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Then {
@@ -362,9 +370,18 @@ impl Player {
                 return self.give_way(left, to - length, speed, heard);
             }
             let (mut start, mut inclusive, mut end) = (from, fresh, to);
-            while end >= length {
+            if end >= length {
                 hear(start, length, inclusive, heard);
-                (start, inclusive, end) = (0.0, true, end - length);
+                // (The whole rounds after it in one sum, `%` being exact:
+                // the events of a few of them heard. An endless time, from
+                // an endless speed, comes to the start.)
+                let over = end - length;
+                end = if over.is_finite() { over % length } else { 0.0 };
+                let rounds = ((over - end) / length).round();
+                for _ in 0..(rounds.min(LOOP_ROUNDS_HEARD as f32) as usize) {
+                    hear(0.0, length, true, heard);
+                }
+                (start, inclusive) = (0.0, true);
             }
             hear(start, end, inclusive, heard);
             self.now.time = end;
@@ -528,6 +545,30 @@ mod tests {
         // (From 0.75 to 3.25: two whole rounds and a quarter.)
         assert_eq!(names, ["step_l", "step_r", "step_l", "step_r", "step_l"]);
         assert!(close(p.time(), 0.25), "{}", p.time());
+    }
+
+    /// A loop far shorter than a step (a hak's model can give any length
+    /// above zero) goes round in one sum, not one pass a round, and its
+    /// events are heard for a few rounds, not for every one.
+    #[test]
+    fn a_tiny_loop_ends_its_step_and_hears_a_few_rounds() {
+        let (send, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let anims = vec![Animation {
+                name: "pause1".into(),
+                length: 1e-10,
+                events: vec![(0.0, "blink".into())],
+                ..Default::default()
+            }];
+            let mut p = Player::new();
+            let heard = step(&mut p, &anims, 0.1);
+            let _ = send.send((heard.len(), p.time()));
+        });
+        let (heard, time) = got
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("a step of a tiny loop never ended");
+        assert!((1..=LOOP_ROUNDS_HEARD + 2).contains(&heard), "{heard}");
+        assert!((0.0..1e-10).contains(&time), "{time}");
     }
 
     #[test]
