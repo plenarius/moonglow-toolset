@@ -33,6 +33,7 @@ use mg_module::doctor::Severity;
 
 use crate::Moonglow;
 use crate::row_copy::{self, Asked as RowCopy};
+use crate::text::count;
 
 /// The accessible name of Problems' body (its rows, or the words saying
 /// what fills it): apart from the panel's tab and switch, which share its
@@ -126,12 +127,23 @@ impl Filter {
 
     /// Whether it shows `p`, its words already made a needle.
     fn shows(&self, needle: &mg_core::text::Needle, p: &Problem) -> bool {
-        let hidden = match p.severity {
+        !self.hides_kind(p) && (needle.is_empty() || needle.finds_in(&folded(p)))
+    }
+
+    /// Whether it shows `s`'s finding `at`: [`Filter::shows`], by the
+    /// fields the set folded as it was set.
+    fn shows_in(&self, needle: &mg_core::text::Needle, s: &Set, at: usize) -> bool {
+        let Some(p) = s.problems.get(at) else { return false };
+        !self.hides_kind(p)
+            && (needle.is_empty() || s.folded.get(at).is_some_and(|f| needle.finds_in(f)))
+    }
+
+    /// Whether it hides `p`'s kind (errors, warnings).
+    fn hides_kind(&self, p: &Problem) -> bool {
+        match p.severity {
             Severity::Error => self.hide_errors,
             _ => self.hide_warnings,
-        };
-        use mg_core::text::fold;
-        !hidden && needle.finds_in(&[&fold(&p.message), &fold(&p.check), &fold(&p.at)])
+        }
     }
 
     /// What it is, in words: `"chest", warnings hidden` (a saved file's
@@ -186,6 +198,16 @@ pub struct Set {
     pub checked: Option<u64>,
     /// Its errors, counted as it was set.
     errors: usize,
+    /// Each finding's fields the filter's words are found in, folded as
+    /// it was set ([`folded`]), not at each keystroke.
+    folded: Vec<[String; 3]>,
+}
+
+/// A finding's fields the filter's words are found in (its message, its
+/// check id, its place), folded.
+fn folded(p: &Problem) -> [String; 3] {
+    use mg_core::text::fold;
+    [fold(&p.message), fold(&p.check), fold(&p.at)]
 }
 
 impl Set {
@@ -285,7 +307,8 @@ impl Problems {
         // (Errors first: they are what stops the game.)
         problems.sort_by_key(|p| p.severity != Severity::Error);
         let errors = problems.iter().filter(|p| p.severity == Severity::Error).count();
-        let set = Set { source, problems, stale: None, checked, errors };
+        let folded = problems.iter().map(folded).collect();
+        let set = Set { source, problems, stale: None, checked, errors, folded };
         if self.selected.as_ref().is_some_and(|(s, _)| *s == set.source) {
             self.selected = None;
         }
@@ -327,11 +350,14 @@ impl Problems {
         let chosen = (self.selected.as_ref())
             .filter(|(s, _)| s == source)
             .and_then(|(_, at)| set.problems.get(*at).cloned());
-        let before = set.problems.len();
-        set.problems.retain(|p| keep(p));
-        if set.problems.len() == before {
+        let kept: Vec<bool> = set.problems.iter().map(&keep).collect();
+        if kept.iter().all(|k| *k) {
             return;
         }
+        let mut each = kept.iter();
+        set.problems.retain(|_| *each.next().unwrap_or(&true));
+        let mut each = kept.iter();
+        set.folded.retain(|_| *each.next().unwrap_or(&true));
         set.errors = set.problems.iter().filter(|p| p.severity == Severity::Error).count();
         if self.selected.as_ref().is_some_and(|(s, _)| s == source) {
             self.selected = (chosen.and_then(|c| set.problems.iter().position(|p| *p == c)))
@@ -395,7 +421,9 @@ impl Problems {
     /// `s`'s findings the filter shows, in the order listed.
     fn shown<'a>(&'a self, s: &'a Set) -> impl Iterator<Item = &'a Problem> + 'a {
         let needle = mg_core::text::Needle::new(&self.filter.text);
-        s.problems.iter().filter(move |p| self.filter.shows(&needle, p))
+        (s.problems.iter().enumerate())
+            .filter(move |(at, _)| self.filter.shows_in(&needle, s, *at))
+            .map(|(_, p)| p)
     }
 
     /// Whether the filter shows `p`.
@@ -473,7 +501,7 @@ impl Problems {
             let before = l.rows.len();
             l.rows.extend(
                 (s.problems.iter().enumerate())
-                    .filter(|(_, p)| self.filter.shows(&needle, p))
+                    .filter(|(at, _)| self.filter.shows_in(&needle, s, *at))
                     .map(|(at, _)| Row::Problem { set, at }),
             );
             let shown = l.rows.len() - before;
@@ -536,14 +564,6 @@ pub(crate) fn save_as(app: &mut Moonglow, source: &Source) {
     match mg_module::write_replacing(&path, app.problems.saved_text(source).as_bytes()) {
         Ok(()) => app.log.info(format!("Saved Problems to {}", path.display())),
         Err(e) => app.log.error(format!("Could not write {}: {e}", path.display())),
-    }
-}
-
-/// "1 error", "3 warnings".
-pub(crate) fn count(n: usize, what: &str) -> String {
-    match n {
-        1 => format!("1 {what}"),
-        n => format!("{n} {what}s"),
     }
 }
 
@@ -912,19 +932,9 @@ fn keyed(app: &mut Moonglow, ui: &mut Ui, rows: &[Row], has: bool, line: f32) ->
         return None;
     }
     let problem_rows = || rows.iter().enumerate().filter(|(_, r)| matches!(r, Row::Problem { .. }));
-    let page = ((ui.available_height() / line) as isize - 1).max(1);
+    let page = crate::list_keys::page_rows(ui.available_height(), line);
     let now = selected_row(&app.problems, rows);
-    let steps = [
-        (Key::ArrowDown, 1isize),
-        (Key::ArrowUp, -1),
-        (Key::PageDown, page),
-        (Key::PageUp, -page),
-        (Key::End, isize::MAX / 2),
-        (Key::Home, isize::MIN / 2),
-    ];
-    let pressed =
-        ui.input_mut(|i| steps.into_iter().find(|(k, _)| i.consume_key(egui::Modifiers::NONE, *k)));
-    if let Some((_, by)) = pressed {
+    if let Some(by) = crate::list_keys::take_move(ui) {
         // (By findings, the headings passed over: the place among the
         // findings is worked out on the rows made for this revision, only
         // as a key is pressed.)
@@ -932,11 +942,8 @@ fn keyed(app: &mut Moonglow, ui: &mut Ui, rows: &[Row], has: bool, line: f32) ->
         if all.is_empty() {
             return None;
         }
-        let last = all.len() as isize - 1;
-        let from = now
-            .and_then(|r| all.iter().position(|x| *x == r))
-            .map_or(if by > 0 { -1 } else { last + 1 }, |x| x as isize);
-        let to = all[from.saturating_add(by).clamp(0, last) as usize];
+        let from = now.and_then(|r| all.iter().position(|x| *x == r));
+        let to = all[crate::list_keys::step(from, all.len(), by, page).unwrap_or(0)];
         if let Row::Problem { set, at } = rows[to] {
             app.problems.selected = Some((app.problems.sets[set].source.clone(), at));
             app.problems.scroll_to = true;
@@ -988,9 +995,10 @@ fn fix_all(app: &mut Moonglow) -> Arc<FixAll> {
 pub const REMOVE: &str = "Remove from Problems";
 
 /// The source whose job runs now (Build Module's, Verify Module's): what
-/// it found is not known yet.
+/// it found is not known yet. (Both are the window's job, read as it
+/// is, not the Status Bar's line made of it.)
 fn running(app: &Moonglow) -> Option<Source> {
-    match app.job_shown()?.title.as_str() {
+    match app.job.as_ref()?.title.as_str() {
         "Build Module" => Some(Source::Build),
         "Verify Module" => Some(Source::Verify),
         _ => None,
@@ -1317,12 +1325,7 @@ fn problem(
         ui.painter().rect_filled(room, 2.0, t.accent_fill);
     }
     if look.ringed {
-        let (ring_rect, ring) = if look.selected {
-            (room.shrink(1.5), egui::Stroke::new(1.5, t.on_fill))
-        } else {
-            (room, egui::Stroke::new(1.0, t.accent))
-        };
-        ui.painter().rect_stroke(ring_rect, 2.0, ring, egui::StrokeKind::Inside);
+        mg_uikit::paint_focus_ring(ui.painter(), t, room, 2.0, look.selected, 0.0);
     }
     // (A right click chooses it too: Ctrl+C after its menu copies it.)
     did.chosen = row.clicked() || row.secondary_clicked();

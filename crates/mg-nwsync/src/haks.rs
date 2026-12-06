@@ -24,7 +24,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::io::{BufWriter, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -283,6 +283,18 @@ impl Store<'_> {
         Ok(self.read_from(sha1)?.map(|(stored, _)| stored))
     }
 
+    /// The start of a data file as stored ([`crate::HEAD`] bytes) and its
+    /// length: `None` where neither has it. The game's storage first, as
+    /// [`Store::read`] takes it.
+    fn stored_head(&self, sha1: &Sha1) -> Result<Option<(Vec<u8>, u64)>, String> {
+        if let Some(g) = self.game
+            && let Some(head) = g.stored_head(sha1)?
+        {
+            return Ok(Some(head));
+        }
+        (self.cache.stored_head(sha1)).map_err(|e| format!("{}: {e}", self.cache.root().display()))
+    }
+
     /// A resource's bytes, checked against its SHA-1 and size. The cache's
     /// copy of one that doesn't unpack to its SHA-1 (a write cut off) is
     /// taken away, for the next pull to download again; one only the
@@ -291,15 +303,8 @@ impl Store<'_> {
         let (stored, cached) = self
             .read_from(sha1)?
             .ok_or_else(|| format!("{key}: its data ({}) is not downloaded yet", sha1_hex(sha1)))?;
-        let data = unpack(&stored).and_then(|data| {
-            let got = mg_core::sha1::sha1(&data);
-            if got == *sha1 {
-                Ok(data)
-            } else {
-                Err(format!("its SHA-1 is {}, not {}", sha1_hex(&got), sha1_hex(sha1)))
-            }
-        });
-        let data = match data {
+        // (The size is said below, where a copy it disagrees with stays.)
+        let data = match crate::unpack_checked(&stored, sha1, 0) {
             Ok(data) => data,
             Err(e) if cached => {
                 self.cache.discard(sha1);
@@ -337,16 +342,23 @@ pub fn size_unknown(entry: &Entry) -> bool {
     entry.2 == 0 && entry.1 != EMPTY
 }
 
-/// The size of a resource as stored: a compressed buffer's header says
-/// it, else it is the stored bytes'.
-fn stored_size(stored: &[u8]) -> Result<u32, String> {
-    if stored.starts_with(&mg_erf::compressedbuf::MAGIC_NSYC) && stored.len() >= 16 {
-        let mut n = [0u8; 4];
-        n.copy_from_slice(&stored[12..16]);
-        return Ok(u32::from_le_bytes(n));
+/// The size of a resource from the start of its data as stored (`head`,
+/// [`crate::HEAD`] bytes, or all of it where it is shorter) and its whole
+/// length (`len`): a compressed buffer's header says it, else it is the
+/// stored bytes'.
+fn stored_size(head: &[u8], len: u64) -> Result<u32, String> {
+    if head.starts_with(&mg_erf::compressedbuf::MAGIC_NSYC) {
+        if head.len() >= crate::HEAD {
+            let mut n = [0u8; 4];
+            n.copy_from_slice(&head[12..16]);
+            return Ok(u32::from_le_bytes(n));
+        }
+        // (A buffer too short for its header, all of it here: unpacked to
+        // say why.)
+        return Ok(unpack(head)?.len() as u32);
     }
-    // (Raw bytes, or a buffer too short for its header: unpacked to tell.)
-    Ok(unpack(stored)?.len() as u32)
+    // (Raw bytes: they are the resource.)
+    Ok(len as u32)
 }
 
 /// The entries with their sizes where the manifest doesn't say them (one
@@ -360,10 +372,10 @@ pub fn sizes(entries: &[Entry], store: Store<'_>) -> Result<Vec<Entry>, String> 
             (0, _) if *sha == EMPTY => 0,
             (0, Some(n)) => *n,
             (0, None) => {
-                let stored = store.read(sha)?.ok_or_else(|| {
+                let (head, len) = store.stored_head(sha)?.ok_or_else(|| {
                     format!("{key}: its data ({}) is not downloaded yet", sha1_hex(sha))
                 })?;
-                let n = stored_size(&stored).map_err(|e| format!("{key}: {e}"))?;
+                let n = stored_size(&head, len).map_err(|e| format!("{key}: {e}"))?;
                 known.insert(*sha, n);
                 n
             }
@@ -379,31 +391,9 @@ fn header() -> mg_erf::Header {
     mg_erf::Header { file_type: *b"HAK ", ..Default::default() }
 }
 
-/// Writes a file through a part file beside it, moved into place once
-/// whole.
-fn write_through_part(
-    path: &Path,
-    write: impl FnOnce(&mut BufWriter<std::fs::File>) -> Result<(), String>,
-) -> Result<(), String> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let part = path.with_file_name(format!(".{name}.{}-{n}.part", std::process::id()));
-    let made = (|| {
-        let file = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
-        let mut w = BufWriter::with_capacity(1 << 20, file);
-        write(&mut w)?;
-        let file = w.into_inner().map_err(|e| format!("{}: {}", part.display(), e.error()))?;
-        file.sync_all().map_err(|e| format!("{}: {e}", part.display()))?;
-        drop(file);
-        crate::cache::into_place(&part, path).map_err(|e| format!("{}: {e}", path.display()))
-    })();
-    if made.is_err() {
-        let _ = std::fs::remove_file(&part);
-    }
-    made
+/// What an error of a file says.
+fn said(path: &Path, e: std::io::Error) -> String {
+    format!("{}: {e}", path.display())
 }
 
 /// Writes a planned hak into the cache, unless the cache has it already:
@@ -418,19 +408,23 @@ pub fn write_hak(
     if path.is_file() {
         return Ok((path, false));
     }
-    write_through_part(&path, |w| {
-        let layout = hak.layout();
-        mg_erf::write_streamed(w, &header(), &layout, |i| {
-            if stop() {
-                return Err(std::io::Error::other("canceled"));
-            }
-            let (key, sha, size) = &hak.resources[i];
-            let bytes = store.bytes(key, sha, *size).map_err(std::io::Error::other)?;
-            progress(bytes.len() as u64);
-            Ok(Cow::Owned(bytes))
-        })
-        .map_err(|e| format!("hak {}: {e}", hak.name))
-    })?;
+    crate::cache::write_through_part(
+        &path,
+        |w| {
+            let layout = hak.layout();
+            mg_erf::write_streamed(w, &header(), &layout, |i| {
+                if stop() {
+                    return Err(std::io::Error::other("canceled"));
+                }
+                let (key, sha, size) = &hak.resources[i];
+                let bytes = store.bytes(key, sha, *size).map_err(std::io::Error::other)?;
+                progress(bytes.len() as u64);
+                Ok(Cow::Owned(bytes))
+            })
+            .map_err(|e| format!("hak {}: {e}", hak.name))
+        },
+        said,
+    )?;
     Ok((path, true))
 }
 
@@ -448,7 +442,11 @@ pub fn write_file(
         return Ok(path);
     }
     let bytes = store.bytes(key, sha1, size)?;
-    write_through_part(&path, |w| w.write_all(&bytes).map_err(|e| e.to_string()))?;
+    crate::cache::write_through_part(
+        &path,
+        |w| w.write_all(&bytes).map_err(|e| e.to_string()),
+        said,
+    )?;
     Ok(path)
 }
 
@@ -821,7 +819,27 @@ mod tests {
         let data = b"some bytes, some bytes, some bytes".to_vec();
         let packed =
             mg_erf::compressedbuf::compress(&data, mg_erf::compressedbuf::MAGIC_NSYC).unwrap();
-        assert_eq!(stored_size(&packed).unwrap(), data.len() as u32);
-        assert_eq!(stored_size(&data).unwrap(), data.len() as u32);
+        let head = |b: &[u8]| (b[..b.len().min(crate::HEAD)].to_vec(), b.len() as u64);
+        let (h, n) = head(&packed);
+        assert_eq!(stored_size(&h, n).unwrap(), data.len() as u32);
+        let (h, n) = head(&data);
+        assert_eq!(stored_size(&h, n).unwrap(), data.len() as u32);
+        // (A buffer cut inside its header is said, as unpacking says it.)
+        let (h, n) = head(&packed[..10]);
+        assert_eq!(stored_size(&h, n).unwrap_err(), unpack(&packed[..10]).unwrap_err());
+        // From the cache's files: their start and length alone.
+        let cache = Cache::new(mg_testkit::scratch_dir("nwsync-haks-stored-size"));
+        let store = Store { game: None, cache: &cache };
+        let (packed_sha, raw_sha) = (mg_core::sha1::sha1(&data), mg_core::sha1::sha1(b"raw"));
+        cache.put(&packed_sha, &packed).unwrap();
+        cache.put(&raw_sha, b"raw").unwrap();
+        assert_eq!(cache.stored_head(&raw_sha).unwrap(), Some((b"raw".to_vec(), 3)));
+        assert_eq!(cache.stored_head(&mg_core::sha1::sha1(b"none")).unwrap(), None);
+        let entries = [(key("a.2da"), packed_sha, 0), (key("b.2da"), raw_sha, 0)];
+        let sized = sizes(&entries, store).unwrap();
+        assert_eq!(
+            sized,
+            [(key("a.2da"), packed_sha, data.len() as u32), (key("b.2da"), raw_sha, 3)]
+        );
     }
 }

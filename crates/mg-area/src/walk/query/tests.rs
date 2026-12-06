@@ -55,11 +55,18 @@ fn tile(material: impl Fn(usize, usize) -> u32, deck: bool) -> Walkmesh {
 }
 
 fn ground() -> Ground {
+    ground_with(None)
+}
+
+/// [`ground`] with `extra` among tile 0's faces, last.
+fn ground_with(extra: Option<WalkFace>) -> Ground {
     let block = |x: usize, y: usize| {
         if (2..4).contains(&x) && (2..4).contains(&y) { NONWALK } else { GRASS }
     };
+    let mut first = tile(block, false);
+    first.faces.extend(extra);
     let tiles = [
-        (tile(block, false), Mat4::from_translation(Vec3::new(5.0, 5.0, 0.0))),
+        (first, Mat4::from_translation(Vec3::new(5.0, 5.0, 0.0))),
         (
             tile(|_, _| GRASS, false),
             Mat4::from_rotation_translation(
@@ -311,6 +318,50 @@ fn a_placeable_s_walkmesh_keeps_creatures_out_whatever_its_material() {
     assert_eq!(walk.wall, None, "{walk:?}");
     let wall = w.segment(&g, Vec3::new(15.0, 5.0, 0.0), v2(11.5, 1.0)).wall.expect("the door");
     assert_eq!(wall.by, Blocker::Object { index: DOOR });
+}
+
+/// Objects taken out let go of their walkmeshes, and those after them
+/// are found at their new places (given twice, or past the end: once or
+/// not at all).
+#[test]
+fn objects_taken_out_let_go_and_the_rest_move_down() {
+    let (g, mut w) = (ground(), walkable());
+    w.remove_objects(&[PLACEABLE, PLACEABLE, 9]);
+    let freed = w.point(&g, v2(15.2, 4.7), 0.0).unwrap();
+    assert_eq!((freed.walkable, freed.object), (true, None));
+    assert_eq!(w.point(&g, v2(15.0, 8.5), 0.0).unwrap().object, Some(WALKABLE_PWK - 1));
+    let wall = wall_of(&w, &g, Vec3::new(12.0, 1.0, 0.0), v2(12.0, 3.0));
+    assert_eq!(wall.by, Blocker::Object { index: DOOR - 1 });
+    w.remove_objects(&[0, 1]);
+    assert_eq!(w.point(&g, v2(15.0, 8.5), 0.0).unwrap().object, None);
+    assert!(w.cells.is_empty());
+}
+
+/// A walk towards a point far off, or infinitely far, ends at once: the
+/// objects it could meet are looked for among those listed, not in every
+/// cell of its box (1e5 m away, 6e8 cells of 4 m, took minutes; infinity
+/// 4e12).
+#[test]
+fn a_walk_towards_a_far_point_ends_at_once() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (g, w) = (ground(), walkable());
+        for to in [Vec2::splat(1e5), Vec2::INFINITY, Vec2::NEG_INFINITY, v2(15.0, 1e3)] {
+            let walk = w.segment(&g, Vec3::new(15.0, 1.0, 0.0), to);
+            let _ = tx.send((to, walk));
+        }
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut walks = Vec::new();
+    while walks.len() < 4 {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        walks.push(rx.recv_timeout(left).expect("the walks end"));
+    }
+    // (Straight north from under the placeable, past the area's edge: the
+    // placeable, listed in a cell of the walk's box, stops it.)
+    let (_, north) = &walks[3];
+    let wall = north.wall.expect("the placeable");
+    assert_eq!(wall.by, Blocker::Object { index: PLACEABLE });
 }
 
 #[test]
@@ -746,4 +797,30 @@ fn a_query_costs_microseconds() {
     eprintln!("a step and a point: {each:.2} µs ({stopped} of {n} stopped)");
     // (Unoptimized, on a loaded machine: well under a frame's share.)
     assert!(each < 200.0, "{each} µs");
+}
+
+/// A face with no area on a vertex the faces round it share (what
+/// `mg_mdl` keeps of a walkmesh's face that names a vertex past the
+/// mesh's, for its tree's numbers) changes no point and no walk.
+#[test]
+fn a_face_with_no_area_changes_no_query() {
+    let corner = Vec3::new(-1.0, -1.0, 0.0);
+    let (plain, w) = (ground(), walkable());
+    for material in [GRASS, NONWALK] {
+        let with = ground_with(Some(WalkFace { corners: [corner; 3], material }));
+        for i in 0..=60 {
+            for j in 0..=20 {
+                let p = v2(i as f32 * 0.5, j as f32 * 0.5);
+                assert_eq!(w.point(&with, p, 0.0), w.point(&plain, p, 0.0), "{p}");
+            }
+        }
+        // Walks through the vertex, along the edges from it and round it.
+        let at = Vec3::new(4.0, 4.0, 0.0);
+        for to in [v2(1.0, 1.0), v2(7.0, 7.0), v2(4.0, 9.0), v2(9.0, 4.0), v2(1.0, 7.0)] {
+            for from in [at, Vec3::new(1.0, 1.0, 0.0), Vec3::new(3.0, 5.0, 0.0)] {
+                assert_eq!(w.segment(&with, from, to), w.segment(&plain, from, to), "{from} {to}");
+                assert_eq!(w.slide(&with, from, to, 2), w.slide(&plain, from, to, 2), "{from}");
+            }
+        }
+    }
 }

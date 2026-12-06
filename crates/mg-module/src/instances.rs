@@ -909,7 +909,7 @@ fn held_list(p: &Placing<'_>, s: &mut Struct, list: &str, depth: u32) {
 /// relative to the position in X and Y, and at their own height (the
 /// ground under them plus [`OUTLINE_LIFT`]), in the order given. Aurora
 /// stands a trigger at its first click, at height 0, and saves its points
-/// in its own order ([`outline_order`]: counterclockwise, from the point
+/// in its own order ([`outline_order`]: counterclockwise, from a point
 /// of smallest X), so the stand point (0, 0) is not always the first;
 /// the area view orders a drawn outline so before it comes here.
 pub fn instance(
@@ -1544,39 +1544,38 @@ pub fn signed_area(xy: &[[f32; 2]]) -> f32 {
     (twice / 2.0) as f32
 }
 
-/// The order Aurora saves a trigger's outline in, as indices into `xy`
-/// (the points' X and Y, relative to the trigger's position, in the
-/// order clicked): counterclockwise (a clockwise drawing is reversed),
-/// starting at the point of smallest X, of those the one of smallest Y.
-/// Measured in Aurora (`transition-triggers/04-base.mod` and
-/// `05-concave.mod`, `docs/findings.md`): a concave outline is kept as
-/// drawn, and the comparison is exact (a corner clicked 2e-6 west of the
-/// first is first). The game draws an area transition only when its
-/// points run counterclockwise. An outline of fewer than three points, or
-/// with no area (all on one line), keeps the order given. Encounters' are
-/// not ordered: Aurora's was not measured, and the game draws none.
+/// The order Aurora saves a trigger's or an encounter's outline in, as
+/// indices into `xy` (the points' X and Y, relative to the object's
+/// position, in the order clicked): counterclockwise (a clockwise drawing
+/// is reversed), starting at the point of smallest X; of points with the
+/// same X, the one clicked first (whatever its Y). Measured in Aurora
+/// (`transition-triggers/04-base.mod` and `05-concave.mod`; the ties in
+/// `encounter-redraw/01-redrawn.mod` and `04-triggers-tied.mod`;
+/// `docs/findings.md`): a concave outline is kept as drawn, and the
+/// comparison is exact (a corner clicked 2e-6 west of the first is
+/// first). With no clicks (an outline reshaped), the order given stands
+/// for them. The game draws an area transition only when its points run
+/// counterclockwise. An outline of fewer than three points, or with no
+/// area (all on one line), keeps the order given.
 pub fn outline_order(xy: &[[f32; 2]]) -> Vec<usize> {
     let n = xy.len();
     let area = signed_area(xy);
     if n < 3 || area == 0.0 || !area.is_finite() {
         return (0..n).collect();
     }
+    // (`min_by` keeps the first of equals: the earliest click.)
+    let first = (0..n).min_by(|&a, &b| xy[a][0].total_cmp(&xy[b][0])).unwrap_or(0);
     let mut order: Vec<usize> = (0..n).collect();
     if area < 0.0 {
         order.reverse();
     }
-    let first = (0..n)
-        .min_by(|&a, &b| {
-            let (p, q) = (xy[order[a]], xy[order[b]]);
-            p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1]))
-        })
-        .unwrap_or(0);
-    order.rotate_left(first);
+    let at = order.iter().position(|&i| i == first).unwrap_or(0);
+    order.rotate_left(at);
     order
 }
 
 /// Whether a trigger's outline (its `Geometry`) is in [`outline_order`]
-/// already: counterclockwise from its point of smallest X. One that
+/// already: counterclockwise from a point of smallest X. One that
 /// keeps the order given (fewer than three points, no area) is.
 pub fn in_outline_order(points: &[Struct]) -> bool {
     let xy = trigger_xy(points);
@@ -1588,6 +1587,65 @@ pub fn in_outline_order(points: &[Struct]) -> bool {
 pub fn trigger_xy(points: &[Struct]) -> Vec<[f32; 2]> {
     let f = |p: &Struct, l: &str| p.float(l).unwrap_or(0.0);
     points.iter().map(|p| [f(p, "PointX"), f(p, "PointY")]).collect()
+}
+
+/// Whether an outline (its points' X and Y, in order) is one the game
+/// cannot tell the inside of: two of its edges cross or touch (other than
+/// neighbors at the corner they share), two neighboring corners are one,
+/// a corner turns straight back along the edge it came by, or it has no
+/// area. The area view refuses a corner edit that makes an outline so
+/// (the client's area transitions are shown and clicked by the way their
+/// points run, which a crossing outline runs both ways). Exact, in `f64`:
+/// a corner put on an edge, between its two ends, does not cross it. An
+/// outline of fewer than three points is not one, and does not cross.
+pub fn outline_crosses(xy: &[[f32; 2]]) -> bool {
+    let n = xy.len();
+    if n < 3 {
+        return false;
+    }
+    if signed_area(xy) == 0.0 {
+        return true;
+    }
+    type P = [f64; 2];
+    let p = |i: usize| -> P { [f64::from(xy[i % n][0]), f64::from(xy[i % n][1])] };
+    let turn = |a: P, b: P, c: P| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    // (`c` on the segment from `a` to `b`, the three on one line.)
+    let within = |a: P, b: P, c: P| {
+        (a[0].min(b[0])..=a[0].max(b[0])).contains(&c[0])
+            && (a[1].min(b[1])..=a[1].max(b[1])).contains(&c[1])
+    };
+    let meet = |a: P, b: P, c: P, d: P| {
+        let (t1, t2, t3, t4) = (turn(a, b, c), turn(a, b, d), turn(c, d, a), turn(c, d, b));
+        (t1 * t2 < 0.0 && t3 * t4 < 0.0)
+            || (t1 == 0.0 && within(a, b, c))
+            || (t2 == 0.0 && within(a, b, d))
+            || (t3 == 0.0 && within(c, d, a))
+            || (t4 == 0.0 && within(c, d, b))
+    };
+    for i in 0..n {
+        let (a, b, c) = (p(i), p(i + 1), p(i + 2));
+        let back = (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]) < 0.0;
+        if a == b || (turn(a, b, c) == 0.0 && back) {
+            return true;
+        }
+        // (The edges after the next; the last is the first's neighbor.)
+        let last = if i == 0 { n - 1 } else { n };
+        if (i + 2..last).any(|j| meet(a, b, p(j), p(j + 1))) {
+            return true;
+        }
+    }
+    false
+}
+
+/// How far along the edge from `a` to `b` the point nearest `p` is: 0 at
+/// `a`, 1 at `b` (X and Y; `a` itself where the edge has no length).
+pub fn nearest_on_edge(a: [f32; 2], b: [f32; 2], p: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let length = dx * dx + dy * dy;
+    if length <= 0.0 || !length.is_finite() {
+        return 0.0;
+    }
+    (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length).clamp(0.0, 1.0)
 }
 
 /// Whether a creature's appearance is part-based (appearance.2da
@@ -1641,13 +1699,15 @@ mod tests {
         assert_eq!(w.get("MapNoteEnabled"), Some(&Value::Byte(1)));
     }
 
-    /// Aurora's eight measured drawings (`docs/findings.md`, from
-    /// `transition-triggers/04-base.mod`, `05-concave.mod`, `01-painted.mod`):
-    /// the clicks relative to the first, and the order Aurora saved them in.
+    /// Aurora's measured drawings (`docs/findings.md`, from
+    /// `transition-triggers/04-base.mod`, `05-concave.mod`, `01-painted.mod`,
+    /// and the ties in X of `encounter-redraw/01-redrawn.mod` and
+    /// `04-triggers-tied.mod`): the clicks relative to the first (rounded),
+    /// and the order Aurora saved them in.
     #[test]
     fn an_outline_is_saved_in_aurora_s_order() {
         type Case<'a> = (&'a str, &'a [[f32; 2]], &'a [usize]);
-        let cases: [Case<'_>; 8] = [
+        let cases: [Case<'_>; 11] = [
             (
                 "clockwise, from the first",
                 &[[0.0, 0.0], [1.0, 5.0], [6.0, 4.0], [5.0, 0.0]],
@@ -1673,8 +1733,27 @@ mod tests {
                 &[[0.0, 0.0], [6.0, 0.0], [6.0, 5.0], [-0.019, 5.0]],
                 &[3, 0, 1, 2],
             ),
-            // (P1 and P4 at X 0: the smaller Y, P1.)
+            // (P1 and P4 at X 0: the earlier click, P1.)
             ("a tie in X", &[[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]], &[0, 1, 2, 3]),
+            // (P3 and P4 at the same X: the earlier, P3, of the greater
+            // Y: ENC_TWO and TRG_TWO.)
+            (
+                "a tie in X, counterclockwise",
+                &[[0.0, 0.0], [0.0, 4.0], [-4.0, 4.0], [-4.0, 0.0]],
+                &[2, 3, 0, 1],
+            ),
+            // (P3 and P4 again, clockwise: P3, of the smaller Y: ENC_HALF.)
+            (
+                "a tie in X, clockwise",
+                &[[0.0, 0.0], [0.0, -4.0], [-4.0, -4.0], [-4.0, 0.0]],
+                &[2, 1, 0, 3],
+            ),
+            // (P1 and P2 at X 0: P1, though P2's Y is smaller: TRG_ONE.)
+            (
+                "a tie in X with the first click",
+                &[[0.0, 0.0], [0.0, -3.45], [4.03, -3.45], [4.03, 0.0]],
+                &[0, 1, 2, 3],
+            ),
             ("a big quad", &[[0.0, 0.0], [7.776, 0.5], [7.0, 5.61], [0.3, 5.0]], &[0, 1, 2, 3]),
             (
                 "concave, kept as drawn",
@@ -2180,5 +2259,42 @@ mod tests {
             updated.list("Placeable List").unwrap()[0].integer(mg_rules::placement::LOCKED),
             Some(1)
         );
+    }
+
+    /// A square, a concave outline and a corner put on an edge do not
+    /// cross; a bow tie, a corner on another edge, a corner on its
+    /// neighbor, one that turns straight back, and an outline on one line
+    /// do; either way round.
+    #[test]
+    fn outlines_that_cross_themselves() {
+        let check = |xy: &[[f32; 2]], crosses: bool, what: &str| {
+            let mut back = xy.to_vec();
+            back.reverse();
+            assert_eq!(outline_crosses(xy), crosses, "{what}");
+            assert_eq!(outline_crosses(&back), crosses, "{what}, the other way round");
+        };
+        let square = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        check(&square, false, "a square");
+        check(&[[0.0, 0.0], [4.0, 0.0], [2.0, 1.0], [4.0, 4.0], [0.0, 4.0]], false, "concave");
+        check(&[[0.0, 0.0], [2.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]], false, "on an edge");
+        check(&[[0.0, 0.0], [4.0, 4.0], [4.0, 0.0], [0.0, 4.0]], true, "a bow tie");
+        check(&[[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0], [2.0, 0.0]], true, "on an edge");
+        check(&[[0.0, 0.0], [4.0, 0.0], [4.0, 0.0], [0.0, 4.0]], true, "a corner on its neighbor");
+        check(&[[0.0, 0.0], [4.0, 0.0], [6.0, 0.0], [5.0, 0.0], [0.0, 4.0]], true, "turns back");
+        check(&[[0.0, 0.0], [2.0, 0.0], [4.0, 0.0]], true, "no area");
+        check(&[[0.0, 0.0], [4.0, 0.0]], false, "no outline");
+        // A corner dragged past the far edge of a triangle's neighbor.
+        let dragged = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0], [5.0, 2.0]];
+        check(&dragged, true, "dragged across");
+    }
+
+    /// The point of an edge nearest a point: its foot, or the nearer end.
+    #[test]
+    fn the_point_of_an_edge_nearest_a_point() {
+        assert_eq!(nearest_on_edge([0.0, 0.0], [4.0, 0.0], [1.0, 3.0]), 0.25);
+        assert_eq!(nearest_on_edge([0.0, 0.0], [4.0, 0.0], [-2.0, 1.0]), 0.0);
+        assert_eq!(nearest_on_edge([0.0, 0.0], [4.0, 0.0], [9.0, -1.0]), 1.0);
+        assert_eq!(nearest_on_edge([2.0, 2.0], [2.0, 2.0], [9.0, -1.0]), 0.0);
+        assert_eq!(nearest_on_edge([0.0, 0.0], [0.0, 2.0], [5.0, 1.0]), 0.5);
     }
 }

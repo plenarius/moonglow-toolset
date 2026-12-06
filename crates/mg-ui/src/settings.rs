@@ -495,7 +495,8 @@ impl Default for PaintSettings {
 }
 
 /// The fields of settings saved as RON text, each by its name with its
-/// value's text as written; `None` where the text is no struct.
+/// value's text as written, a name written twice once, with its last
+/// value; `None` where the text is no struct.
 fn fields_of(text: &str) -> Option<Vec<(String, String)>> {
     use ron::value::RawValue;
     struct Fields(Vec<(String, String)>);
@@ -511,10 +512,16 @@ fn fields_of(text: &str) -> Option<Vec<(String, String)>> {
                     self,
                     mut map: A,
                 ) -> Result<Fields, A::Error> {
-                    let mut fields = Vec::new();
+                    let mut fields: Vec<(String, String)> = Vec::new();
                     while let Some(Name(name)) = map.next_key()? {
                         let value: Box<RawValue> = map.next_value()?;
-                        fields.push((name, value.get_ron().trim().to_string()));
+                        let value = value.get_ron().trim().to_string();
+                        // (A name written twice, by hand or by a sync
+                        // conflict: the last copy, as one field.)
+                        match fields.iter_mut().find(|(n, _)| *n == name) {
+                            Some((_, was)) => *was = value,
+                            None => fields.push((name, value)),
+                        }
                     }
                     Ok(Fields(fields))
                 }
@@ -859,6 +866,11 @@ pub struct Settings {
     /// The area header's Grid row is off, in views opened from now on
     /// (on by default).
     pub no_area_grid: bool,
+    /// The area header's Subdivide (Overlays): the squares across each
+    /// tile's side of the grid (2, 4, 5 or 10), in views opened from now
+    /// on. None, or any other number, is one: the tiles alone (10 m).
+    /// An older Moonglow ignores it.
+    pub grid_squares: Option<u8>,
     /// The area header's Fog switch is on, in views opened from now on.
     pub area_fog: bool,
     /// What a click on the Shadows toggle brings back after it turned
@@ -901,6 +913,11 @@ pub struct Settings {
     /// them (in every area view). Off by default, as Aurora draws nothing
     /// there and the area's edge shows plainest so.
     pub tile_border: bool,
+    /// The area view's Sky switch is off: the area's skybox is not drawn
+    /// around the view (in every area view) unless the Tile Border brings
+    /// it. On by default (the owner's ruling of 5 December 2026: the view
+    /// had always drawn it), though Aurora draws no sky.
+    pub no_sky: bool,
     /// The area view's Player's Light switch is on: in a dim area, the
     /// game's player's vision light at the start location
     /// ([`mg_area::player_light`]), in every area view. Off by default (the
@@ -1195,9 +1212,22 @@ pub struct Settings {
     /// The palette types (extensions) whose groups list their blueprints
     /// in one list, Then by Category off (on unless said).
     pub palette_flat: Vec<String>,
+    /// Each palette type's Filter, by its extension (`utp`): the groups
+    /// chosen, each a grouping and a group (`kind/Tables`, `kind/Other`;
+    /// `mg_module::palette_groups::Chosen`). One that names no group now
+    /// stays, and matches nothing. Written only where a type has one.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub palette_filter: std::collections::BTreeMap<String, Vec<String>>,
     /// How large the galleries' pictures are, points (their slider's;
     /// `None`: the usual size).
     pub gallery_tile: Option<u16>,
+    /// The Appearance Gallery's Hide rows with no model is off: the gallery
+    /// and the Properties' appearance lists show the rows whose model the
+    /// game, the haks and the module lack (RulesOfOverwatch's request).
+    /// Hidden by default. Written only when true: an older Moonglow
+    /// ignores it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub show_rows_without_model: bool,
     /// How large Tile Properties' variants' pictures are, points (their
     /// slider's; `None`: the usual size).
     pub tile_variant_side: Option<u16>,
@@ -1277,10 +1307,17 @@ pub struct Settings {
     /// (`mg_uikit::hues`); off, all in one gray, as the redesign drew them
     /// (5.2.0, a builder's ask).
     pub colored_icons: bool,
-    /// Options > General: Show areas by name: the module tree lists areas
-    /// (and their tabs are titled) by their names rather than their
-    /// ResRefs.
+    /// Options > General: List areas by name: the module tree lists areas
+    /// (and their tabs and the area lists are titled) by their names
+    /// rather than their ResRefs.
     pub area_names: bool,
+    /// Options > General: List blueprints by name: the module tree lists
+    /// blueprints by their names rather than their ResRefs. Split from
+    /// [`Settings::area_names`] (GitHub issue 61): unset (a file saved
+    /// before, or the defaults), it follows that, so a builder who listed
+    /// both by name still does ([`Settings::blueprints_by_name`]). Options
+    /// saves it only where it differs from that.
+    pub blueprint_names: Option<bool>,
     /// Options > General: a blueprint's Category list is in alphabetical
     /// order, rather than in the palette's (Palette › Categories…).
     pub categories_by_name: bool,
@@ -1648,6 +1685,12 @@ impl Settings {
     /// Settings read with an older Moonglow's snapping (one value each,
     /// `None` for off) taken into [`Settings::snapping`]: a value saved
     /// is on at it, `None` off at the default value.
+    /// Whether the module tree lists blueprints by name
+    /// ([`Settings::blueprint_names`]; unset, as areas are).
+    pub fn blueprints_by_name(&self) -> bool {
+        self.blueprint_names.unwrap_or(self.area_names)
+    }
+
     fn old_snapping(mut self) -> Settings {
         if let Some(grid) = self.snap_grid.take() {
             self.snapping.set_grid(grid);
@@ -1788,6 +1831,49 @@ impl Settings {
         match Settings::read_fields(&format!("({})", merged.join(","))) {
             Ok((settings, unread)) if unread.is_empty() => settings.saved_text(),
             _ => mine,
+        }
+    }
+
+    /// What a window holds once it takes in what another Moonglow saved
+    /// (`there`, the settings' text in the file now; `was`, this window's
+    /// settings as it last read or saved them): each option (a setting of
+    /// Tools › Options) it did not change since `was` is the file's, so an
+    /// option changed in one window shows at once in the others (the
+    /// owner's ruling on review 5.16's SH1). Everything else (the docks'
+    /// and panels' sizes, the panels shown, the windows' sizes, what is
+    /// open, this run's own) stays this window's. `None` where that changes
+    /// nothing here.
+    pub fn taking(&self, was: &Settings, there: &str) -> Option<Settings> {
+        let merged = self.saved_over(was, there);
+        let (merged, _) = Settings::read_fields(&merged).ok()?;
+        // (The options alone, as Options › OK takes those changed.)
+        let mut draft = crate::options::OptionsDraft::from_settings(&merged);
+        draft.opened = Some(Box::new(self.clone()));
+        let taken = draft.apply(self);
+        (taken != *self).then_some(taken)
+    }
+
+    /// What a window that took settings in ([`Settings::taking`]) counts
+    /// its own changes from: `was` for each setting it had changed
+    /// (`before`, what it held then), what it holds now (`held`) for every
+    /// other, so its next save keeps what it took and still writes its
+    /// own changes.
+    pub fn was_after_taking(was: &Settings, before: &Settings, held: &Settings) -> Settings {
+        let text = was.saved_over(before, &held.saved_text());
+        Settings::read_fields(&text).map_or_else(|_| held.clone(), |(s, _)| s)
+    }
+
+    /// The text a window saves for these settings: `saved` is what it
+    /// last saved (the settings and their text), `there` what is in the
+    /// settings file now, if anything is. Where the file is there, what
+    /// changed here since then goes over it ([`Settings::saved_over`]),
+    /// even where the file is as this window wrote it: what it took into
+    /// the file from another window at its last save is not in its own
+    /// settings, and would be put back otherwise.
+    pub fn text_to_save(&self, saved: &(Settings, String), there: Option<&str>) -> String {
+        match there {
+            Some(there) => self.saved_over(&saved.0, there),
+            None => self.saved_text(),
         }
     }
 
@@ -2084,6 +2170,27 @@ mod tests {
         assert_eq!((read.snapping.grid, read.snapping.grid_on), (50, true));
     }
 
+    /// List areas and blueprints by name, split in two (GitHub issue 61): a
+    /// file saved before keeps what it asked for, both by name or both by
+    /// ResRef; one saved after reads each as saved.
+    #[test]
+    fn the_old_names_option_carries_over_to_both() {
+        let cases = [
+            ("(area_names:true)", (true, true)),
+            ("(area_names:false)", (false, false)),
+            ("()", (false, false)),
+            ("(area_names:true,blueprint_names:Some(false))", (true, false)),
+            ("(area_names:false,blueprint_names:Some(true))", (false, true)),
+        ];
+        for (saved, want) in cases {
+            let (read, unread) = Settings::read_fields(saved).expect("reads");
+            assert!(unread.is_empty(), "{saved}: {unread:?}");
+            assert_eq!((read.area_names, read.blueprints_by_name()), want, "{saved}");
+            let (back, _) = Settings::read_fields(&read.saved_text()).unwrap();
+            assert_eq!(back, read, "{saved}: written and read back");
+        }
+    }
+
     /// Legacy Tile Properties window placement and size: read from an older
     /// file without error and dropped, leaving the other entries intact.
     /// Idempotent when run again.
@@ -2181,17 +2288,23 @@ mod tests {
         let d = Settings::default();
         assert!(!d.area_ground_walkmesh && !d.area_object_walkmesh && !d.area_fog);
         assert!(!d.no_area_grid, "the grid is on by default");
+        assert_eq!(d.grid_squares, None, "and not subdivided");
         assert_eq!((d.walkmesh_choice, d.shadows_before), (None, None));
         let old: Settings = serde_json::from_str(r#"{"no_grass":true}"#).unwrap();
         assert!(old.no_grass);
         assert!(!old.area_ground_walkmesh && !old.area_object_walkmesh && !old.area_fog);
         assert!(!old.no_area_grid);
+        assert_eq!(old.grid_squares, None);
+        // (A file from before Subdivide, written in the RON a window saves.)
+        let ron_old: Settings = ron::from_str("(no_grass:true,no_area_grid:false)").unwrap();
+        assert!(!ron_old.no_area_grid && ron_old.grid_squares.is_none());
         assert_eq!((old.walkmesh_choice, old.shadows_before), (None, None));
         let set = Settings {
             area_ground_walkmesh: true,
             area_object_walkmesh: true,
             walkmesh_choice: Some([false, true]),
             no_area_grid: true,
+            grid_squares: Some(4),
             area_fog: true,
             shadows_before: Some([true, false, true]),
             ..Settings::default()
@@ -2200,6 +2313,18 @@ mod tests {
         assert_eq!(json, set);
         let ron: Settings = ron::from_str(&set.saved_text()).unwrap();
         assert_eq!(ron, set);
+    }
+
+    /// The area view's Sky: on by default and for settings saved before
+    /// it was; off, kept.
+    #[test]
+    fn the_sky_is_on_by_default_and_off_is_kept() {
+        assert!(!Settings::default().no_sky);
+        let old: Settings = serde_json::from_str(r#"{"tile_border":true}"#).unwrap();
+        assert!(!old.no_sky);
+        let off = Settings { no_sky: true, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(back.no_sky);
     }
 
     /// The area view's Tile Border: off by default and for settings saved
@@ -2544,6 +2669,17 @@ mod tests {
         // Cut short, or no RON.
         assert!(Settings::read_fields(&text[..text.len() / 2]).is_err());
         assert!(Settings::read_fields("not ron").is_err());
+    }
+
+    /// A setting written twice (a file changed by hand, a sync conflict)
+    /// loses none of the others: the last copy is the one read.
+    #[test]
+    fn a_setting_written_twice_keeps_the_others() {
+        let (read, _) =
+            Settings::read_fields("(light_theme:false,light_theme:true,recent:[\"/a.mod\"])")
+                .expect("it reads");
+        assert!(read.light_theme);
+        assert_eq!(read.recent, vec![PathBuf::from("/a.mod")]);
     }
 
     /// A new installation's settings differ from the defaults (an existing
@@ -2905,6 +3041,83 @@ mod tests {
         assert_eq!(std::fs::read(read.kept.unwrap()).unwrap(), as_it_was[..as_it_was.len() / 2]);
     }
 
+    /// A window that took another window's change into the file keeps it
+    /// there at its next saves, with nothing changed of its own (it wrote
+    /// its own older value back, and the two windows swapped the setting
+    /// every half minute). Review 5.16: SH1.
+    #[test]
+    fn a_change_merged_from_another_window_stays_at_the_next_saves() {
+        let started = Settings { light_theme: false, ..Default::default() };
+        let text = started.saved_text();
+        // Both windows read the same file.
+        let mut a = (started.clone(), (started.clone(), text.clone()));
+        let mut b = (started.clone(), (started.clone(), text.clone()));
+        let mut file = text;
+        let save = |(now, saved): &mut (Settings, (Settings, String)), file: &mut String| {
+            let written = now.text_to_save(saved, Some(file.as_str()));
+            *saved = (now.clone(), written.clone());
+            *file = written;
+        };
+        b.0.light_theme = true;
+        save(&mut b, &mut file);
+        for at in ["first", "second", "third"] {
+            save(&mut a, &mut file);
+            let read: Settings = ron::from_str(&file).unwrap();
+            assert!(read.light_theme, "the other window's theme at this window's {at} save");
+        }
+        // And this window's own change still goes over it.
+        a.0.no_grass = true;
+        save(&mut a, &mut file);
+        let read: Settings = ron::from_str(&file).unwrap();
+        assert!(read.light_theme && read.no_grass);
+        // With no file there, the settings as they are.
+        assert_eq!(a.0.text_to_save(&a.1, None), a.0.saved_text());
+    }
+
+    /// An option another window saved shows here at once: each setting
+    /// this window did not change is taken from the file, its own unsaved
+    /// change stays and is still saved after, and what it took is not
+    /// written back over the other window's. Review 5.16: SH1.
+    #[test]
+    fn another_window_s_option_is_taken_at_once() {
+        let started = Settings { light_theme: false, no_grass: false, ..Default::default() };
+        // The other window: the theme (an option), and its own layout
+        // (the log hidden, a dock's width, a module opened), saved.
+        let mut theirs = Settings { light_theme: true, ..started.clone() };
+        theirs.hide_log = !started.hide_log;
+        theirs.left_dock_width = Some(333);
+        theirs.recent = vec![PathBuf::from("/modules/theirs.mod")];
+        let there = theirs.saved_text();
+        // This one: the grass, not saved yet, and a run's own setting.
+        let mut mine = Settings { no_grass: true, ..started.clone() };
+        mine.hidden_in_areas = vec!["Triggers".into()];
+        let held = mine.taking(&started, &there).expect("the theme changes here");
+        assert!(held.light_theme && held.no_grass, "theirs taken, mine kept");
+        assert_eq!(held.hidden_in_areas, mine.hidden_in_areas, "this run's own stays");
+        // (Its layout is not an option: this window keeps its own.)
+        assert_eq!(held.hide_log, started.hide_log);
+        assert_eq!((held.left_dock_width, held.recent.len()), (None, 0));
+        let was = Settings::was_after_taking(&started, &mine, &held);
+        assert!(was.light_theme, "what was taken is not this window's change");
+        assert!(!was.no_grass, "the grass is still this window's change");
+        // Its next save writes the grass and keeps the theme, and the other
+        // window's layout as it is in the file.
+        let written: Settings =
+            ron::from_str(&held.text_to_save(&(was.clone(), String::new()), Some(&there))).unwrap();
+        assert!(written.light_theme && written.no_grass);
+        assert_eq!((written.hide_log, written.left_dock_width), (theirs.hide_log, Some(333)));
+        // Nothing new there: nothing to take.
+        assert_eq!(held.taking(&was, &there), None);
+        assert_eq!(started.taking(&started, &started.saved_text()), None);
+        // What is there does not read: nothing taken.
+        assert_eq!(started.taking(&started, "(light_theme:tr"), None);
+        // The same setting changed here too: this window's stays.
+        let mut dark = started.clone();
+        dark.light_theme = false;
+        let was_light = Settings { light_theme: true, ..started.clone() };
+        assert_eq!(dark.taking(&was_light, &there), None);
+    }
+
     /// Two Moonglows share one settings file: a window saves the settings
     /// it changed since it last read or saved them, and leaves the others
     /// as the other window saved them (it wrote its own, older ones back
@@ -3090,6 +3303,36 @@ mod tests {
         assert_eq!(back, t);
     }
 
+    /// Hide rows with no model is on for settings saved before it was
+    /// (and by default), not written while on, and kept off once turned
+    /// off, across a write and a read.
+    #[test]
+    fn rows_without_model_are_hidden_unless_said() {
+        let s: Settings = serde_json::from_str(r#"{"recent":["a.mod"]}"#).unwrap();
+        assert!(!s.show_rows_without_model, "hidden for a file saved before");
+        assert!(!Settings::default().show_rows_without_model, "hidden by default");
+        let text = serde_json::to_string(&s).unwrap();
+        assert!(!text.contains("show_rows_without_model"), "not written while hidden");
+        let mut t = s;
+        t.show_rows_without_model = true;
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert!(back.show_rows_without_model, "shown, as it was left");
+        assert_eq!(back, t);
+    }
+
+    /// Each palette type's Filter is kept for the next start, written
+    /// only where a type has one (a file saved before reads as none).
+    #[test]
+    fn the_palette_s_filter_is_kept_per_type() {
+        let s: Settings = serde_json::from_str(r#"{"recent":["a.mod"]}"#).unwrap();
+        assert!(s.palette_filter.is_empty());
+        assert!(!serde_json::to_string(&s).unwrap().contains("palette_filter"));
+        let mut t = s;
+        t.palette_filter.insert("utp".into(), vec!["kind/Tables".into(), "size/Large".into()]);
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!(back.palette_filter, t.palette_filter);
+    }
+
     /// Each recent module keeps the time it was opened; the times of those
     /// the list let go are let go; a save keeps the time of a module the
     /// list has, and gives a first save the time now.
@@ -3255,7 +3498,7 @@ mod tests {
                 old.into_iter().filter(|(n, _)| !retired.contains(&n.as_str())).collect();
             // (Six area header fields (the walkmeshes, grid, fog and the
             // Shadows toggle's memory) and seventeen more came after the file, Anti-aliasing, the
-            // Alignment guides switch, two from
+            // Alignment guides switch, the Sky switch, two from
             // develop's Builders' asks, M5's W1's, 5.2.0's W6's Smooth
             // scrolling, W7's Colored icons, 5.5.0's six of Options › Test
             // Module, W5's Show declarations in tips, the script fields'
@@ -3272,16 +3515,19 @@ mod tests {
                 ("area_object_walkmesh", "false"),
                 ("walkmesh_choice", "None"),
                 ("no_area_grid", "false"),
+                ("grid_squares", "None"),
                 ("area_fog", "false"),
                 ("shadows_before", "None"),
                 ("no_alignment_guides", "false"),
                 ("area_traps", "false"),
+                ("no_sky", "false"),
                 ("plugins_bundled", "[]"),
                 ("tree_tags", "false"),
                 ("tree_extensions", "false"),
                 ("appearance_portrait", "false"),
                 ("no_smooth_scrolling", "false"),
                 ("colored_icons", "false"),
+                ("blueprint_names", "None"),
                 ("test_starts", "Game"),
                 ("test_command", "\"\""),
                 ("test_joins", "false"),

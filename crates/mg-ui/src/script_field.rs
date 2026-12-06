@@ -17,6 +17,8 @@
 //! the module's and its haks' scripts alone (`.nss`; a name of a compiled
 //! script alone may still be typed) and narrows as the name is typed.
 
+use std::sync::Arc;
+
 use egui::Ui;
 use mg_core::{ResRef, ResType};
 use mg_edit::{Command, Edit, GffPath};
@@ -62,7 +64,14 @@ struct Drop {
     scroll: bool,
     /// The field's place, drawn last frame: where the list hangs.
     field: Option<egui::Rect>,
+    /// The rows narrowed, and the names and the text typed they were made
+    /// of: made again as either changes, not at each frame. (The names
+    /// held, so that a new list is never at the old one's address.)
+    kept: Option<(Names, String, Names)>,
 }
+
+/// A drop list's names, shared.
+type Names = Arc<Vec<ResRef>>;
 
 /// Where a drop list open in the frame before says so: an Escape then
 /// is the list's, not the window's it is in ([`drop_open_now`]).
@@ -120,11 +129,8 @@ fn draw(app: &mut Moonglow, ui: &mut Ui, id: egui::Id, current: ResRef) -> Field
     let mut drop: Drop = ui.data(|d| d.get_temp(drop_id)).unwrap_or_default();
     let focused = ui.memory(|m| m.has_focus(id));
     let typed_now = app.buffers.get(&id).cloned().unwrap_or_else(|| shown.clone());
-    let names = if drop.open { app.script_names() } else { std::sync::Arc::default() };
-    let rows: Vec<ResRef> = match drop.narrowed {
-        true => narrowed(&names, &typed_now),
-        false => names.to_vec(),
-    };
+    let names = if drop.open { app.script_names() } else { Arc::default() };
+    let rows = rows_of(&mut drop, &names, &typed_now);
     if drop.open && rows.is_empty() && drop.narrowed {
         drop.open = false;
     }
@@ -226,6 +232,9 @@ fn draw(app: &mut Moonglow, ui: &mut Ui, id: egui::Id, current: ResRef) -> Field
         drop.open = false;
     }
     drop.field = Some(field.rect);
+    if !drop.open {
+        drop.kept = None;
+    }
     if drop.open {
         let pass = ui.ctx().cumulative_pass_nr();
         ui.data_mut(|d| d.insert_temp(open_id(), pass));
@@ -247,12 +256,33 @@ fn draw(app: &mut Moonglow, ui: &mut Ui, id: egui::Id, current: ResRef) -> Field
 
 /// The names of `names` that begin with `typed` (case aside).
 fn narrowed(names: &[ResRef], typed: &str) -> Vec<ResRef> {
-    let typed = typed.trim().to_ascii_lowercase();
-    names
-        .iter()
-        .filter(|n| n.to_string().to_ascii_lowercase().starts_with(&typed))
-        .copied()
-        .collect()
+    let typed = typed.trim();
+    names.iter().filter(|n| begins_with(n.as_bytes(), typed)).copied().collect()
+}
+
+/// Whether a name (`name`, its bytes) begins with `typed`, case aside:
+/// the drop list's narrowing and Select Resource's Resource Name.
+fn begins_with(name: &[u8], typed: &str) -> bool {
+    name.get(..typed.len()).is_some_and(|start| start.eq_ignore_ascii_case(typed.as_bytes()))
+}
+
+/// The drop list's rows: every name, or ([`Drop::narrowed`]) those that
+/// begin with what is typed, kept in `drop` while neither changes.
+fn rows_of(drop: &mut Drop, names: &Names, typed: &str) -> Names {
+    // (Closed, its names are none.)
+    if !drop.open || !drop.narrowed {
+        return names.clone();
+    }
+    let typed = typed.trim();
+    if let Some((n, t, rows)) = &drop.kept
+        && Arc::ptr_eq(n, names)
+        && t == typed
+    {
+        return rows.clone();
+    }
+    let rows = Arc::new(narrowed(names, typed));
+    drop.kept = Some((names.clone(), typed.to_string(), rows.clone()));
+    rows
 }
 
 /// The drop list under the box (`at`): [`DROP_ROWS`] rows high,
@@ -346,6 +376,10 @@ pub struct ScriptPicker {
     listed_for: Option<(ScriptsShown, usize, String)>,
     /// The name's text selected as it opens.
     select_name: bool,
+    /// A name of a script open with unsaved changes in another editor,
+    /// asked about: Save Resource's button then says Replace, and a second
+    /// press replaces them (review 5.16 SC1).
+    pub confirm: Option<ResRef>,
 }
 
 impl ScriptPicker {
@@ -363,7 +397,7 @@ impl ScriptPicker {
                 })
                 .map(|(k, _)| k.resref.to_string())
                 .filter(|n| filter.is_none_or(|(_, f)| mg_resman::name_filter_takes(n, f)))
-                .filter(|n| n.to_ascii_lowercase().starts_with(typed.as_str()))
+                .filter(|n| begins_with(n.as_bytes(), typed))
                 .filter_map(|n| ResRef::from_str(&n).ok())
                 .collect();
             self.listed_for = Some(now);
@@ -454,8 +488,10 @@ pub(crate) struct Untitled {
 }
 
 /// [`Moonglow::script_names`] kept: the names, and the workspace's
-/// identity, revision and resman's layer count they were made for.
-pub(crate) type NamesKept = ((u64, u64, usize), std::sync::Arc<Vec<ResRef>>);
+/// identity and revision, the resman's layer count and the load order's
+/// changes ([`Moonglow::load_order`]: Reload Resources reads a hak again
+/// in place) they were made for.
+pub(crate) type NamesKept = ((u64, u64, usize, u64), std::sync::Arc<Vec<ResRef>>);
 
 impl Moonglow {
     /// The drop lists' names: the module's scripts and its haks' (`.nss`),
@@ -466,6 +502,7 @@ impl Moonglow {
             self.ws.as_ref().map_or(0, |ws| ws.identity()),
             self.ws.as_ref().map_or(0, |ws| ws.revision()),
             layers,
+            self.load_order,
         );
         if let Some((s, names)) = &self.script_names
             && *s == stamp
@@ -506,6 +543,7 @@ impl Moonglow {
             listed: Vec::new(),
             listed_for: None,
             select_name: true,
+            confirm: None,
         });
     }
 
@@ -581,7 +619,13 @@ impl Moonglow {
             self.log.error(e.to_string());
             return;
         }
-        self.scripts.insert(key, buffer);
+        // (The script open in another editor gives way: one tab of it,
+        // the one saved. Its unsaved changes were asked about.)
+        if self.scripts.insert(key, buffer).is_some()
+            && let Some(path) = self.dock.find_tab(&Tab::Script(key))
+        {
+            self.dock.remove_tab(path);
+        }
         for (_, tab) in self.dock.iter_all_tabs_mut() {
             if *tab == Tab::Script(untitled) {
                 *tab = Tab::Script(key);
@@ -710,6 +754,16 @@ fn picker_window(app: &mut Moonglow, ctx: &egui::Context) {
     let name = ResRef::from_str(p.name.trim()).ok().filter(|r| !r.is_empty());
     let taken =
         name.is_some_and(|n| module.is_some_and(|m| m.contains(&ResKey::new(n, ResType::NSS))));
+    // (A script of this name open in another editor with unsaved changes:
+    // asked first, the button saying Replace once asked.)
+    let unsaved = |app: &Moonglow, r: ResRef| {
+        let b = app.scripts.get(&ResKey::new(r, ResType::NSS));
+        b.is_some_and(|b| !b.untitled && b.is_dirty())
+    };
+    if p.confirm.is_some() && p.confirm != name.or(p.selected) {
+        p.confirm = None;
+    }
+    let button = if saving && p.confirm.is_some() { "Replace" } else { button };
     let mut chosen: Option<ResRef> = None;
     let footed = crate::widgets::modal(ctx, title).id(egui::Id::unique("script-picker")).show_foot(
         ctx,
@@ -866,7 +920,15 @@ fn picker_window(app: &mut Moonglow, ctx: &egui::Context) {
                     },
                 );
             });
-            if saving && taken {
+            if let Some(r) = p.confirm.filter(|_| saving) {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!(
+                        "{r}.nss is open in another editor with changes that are not saved. \
+                         Replace them?"
+                    ),
+                );
+            } else if saving && taken {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     "The module has a script of this name: Save replaces it.",
@@ -886,6 +948,10 @@ fn picker_window(app: &mut Moonglow, ctx: &egui::Context) {
         (Some(r), Purpose::Select(id)) => {
             app.picked.insert(*id, r);
         }
+        (Some(r), Purpose::Save { .. }) if p.confirm != Some(r) && unsaved(app, r) => {
+            p.confirm = Some(r);
+            app.script_picker = Some(p);
+        }
         (Some(r), Purpose::Save { untitled, then, close }) => {
             app.save_untitled_as(*untitled, r, *then, *close);
         }
@@ -899,6 +965,32 @@ mod tests {
     use super::*;
     use mg_gff::Gff;
     use mg_module::{Module, ModuleLocation};
+
+    /// The drop list's rows are those whose names begin with what is
+    /// typed, case aside, kept while the names and the text stay, and
+    /// made again as either changes (a Reload Resources gives new names:
+    /// the rows follow them).
+    #[test]
+    fn the_drop_list_keeps_its_rows_until_the_names_or_the_text_change() {
+        let refs = |names: &[&str]| -> Arc<Vec<ResRef>> {
+            Arc::new(names.iter().map(|n| ResRef::from_str(n).unwrap()).collect())
+        };
+        let shown = |rows: &Arc<Vec<ResRef>>| -> Vec<String> {
+            rows.iter().map(ToString::to_string).collect()
+        };
+        let names = refs(&["at_end", "nw_a", "NW_b", "x"]);
+        let mut drop = Drop { open: true, narrowed: true, ..Default::default() };
+        let rows = rows_of(&mut drop, &names, " nW ");
+        assert_eq!(shown(&rows), ["nw_a", "NW_b"]);
+        assert!(Arc::ptr_eq(&rows, &rows_of(&mut drop, &names, " nW ")), "kept");
+        assert_eq!(shown(&rows_of(&mut drop, &names, "nw_a")), ["nw_a"]);
+        let reloaded = refs(&["nw_a", "nw_c"]);
+        assert_eq!(shown(&rows_of(&mut drop, &reloaded, "nw_a")), ["nw_a"]);
+        assert_eq!(shown(&rows_of(&mut drop, &reloaded, "nw")), ["nw_a", "nw_c"]);
+        drop.narrowed = false;
+        assert!(Arc::ptr_eq(&rows_of(&mut drop, &reloaded, "nw"), &reloaded), "every name");
+        assert!(!begins_with(b"nw", "nw_a") && begins_with(b"nw_a", ""));
+    }
 
     /// A module of one area whose GIT has three creatures, tagged a, b
     /// and c, opened.
@@ -983,5 +1075,30 @@ mod tests {
         assert!(!app.scripts.contains_key(&key));
         let said = "Could not read nw_c2_default1.nss from the game";
         assert!(app.log.entries.iter().any(|(_, m)| m == said), "{:?}", app.log.entries);
+    }
+
+    /// Reload Resources reads a hak again in place (as many layers as
+    /// before, the module unchanged): the drop lists take its scripts as
+    /// they are now. Review 5.16: SC3.
+    #[test]
+    fn the_script_names_follow_a_hak_read_again() {
+        use mg_resman::{LayerClass, MemContainer, ResMan, priority};
+        let hak = |name: &str| {
+            let mut layer = MemContainer::new();
+            layer.insert(ResKey::parse(name, ResType::NSS).unwrap(), b"void main() {}".to_vec());
+            let mut rm = ResMan::new();
+            rm.add(priority::HAK, "hak:h", LayerClass::Erf, layer);
+            mg_rules::GameData::new(rm, mg_tlk::Tlk::new(mg_core::Language::ENGLISH))
+        };
+        let (mut app, _) = three_creatures("ui-sf-names-reload");
+        app.game = Some(std::sync::Arc::new(hak("old_one")));
+        let names = |app: &mut Moonglow| -> Vec<String> {
+            app.script_names().iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(names(&mut app), ["old_one"]);
+        // (Read again: the same layers, in place.)
+        std::sync::Arc::get_mut(app.game.as_mut().unwrap()).unwrap().resman = hak("new_one").resman;
+        app.load_order_changed();
+        assert_eq!(names(&mut app), ["new_one"]);
     }
 }

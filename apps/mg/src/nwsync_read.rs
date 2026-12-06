@@ -121,11 +121,7 @@ fn settings(s: &Source) -> Result<(Settings, Vec<String>)> {
 /// The game's NWSync storage, as `mg` finds the game's user folder:
 /// `--user-dir`, else where the game keeps it (none with `--no-user-dir`).
 fn game_storage(cli: &Cli) -> Result<Option<GameStorage>> {
-    if cli.no_user_dir {
-        return Ok(None);
-    }
-    let user = cli.user_dir.clone().or_else(mg_resman::GameInstall::detect_user_dir);
-    match user {
+    match crate::user_folder(cli) {
         Some(u) => GameStorage::open(&mg_nwsync::game::dir_in(&u)).map_err(anyhow::Error::msg),
         None => Ok(None),
     }
@@ -263,7 +259,7 @@ fn status_with(cli: &Cli, settings: Settings, said: Vec<String>, online: bool) -
     out.json = json!({
         "server": settings.url,
         "manifest": sha1_hex(&found.sha1),
-        "from": from_word(found.from),
+        "from": found.from.word(),
         "server_latest": server_latest.map(|l| sha1_hex(&l)),
         "signed_in": sign_in(&settings).filter(|_| online),
         "game_storage": game_dir.as_deref().map(path_text),
@@ -272,11 +268,6 @@ fn status_with(cli: &Cli, settings: Settings, said: Vec<String>, online: bool) -
         "survey": survey_json(&survey),
     });
     Ok(out)
-}
-
-/// (The plugin API's `mg.nwsync.status()` names it with the same word.)
-fn from_word(from: mg_nwsync::ManifestFrom) -> &'static str {
-    from.word()
 }
 
 /// `mg nwsync-pull`.
@@ -372,7 +363,7 @@ fn pull_with(
     out.json = json!({
         "server": settings.url,
         "manifest": sha1_hex(&found.sha1),
-        "from": from_word(found.from),
+        "from": found.from.word(),
         "server_latest": p.resolved.server_latest.map(|l| sha1_hex(&l)),
         "signed_in": sign_in(settings),
         "game_storage": game_dir.as_deref().map(path_text),
@@ -389,6 +380,22 @@ fn pull_with(
         out.failed = true;
     }
     Ok(out)
+}
+
+/// What says on standard error how far a write of haks is ([`hak_progress`]),
+/// every few seconds, where `show` asks.
+pub(crate) fn hak_progress_printer(show: bool) -> impl Fn(mg_nwsync::haks::Progress) + Sync {
+    let last = Mutex::new(Instant::now() - Duration::from_secs(60));
+    move |p| {
+        if !show || p.of_bytes == 0 {
+            return;
+        }
+        let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.elapsed() >= Duration::from_secs(3) {
+            *last = Instant::now();
+            eprintln!("{}", hak_progress(&p));
+        }
+    }
 }
 
 /// A line on how far a write of haks is.
@@ -489,18 +496,7 @@ pub(crate) fn haks(cli: &Cli, s: &Source, a: &HakArgs) -> Result<Output> {
         (None, _) => Default::default(),
     };
     let all = a.all || module.is_none();
-    let last = Mutex::new(Instant::now() - Duration::from_secs(60));
-    let show = !cli.json;
-    let progress = |p: mg_nwsync::haks::Progress| {
-        if !show || p.of_bytes == 0 {
-            return;
-        }
-        let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
-        if last.elapsed() >= Duration::from_secs(3) {
-            *last = Instant::now();
-            eprintln!("{}", hak_progress(&p));
-        }
-    };
+    let progress = hak_progress_printer(!cli.json);
     let o = mg_module::nwsync_content::WriteOptions {
         jobs: a.jobs.max(1),
         all,
@@ -583,7 +579,7 @@ pub(crate) fn haks(cli: &Cli, s: &Source, a: &HakArgs) -> Result<Output> {
     out.json = json!({
         "server": settings.url,
         "manifest": sha1_hex(&files.manifest),
-        "from": from_word(files.from),
+        "from": files.from.word(),
         "plan": match files.plan {
             mg_nwsync::haks::PlanFrom::Origins => "origins",
             mg_nwsync::haks::PlanFrom::Spread => "spread",

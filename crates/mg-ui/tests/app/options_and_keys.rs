@@ -28,6 +28,90 @@ fn options_choose_the_game_folder() {
     );
 }
 
+/// Review 5.16's SH1: an option another window saved is held here at
+/// once (the theme, drawn with it); another game folder goes as Options ›
+/// OK takes it, the game's data read again, the window's other settings
+/// taken meanwhile.
+#[test]
+fn settings_another_window_saved_are_taken_at_once() {
+    let dir = mg_testkit::scratch_dir("ui-options-taken");
+    let mut h = window_harness(Moonglow::new(None, Box::new(NoDialogs::default())));
+    h.run();
+    let applied = h.state().options_applied();
+    let mut theirs = h.state().settings.clone();
+    theirs.light_theme = !theirs.light_theme;
+    h.state_mut().take_settings(theirs.clone());
+    h.run();
+    assert_eq!(h.state().settings.light_theme, theirs.light_theme);
+    assert_eq!(h.state().options_applied(), applied + 1);
+    assert!(h.state().actions.is_empty(), "only looks: nothing read again");
+
+    let mut moved = theirs.clone();
+    moved.game_root = Some(dir.clone());
+    moved.no_grass = !moved.no_grass;
+    h.state_mut().take_settings(moved.clone());
+    assert_eq!(h.state().settings.no_grass, moved.no_grass, "the others at once");
+    // (Taken again before the reload, as at the next save: asked once.)
+    h.state_mut().take_settings(moved.clone());
+    assert!(matches!(h.state().actions.as_slice(), [mg_ui::Action::ApplyOptions(_)]));
+    h.run();
+    assert_eq!(h.state().settings.game_root.as_deref(), Some(dir.as_path()));
+    assert_eq!(h.state().install.as_ref().map(|i| i.root.clone()), Some(dir));
+    let said = |t: &str| h.state().log.entries.iter().any(|(_, m)| m.contains(t));
+    assert!(said("Another Moonglow window changed the game's folders"));
+}
+
+/// Review 5.16's SH1: a window takes another's options, not its layout
+/// (its docks' and panels' sizes, the panels hidden, the windows' sizes,
+/// the recent modules), and what it took stays while it draws, so two
+/// windows do not save the same settings back and forth.
+#[test]
+fn settings_taken_are_the_options_and_stay_while_the_window_draws() {
+    let Some((mut h, _)) = area_harness("ui-settings-taken-stay") else { return };
+    h.set_size(egui::vec2(1000.0, 700.0));
+    settle(&mut h);
+    let mine = h.state().settings.clone();
+    let mut theirs = mine.clone();
+    theirs.light_theme = !theirs.light_theme;
+    theirs.colored_icons = !theirs.colored_icons;
+    theirs.no_smooth_scrolling = !theirs.no_smooth_scrolling;
+    theirs.tree_tags = !theirs.tree_tags;
+    theirs.left_dock_width = Some(333);
+    theirs.bottom_dock_height = Some(222);
+    theirs.module_panel_height = Some(211);
+    theirs.outliner_folded = !theirs.outliner_folded;
+    theirs.hide_log = !theirs.hide_log;
+    theirs.hide_properties = !theirs.hide_properties;
+    theirs.window_sizes.push(("Probe".into(), [500, 400]));
+    theirs.recent.push("/modules/theirs.mod".into());
+    let held = mine.taking(&mine, &theirs.saved_text()).expect("their options");
+    h.state_mut().take_settings(held.clone());
+    settle(&mut h);
+    for _ in 0..5 {
+        h.run();
+    }
+    let now = &h.state().settings;
+    assert_eq!(now.saved_text(), held.saved_text(), "what was taken stays");
+    assert_eq!(
+        (now.light_theme, now.colored_icons, now.no_smooth_scrolling, now.tree_tags),
+        (theirs.light_theme, theirs.colored_icons, theirs.no_smooth_scrolling, theirs.tree_tags),
+        "their options"
+    );
+    assert_eq!(
+        (now.left_dock_width, now.bottom_dock_height, now.module_panel_height),
+        (mine.left_dock_width, mine.bottom_dock_height, mine.module_panel_height),
+        "this window's docks"
+    );
+    assert_eq!(
+        (now.outliner_folded, now.hide_log, now.hide_properties),
+        (mine.outliner_folded, mine.hide_log, mine.hide_properties)
+    );
+    assert_eq!(
+        (now.window_sizes.len(), now.recent.len()),
+        (mine.window_sizes.len(), mine.recent.len())
+    );
+}
+
 /// `moonglow --user-dir DIR`: Options › Folders says which user folder this
 /// run uses, and choosing another there (saved for the next run) neither
 /// changes this run's nor reads the game again.

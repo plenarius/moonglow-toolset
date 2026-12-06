@@ -3,7 +3,7 @@ type: Manual Page
 title: The main window
 description: The main window - the Top Bar, the menus, Quick Open (go to a resource or a command by its name; the Command Palette is Quick Open among the commands), keyboard shortcuts, the three docks (what they hold, folding, the Right Dock's sections, the Properties panel and its states, tool sections) and how they yield in narrow and wide windows, the module tree (names, ResRefs, tags and file extensions), the Outliner (an area's start location and placed objects by kind, with the show or hide eyes; folding it to its header), tabs, editor groups, floating windows, dialogs, Escape, undo and redo, the palette and the galleries, the resource browser, the model viewer, the Bottom Dock (Problems and its filter, Search Results, the report tabs, the log), the Status Bar (switches, hints, counts and the running job), updates (the check and installing an update from the app), and screen readers and desktop agents.
 tags: [manual, window, shortcuts]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-04T21:58:59Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-05T15:09:23Z }
 ---
 
 # The main window
@@ -718,15 +718,17 @@ shorter. But the name is never cut below half the row. Past that, the
 marks are cut too.)
 
 Resources are listed by their ResRefs, as in Aurora. **Tools › Options
-› General › List areas and blueprints by name** changes this:
+› General › List areas by name** changes this for areas, and **List
+blueprints by name** for blueprints. Each option works alone:
 
-- Areas and blueprints are listed by their names instead. They are in
+- Those resources are listed by their names instead. They are in
   the order of the names, with case and accents aside. So `Árboles`
   stands beside `arboles`, as polytonic Greek `Ἀθῆναι` stands beside
   `Αθηναι` and Russian `ёлка` beside `елка`. A space at the start of a
   name is kept, as in Aurora, so a name written with one is listed
   first. An area or a blueprint without a name keeps its ResRef.
-- The tabs of areas have the names of the areas as their titles.
+- With areas by name, the tabs of areas have the names of the areas as
+  their titles.
 - The filter finds either the name or the ResRef.
 - If the pointer rests on a row, it shows the name, the name of the file
   with its extension, and the tag, where tags are shown.
@@ -996,7 +998,7 @@ again. (The same click in the palette gives the keys to the palette.) A
 thin outline shows which pane has the keys.
 
 - Up and Down go from row to row.
-- Page Up and Page Down go by ten rows.
+- Page Up and Page Down go by a page: the rows in sight, less one.
 - Home and End go to the first row and the last row.
 - Right opens a row that opens (a group, an area out to what is placed
   in it, a kind of object there). Then Right goes to the first row in it.
@@ -1134,8 +1136,8 @@ acts on all of those selected.
 A click on a row gives the Outliner the arrow keys, as in the module
 tree:
 
-- Up and Down go from row to row. Page Up and Page Down go by ten rows,
-  and Home and End go to the ends.
+- Up and Down go from row to row. Page Up and Page Down go by a page
+  (the rows in sight, less one), and Home and End go to the ends.
 - Right and Left open and close a kind.
 - Enter goes to the object: it selects the object and moves the camera
   to it.

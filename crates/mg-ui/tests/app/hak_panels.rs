@@ -1453,6 +1453,66 @@ fn delete_while_typing_takes_nothing_away() {
     assert_eq!(count(&h), 6, "the Outliner");
 }
 
+/// A hak's model views let go of the textures their pictures were shown
+/// in as they go (egui's binding held each on the GPU for the session
+/// otherwise): arrowed through in the Preview, with the hak closed, and
+/// with the module closed (which lets go of every view's targets first).
+/// (The renderer's own entries for a view go by themselves, at the next
+/// frame drawn, once its targets are dropped.)
+#[test]
+fn a_hak_s_model_views_let_go_of_their_textures() {
+    use mg_module::hak_edit::{Hak, Source};
+    let root = mg_testkit::corpus!();
+    let Some(rs) = gpu() else { return };
+    let path = mg_testkit::scratch_dir("ui-u21-textures").join("zz_three.hak");
+    let mut hak = Hak::new();
+    let model = || Source::Bytes(BOX_MDL.as_bytes().to_vec().into());
+    let mut items = vec![(key("zz_tex.tga"), Source::Bytes(tga().into()))];
+    items.extend(["zz_box.mdl", "zz_box2.mdl", "zz_box3.mdl"].map(|n| (key(n), model())));
+    hak.add_sources(items).unwrap();
+    hak.save(Some(&path)).unwrap();
+    let mut app = game_app(&root, None);
+    app.settings = Mode::Tabs.settings();
+    app.set_render_state(rs.clone());
+    let mut h = gpu_harness(app, rs.clone(), 1600.0, 1200.0);
+    settle(&mut h);
+    let held = |id: &egui::TextureId| rs.renderer.read().texture(id).is_some();
+    let shown = |h: &mut Harness<'_, Moonglow>, id: u32, name: &str| {
+        doc_mut(h, id).choose(key(name));
+        settle(h);
+        let views = h.state().model_views.iter();
+        let mut hak_s = views.filter(|(s, _)| matches!(s, mg_ui::model_view::Source::Hak { .. }));
+        let (_, view) = hak_s.next().expect("its view");
+        assert!(hak_s.next().is_none(), "{name}: one view of the hak's");
+        let texture = view.texture_id().expect("drawn");
+        assert!(held(&texture), "{name}: shown");
+        texture
+    };
+    let views_kept =
+        |h: &Harness<'_, Moonglow>| h.state().viewport.as_ref().unwrap().renderer.views_kept();
+    let id = hv::open_at(h.state_mut(), &path).unwrap();
+    settle(&mut h);
+    let first = shown(&mut h, id, "zz_box.mdl");
+    let kept_at_first = views_kept(&h);
+    let second = shown(&mut h, id, "zz_box2.mdl");
+    assert!(!held(&first), "arrowed past, the first model's texture let go of");
+    let third = shown(&mut h, id, "zz_box3.mdl");
+    assert!(!held(&second), "arrowed past, the second model's texture let go of");
+    assert!(views_kept(&h) <= kept_at_first, "the renderer's entries do not grow");
+    h.state_mut().close();
+    assert!(!held(&third), "the module closed: its texture let go of");
+    settle(&mut h);
+    h.state_mut().actions.push(mg_ui::Action::CloseTabs(vec![Tab::Hak(id)]));
+    settle(&mut h);
+    let id = hv::open_at(h.state_mut(), &path).unwrap();
+    settle(&mut h);
+    let again = shown(&mut h, id, "zz_box.mdl");
+    h.state_mut().actions.push(mg_ui::Action::CloseTabs(vec![Tab::Hak(id)]));
+    settle(&mut h);
+    assert!(h.state().haks.is_empty(), "the hak closed");
+    assert!(!held(&again), "the hak closed: its texture let go of");
+}
+
 /// A hak's model view outlives no Preview (the coordinator's ruling: as
 /// other unseen views, after 2 s): put away by Close, and with the Right
 /// Dock folded.
@@ -1609,6 +1669,62 @@ fn a_linked_hak_s_save_updates_its_source() {
     assert_eq!(read("hak/c.2da"), None, "taken out");
     assert!(logged(&h, "Updated cep_custom.hak's source (target cep): 0 files written, 1 removed"));
     assert!(h.query_by_label_contains(hv::SOURCE_NOTICE).is_none());
+}
+
+/// Review 5.16's VW5: a save whose changes cannot be read back (the hak's
+/// file cut short under the editor) is written all the same; the source
+/// takes nothing, and that is said, in the log and the notice. Update
+/// Source then unpacks the whole hak into it: what the hak no longer has
+/// goes from the source too.
+#[test]
+fn a_save_whose_changes_cannot_be_read_offers_the_whole_hak() {
+    use mg_module::hak_edit::{Source, key_for};
+    let dir = project_folder("ui-hak-source-whole", &[]);
+    let source = dir.join("source");
+    std::fs::create_dir_all(source.join("hak")).unwrap();
+    std::fs::write(source.join("nasher.cfg"), HAK_PROJECT).unwrap();
+    for n in ["a", "c"] {
+        std::fs::write(source.join(format!("hak/{n}.2da")), format!("{n} packed")).unwrap();
+    }
+    let path = packed_hak("ui-hak-source-whole-haks");
+    let dialogs = NoDialogs { folders: vec![source.clone()], ..Default::default() };
+    let mut app = Moonglow::new(None, Box::new(dialogs));
+    app.settings.no_last_area = true;
+    app.open_module(&dir);
+    let id = hv::open_at(&mut app, &path).unwrap();
+    let mut h = harness(app, 1400.0, 900.0);
+    settle(&mut h);
+    let logged = |h: &Harness<'_, Moonglow>, text: &str| {
+        h.state().log.entries.iter().any(|(_, m)| m.contains(text))
+    };
+    let read = |p: &str| std::fs::read_to_string(source.join(p)).ok();
+    hak_tool(&mut h, hv::LINK_SOURCE).click();
+    settle(&mut h);
+
+    // a replaced, c taken out; the archive the editor reads is cut short,
+    // so what c was cannot be read (a, all new, is written all the same).
+    let key = |n: &str| key_for(n).unwrap();
+    let edited = Source::Bytes(std::sync::Arc::from(&b"a edited"[..]));
+    doc_mut(&mut h, id).hak.add_sources(vec![(key("a.2da"), edited)]).unwrap();
+    doc_mut(&mut h, id).hak.remove(&[key("c.2da")]);
+    settle(&mut h);
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(0).unwrap();
+    hak_tool(&mut h, hv::SAVE).click();
+    settle(&mut h);
+    assert!(!doc(&h, id).hak.is_dirty(), "the hak is saved all the same");
+    assert!(logged(&h, "Could not read back what the save changed for cep_custom.hak's source"));
+    assert_eq!(read("hak/a.2da").as_deref(), Some("a packed"), "the source took nothing");
+    h.get_by_label_contains(hv::SOURCE_WHOLE_NOTICE);
+    assert!(h.query_by_label_contains(hv::SOURCE_NOTICE).is_none());
+
+    // Update Source unpacks the whole hak: the source is the hak.
+    hak_tool(&mut h, hv::UPDATE_SOURCE).click();
+    settle(&mut h);
+    assert_eq!(read("hak/a.2da").as_deref(), Some("a edited"));
+    assert_eq!(read("hak/c.2da"), None, "what the hak no longer has goes");
+    assert!(logged(&h, "Updated cep_custom.hak's source (target cep): 1 files written, 1 removed"));
+    assert!(h.query_by_label_contains(hv::SOURCE_WHOLE_NOTICE).is_none());
+    assert!(hak_tool(&mut h, hv::UPDATE_SOURCE).accesskit_node().is_disabled(), "nothing left");
 }
 
 /// A hak `cep_custom.hak` in a scratch folder of its own, with `a.2da`

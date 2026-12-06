@@ -188,9 +188,13 @@ enum Cmd {
         /// checks` lists them; a plugin's as its findings name it), a
         /// category of missing references (references:creatures, as Build
         /// Module's Missing Resources has them), a hak (hak:NAME or
-        /// NAME.hak), override, development, or one resource (a tileset,
-        /// ttr01.set, with its tiles' models; a 2DA; a model).
-        #[arg(long, value_name = "WHAT", value_parser = verify_skip, value_delimiter = ',')]
+        /// NAME.hak), override, development, one resource (a tileset,
+        /// ttr01.set, with its tiles' models; a 2DA; a model), or the
+        /// resources a glob matches on their whole name, whatever the case
+        /// (ashto_*.mdl, [tz]cn01.set, c_horse_pack?.mdl, {a,b}.2da: the
+        /// glob rule of moonglow.toml's [used]). Added to the project's
+        /// [verify] skip. A word that leaves nothing out is warned of.
+        #[arg(long, value_name = "WHAT", value_parser = verify_skip)]
         skip: Vec<String>,
         /// Make the fixes of this check's findings and save (repeatable):
         /// a check's id, as a finding's "check" with --json says it
@@ -307,7 +311,7 @@ enum Cmd {
         /// Which of each hak's resources the module reaches (its areas'
         /// tilesets and tiles, its objects' and blueprints' models, parts,
         /// portraits and sounds, its scripts and what they name, and the
-        /// textures, materials and supermodels of every model), and which
+        /// textures, materials and supermodels' files of every model), and which
         /// nothing reaches: a line a hak, used of all and bytes used of
         /// all. With --json, each resource used with the module resource
         /// that reached it first, and those unused. The manual's Modules
@@ -376,22 +380,10 @@ enum Cmd {
         /// A .mod, a module folder or a nasher project (packed for the
         /// server, which loads an archive only).
         module: PathBuf,
-        /// The server's user directory (its vault, database, logs and
-        /// settings). Default: one of Moonglow's in the temporary folder,
-        /// the same for each run of this module.
-        #[arg(long)]
-        dir: Option<PathBuf>,
-        /// Allow --dir to be your own NWN folder.
+        /// Allow --dir to be your own NWN folder (the module is served
+        /// there as NAME.moonglow.mod, never over your own).
         #[arg(long)]
         real_user_dir: bool,
-        /// Take the module's haks and talk table from disk, as though its
-        /// project named no NWSync server ([nwsync] source).
-        #[arg(long)]
-        no_nwsync: bool,
-        /// Give the server no link to your development folder (the found
-        /// user folder's, or --user-dir's).
-        #[arg(long)]
-        no_development: bool,
         /// The port (default: a free one).
         #[arg(long)]
         port: Option<u16>,
@@ -403,15 +395,6 @@ enum Cmd {
         name: String,
         #[command(flatten)]
         passwords: serve::Passwords,
-        /// A file of NAME=value lines added to the server's environment
-        /// (NWNX's settings, say); may be given more than once.
-        #[arg(long)]
-        env: Vec<PathBuf>,
-        /// A library loaded into the server (LD_PRELOAD; Linux).
-        #[arg(long)]
-        preload: Option<PathBuf>,
-        #[command(flatten)]
-        nwnx: serve::NwnxArgs,
         /// Mark the log lines containing this text (an event of their own
         /// with --json); may be given more than once.
         #[arg(long)]
@@ -426,9 +409,8 @@ enum Cmd {
         /// Start the server again when the module's file changes.
         #[arg(long)]
         restart_on_change: bool,
-        /// More arguments for nwserver, after `--`.
-        #[arg(last = true)]
-        server_args: Vec<String>,
+        #[command(flatten)]
+        server: serve::ServerArgs,
     },
     /// Run a module's NWScript tests in the game's server: its scripts
     /// named test_*, each with a main(), that include "mg_test" and call
@@ -452,7 +434,8 @@ enum Cmd {
         #[arg(long, default_value = "mg", value_parser = ["mg", "none"])]
         driver: String,
         /// Seconds to wait after the last test was started, for what tests
-        /// assert later (DelayCommand).
+        /// assert later (DelayCommand). The run stops before then once
+        /// every test has called TestFinished().
         #[arg(long, default_value_t = 0.0)]
         settle: f32,
         /// Give up after this many seconds.
@@ -467,28 +450,8 @@ enum Cmd {
         /// Print the assertion include (mg_test.nss) and do nothing else.
         #[arg(long)]
         include: bool,
-        /// The server's user directory (default: a scratch one).
-        #[arg(long)]
-        dir: Option<PathBuf>,
-        /// Take the module's haks and talk table from disk, as though its
-        /// project named no NWSync server ([nwsync] source).
-        #[arg(long)]
-        no_nwsync: bool,
-        /// Give the server no link to your development folder (the found
-        /// user folder's, or --user-dir's).
-        #[arg(long)]
-        no_development: bool,
-        /// A file of NAME=value lines for the server's environment.
-        #[arg(long)]
-        env: Vec<PathBuf>,
-        /// A library loaded into the server (LD_PRELOAD; Linux).
-        #[arg(long)]
-        preload: Option<PathBuf>,
         #[command(flatten)]
-        nwnx: serve::NwnxArgs,
-        /// More arguments for nwserver, after `--`.
-        #[arg(last = true)]
-        server_args: Vec<String>,
+        server: serve::ServerArgs,
     },
     /// What differs between two 2DA tables, by row number and column
     /// name. With --base (the table both were made from), the two merged:
@@ -759,18 +722,6 @@ enum Cmd {
         /// Run the module in the server too, as `mg serve` does.
         #[arg(long)]
         serve: bool,
-        /// With --serve or --test: the haks and talk table from disk, as
-        /// though the project named no NWSync server ([nwsync] source).
-        #[arg(long)]
-        no_nwsync: bool,
-        /// With --serve or --test: give the server no link to your
-        /// development folder.
-        #[arg(long)]
-        no_development: bool,
-        /// With --serve: the server's user directory (default: a scratch
-        /// one).
-        #[arg(long)]
-        dir: Option<PathBuf>,
         /// With --serve: the port (default: a free one).
         #[arg(long)]
         port: Option<u16>,
@@ -778,19 +729,8 @@ enum Cmd {
         // kept when the server is started again.)
         #[command(flatten)]
         passwords: serve::Passwords,
-        /// With --serve or --test: a file of NAME=value lines for the
-        /// server's environment.
-        #[arg(long)]
-        env: Vec<PathBuf>,
-        /// With --serve or --test: a library loaded into the server
-        /// (LD_PRELOAD).
-        #[arg(long)]
-        preload: Option<PathBuf>,
         #[command(flatten)]
-        nwnx: serve::NwnxArgs,
-        /// With --serve: more arguments for nwserver, after `--`.
-        #[arg(last = true)]
-        server_args: Vec<String>,
+        server: serve::ServerArgs,
     },
     /// An NWScript language server (the Language Server Protocol on standard
     /// input and output) for VS Code, Neovim and other editors: errors as you
@@ -1257,9 +1197,12 @@ enum Cmd {
         /// group takes; the grouping by its id or its title. Those of the
         /// standard palettes (the game's and the haks') and the module's
         /// custom ones it is offered in; --type, --name and --resref narrow
-        /// them.
+        /// them. Given several times, as the palette's Filter: in one of the
+        /// groups of a grouping (`kind/Tables --palette-group kind/Seats`),
+        /// and in every grouping named (`kind/Tables --palette-group
+        /// size/Large`).
         #[arg(long = "palette-group", conflicts_with_all = ["tag", "area", "placed", "fields"])]
-        palette_group: Option<String>,
+        palette_group: Vec<String>,
     },
     /// Find a module's blueprints, placed objects, areas and the rest by
     /// what they hold: variables, item properties, classes, feats, spells,
@@ -2503,7 +2446,10 @@ pub(crate) fn install(cli: &Cli) -> Result<GameInstall> {
 /// The user directory `mg` was given (`--user-dir`) or finds, without
 /// the game too; none with `--no-user-dir`.
 fn user_folder(cli: &Cli) -> Option<PathBuf> {
-    (cli.user_dir.clone()).or_else(GameInstall::detect_user_dir).filter(|_| !cli.no_user_dir)
+    if cli.no_user_dir {
+        return None;
+    }
+    cli.user_dir.clone().or_else(GameInstall::detect_user_dir)
 }
 
 /// The codepage the game client reads text in, as the user directory's
@@ -2694,9 +2640,9 @@ fn remember(out: &mut Output, module: &Path, now: &mg_module::build::Remembered)
 
 fn run(cli: &Cli) -> Result<Output> {
     use serde_json::json;
-    if matches!(cli.cmd, Cmd::Plugin { .. }) {
-        let _ = plugins::USER_DIR.set(user_folder(cli));
-    }
+    // (For every command: a save handler under `mg set` reads NWSync
+    // storage as `mg plugin` does.)
+    let _ = plugins::USER_DIR.set(user_folder(cli));
     let out = match &cli.cmd {
         Cmd::Lock(_) => bail!("mg lock runs its command itself"),
         Cmd::Ls { archive, sha256 } => {
@@ -2919,7 +2865,9 @@ fn run(cli: &Cli) -> Result<Output> {
             let plugins = plugins::Chosen { dirs: plugins, project: *allow_project_plugins };
             let mut times = mg_module::doctor::Timings::default();
             let started = std::time::Instant::now();
-            let skip = mg_module::doctor::Skip::parse(skip).map_err(|e| anyhow::anyhow!(e))?;
+            let words: Vec<String> =
+                skip.iter().flat_map(|w| mg_module::doctor::Skip::split(w)).collect();
+            let skip = mg_module::doctor::Skip::parse(&words).map_err(|e| anyhow::anyhow!(e))?;
             let out = verify(&install(cli)?, module, *unused, &plugins, &skip, &fixes, &mut times);
             if *timings {
                 times.add("in all", started.elapsed());
@@ -3241,22 +3189,17 @@ fn run(cli: &Cli) -> Result<Output> {
         }
         Cmd::Serve {
             module,
-            dir,
             real_user_dir,
-            no_nwsync,
-            no_development,
             port,
             public,
             name,
             passwords,
-            env,
-            preload,
-            nwnx,
             marker,
             until,
             timeout,
             restart_on_change,
-            server_args,
+            server:
+                serve::ServerArgs { dir, no_nwsync, no_development, env, preload, nwnx, server_args },
         } => {
             use std::io::IsTerminal;
             let gi = install(cli)?;
@@ -3329,13 +3272,8 @@ fn run(cli: &Cli) -> Result<Output> {
             junit,
             log,
             include,
-            dir,
-            no_nwsync,
-            no_development,
-            env,
-            preload,
-            nwnx,
-            server_args,
+            server:
+                serve::ServerArgs { dir, no_nwsync, no_development, env, preload, nwnx, server_args },
         } => {
             if *include {
                 print!("{}", mg_module::testing::INCLUDE);
@@ -4223,7 +4161,7 @@ fn run(cli: &Cli) -> Result<Output> {
             out
         }
         Cmd::Minimap { .. } => cmd_minimap(cli)?,
-        Cmd::Find { palette_group: Some(_), .. } => cmd_find_palette(cli)?,
+        Cmd::Find { palette_group, .. } if !palette_group.is_empty() => cmd_find_palette(cli)?,
         Cmd::Find { .. } => cmd_find(cli)?,
         Cmd::Nwsync { .. } => cmd_nwsync(cli)?,
         Cmd::NwsyncStatus { source, online } => nwsync_read::status(cli, source, *online)?,
@@ -4398,6 +4336,18 @@ fn cmd_pack(cli: &Cli, dir: &Path, archive: &Path, compile_models: bool) -> Resu
     let header = mg_erf::Header { file_type, ..Default::default() };
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).collect();
     paths.sort();
+    // (Not the archive itself, packed into its own folder before: it would
+    // go into the new one, which would grow at every run.)
+    let own = std::fs::canonicalize(archive).ok();
+    let before = paths.len();
+    paths.retain(|p| own.is_none() || std::fs::canonicalize(p).ok() != own);
+    let left_out = (paths.len() < before).then(|| path_text(archive));
+    // (Nor the file it is written as before it takes the archive's place,
+    // which a crash may have left there: `write_whole` writes over it.)
+    let mut writing = archive.file_name().unwrap_or_default().to_os_string();
+    writing.push(".moonglow-tmp");
+    let writing = std::fs::canonicalize(archive.with_file_name(writing)).ok();
+    paths.retain(|p| writing.is_none() || std::fs::canonicalize(p).ok() != writing);
     // The models kept as text, compiled (asked for): their bytes
     // in place of the files'.
     let mut compiled: std::collections::HashMap<ResKey, Vec<u8>> = Default::default();
@@ -4480,6 +4430,9 @@ fn cmd_pack(cli: &Cli, dir: &Path, archive: &Path, compile_models: bool) -> Resu
         "model_notes": said,
     }));
     out.note(format!("packed {} files", entries.len()));
+    if let Some(archive) = left_out {
+        out.note(format!("{archive} is in the folder packed: left out of itself"));
+    }
     if compile_models {
         out.note(format!("compiled {} models kept as text", made.len()));
     }
@@ -4512,15 +4465,10 @@ fn cmd_watch(cli: &Cli) -> Result<Output> {
         r#mod,
         ndb,
         serve,
-        no_nwsync,
-        no_development,
-        dir,
         port,
         passwords,
-        env,
-        preload,
-        nwnx,
-        server_args,
+        server:
+            serve::ServerArgs { dir, no_nwsync, no_development, env, preload, nwnx, server_args },
     } = &cli.cmd
     else {
         unreachable!()
@@ -4574,12 +4522,17 @@ fn cmd_watch(cli: &Cli) -> Result<Output> {
         }
         Ok(rm)
     };
-    let also = |w: &watch::Watcher| -> Result<()> {
-        // (The module built for the server, also where it was asked for.)
+    // (The module built for the server, also where it was asked for:
+    // whole, or the one that was there left as it was. Without --serve
+    // the module is built there itself.)
+    let also = || -> Result<()> {
         if let (Some(to), Some(served)) = (r#mod, &served) {
-            std::fs::copy(served, to).with_context(|| path_text(to))?;
+            let mut from = std::fs::File::open(served).with_context(|| path_text(served))?;
+            write_whole(to, |file| {
+                io::copy(&mut from, file)?;
+                Ok(())
+            })?;
         }
-        let _ = w;
         Ok(())
     };
     // With --test: the module's tests, as `mg test` runs them (in a
@@ -4642,7 +4595,7 @@ fn cmd_watch(cli: &Cli) -> Result<Output> {
     let mut rm = resman(&module)?;
     let (mut w, first) =
         watch::Watcher::start(module, project, target.as_deref(), &dev_dir, build_to, *ndb, &rm)?;
-    also(&w)?;
+    also()?;
     say(
         json!({
             "event": "watching", "project": path_text(project),
@@ -4652,16 +4605,27 @@ fn cmd_watch(cli: &Cli) -> Result<Output> {
         [first.text(&dev_dir), vec![format!("mg: watching {}", project.display())]].concat(),
     );
     tested(&w, &first);
+    // (A Ctrl+C during a test run stops its server and ends the watch,
+    // as it does anywhere else.)
+    let ended_by_ctrl_c = || {
+        serve::say_ended(cli.json, &serve::how(serve::End::Stopped), false);
+        Ok(Output { done: true, ..Default::default() })
+    };
+    if serve::interrupted() {
+        return ended_by_ctrl_c();
+    }
     let Some(server_dir) = server_dir else {
         loop {
             std::thread::sleep(std::time::Duration::from_millis(100));
             if let Some(step) = w.look(&rm)? {
                 if !step.rebuild.is_empty() {
                     rm = resman(w.module())?;
-                    also(&w)?;
                 }
                 say(step.json(), step.text(&dev_dir));
                 tested(&w, &step);
+                if serve::interrupted() {
+                    return ended_by_ctrl_c();
+                }
             }
         }
     };
@@ -4705,7 +4669,7 @@ fn cmd_watch(cli: &Cli) -> Result<Output> {
         };
         say(step.json(), step.text(&dev_dir));
         tested(&w, &step);
-        if let Err(e) = also(&w) {
+        if let Err(e) = also() {
             wrong = Some(e);
             return serve::Flow::Stop;
         }
@@ -5319,7 +5283,7 @@ fn cmd_minimap(cli: &Cli) -> Result<Output> {
 }
 
 fn cmd_find_palette(cli: &Cli) -> Result<Output> {
-    let Cmd::Find { module, types, name, resref, palette_group: Some(spec), .. } = &cli.cmd else {
+    let Cmd::Find { module, types, name, resref, palette_group: specs, .. } = &cli.cmd else {
         unreachable!()
     };
     let m = crate::open_module(module)?;
@@ -5331,7 +5295,8 @@ fn cmd_find_palette(cli: &Cli) -> Result<Output> {
     let mut notes = Output::default();
     let game = game_data_if_any(cli, &m, &mut notes)
         .context("a palette group's blueprints are read from the palettes, with the game's data")?;
-    let mut out = palette_group_found(&m, &game, spec, &types, name.as_deref(), resref.as_deref())?;
+    let mut out =
+        palette_group_found(&m, &game, specs, &types, name.as_deref(), resref.as_deref())?;
     out.notes.splice(0..0, notes.notes);
     project_file_notes(&m, &mut out);
     Ok(out)
@@ -5723,17 +5688,19 @@ fn stamp_json(s: &mg_module::stamp::Stamp) -> serde_json::Value {
 /// `mg find --palette-group GROUPING/GROUP`: the group's blueprints in
 /// the standard palettes (the game's and the haks') and the module's
 /// custom ones the grouping is offered in, as the palette pane's Group by
-/// shows them, each with its palette, Tag, name and category.
+/// shows them, each with its palette, Tag, name and category. Given
+/// several, as the pane's Filter: in one of the groups named of each
+/// grouping named (OR within a grouping, AND across them).
 fn palette_group_found(
     m: &Module,
     game: &mg_rules::GameData,
-    spec: &str,
+    specs: &[String],
     types: &[ResType],
     name: Option<&str>,
     resref: Option<&str>,
 ) -> Result<Output> {
-    use mg_module::palette::{BlueprintKind, Palette, PaletteName};
-    use mg_module::palette_groups::{OTHER, members};
+    use mg_module::palette::{BlueprintKind, Palette, PaletteName, PaletteNode};
+    use mg_module::palette_groups::{Chosen, Grouping, OTHER, filter};
     let groupings = &m.project_file.palette;
     let all = || -> String {
         let all: Vec<String> =
@@ -5743,23 +5710,46 @@ fn palette_group_found(
             false => format!("the project's are {}", all.join(", ")),
         }
     };
-    let (which, group) = spec.split_once('/').with_context(|| {
-        format!("--palette-group {spec}: a grouping and one of its groups, kind/Tables")
-    })?;
-    let Some(g) = groupings.find(which) else {
-        bail!("--palette-group {spec}: there is no grouping {which:?}: {}", all());
+    // Each spec checked: its grouping and its group (or Other), named by
+    // the grouping's id and the group's own name from here on.
+    let mut chosen: Vec<(&Grouping, Option<usize>)> = Vec::new();
+    for spec in specs {
+        let (which, group) = spec.split_once('/').with_context(|| {
+            format!("--palette-group {spec}: a grouping and one of its groups, kind/Tables")
+        })?;
+        let Some(g) = groupings.find(which) else {
+            bail!("--palette-group {spec}: there is no grouping {which:?}: {}", all());
+        };
+        let at = match group.trim() {
+            o if o.eq_ignore_ascii_case(OTHER) => None,
+            named => Some(g.group(named).with_context(|| {
+                let names: Vec<&str> = g.groups.iter().map(|x| x.name.as_str()).collect();
+                format!(
+                    "--palette-group {spec}: {} has no group {named:?}: its groups are {}, and \
+                     {OTHER}",
+                    g.title,
+                    names.join(", ")
+                )
+            })?),
+        };
+        if !chosen.iter().any(|(h, a)| h.id == g.id && *a == at) {
+            chosen.push((g, at));
+        }
+    }
+    // The groupings named, in the order first named.
+    let mut named: Vec<&Grouping> = Vec::new();
+    for (g, _) in &chosen {
+        if !named.iter().any(|h| h.id == g.id) {
+            named.push(g);
+        }
+    }
+    let group_name = |g: &Grouping, at: Option<usize>| -> String {
+        at.map_or(OTHER.to_string(), |i| g.groups[i].name.clone())
     };
-    let at = match group.trim() {
-        o if o.eq_ignore_ascii_case(OTHER) => None,
-        named => Some(g.group(named).with_context(|| {
-            let names: Vec<&str> = g.groups.iter().map(|x| x.name.as_str()).collect();
-            format!(
-                "--palette-group {spec}: {} has no group {named:?}: its groups are {}, and {OTHER}",
-                g.title,
-                names.join(", ")
-            )
-        })?),
-    };
+    let as_chosen: Vec<Chosen> = chosen
+        .iter()
+        .map(|(g, at)| Chosen { grouping: g.id.clone(), group: group_name(g, *at) })
+        .collect();
     let text = |n: &PaletteName| n.text(game);
     let tag = |key: &ResKey| -> String {
         let data =
@@ -5770,14 +5760,39 @@ fn palette_group_found(
             })
             .unwrap_or_default()
     };
+    // A palette's blueprints in its order (as `palette_groups::entries`
+    // lists them), each with its name and category.
+    fn walk(
+        nodes: &[PaletteNode],
+        path: &str,
+        name: &dyn Fn(&PaletteName) -> String,
+        out: &mut Vec<(mg_core::ResRef, String, String)>,
+    ) {
+        for n in nodes {
+            let here = match path {
+                "" => name(&n.name),
+                _ => format!("{path} / {}", name(&n.name)),
+            };
+            out.extend(n.blueprints.iter().map(|b| (b.resref, name(&b.name), here.clone())));
+            walk(&n.children, &here, name, out);
+        }
+    }
     let mut json = Vec::new();
     let mut out = Output::default();
     for kind in BlueprintKind::ALL {
         let ext = kind.restype().extension().unwrap_or_default();
-        if !g.offered(kind) || (!types.is_empty() && !types.contains(&kind.restype())) {
+        if !named.iter().all(|g| g.offered(kind))
+            || (!types.is_empty() && !types.contains(&kind.restype()))
+        {
             continue;
         }
-        if at.is_some_and(|i| !g.group_offered(&g.groups[i], kind)) {
+        // (Each grouping named needs one of its groups named offered here.)
+        let offered = |g: &Grouping| {
+            chosen.iter().any(|(h, at)| {
+                h.id == g.id && at.is_none_or(|i| g.group_offered(&g.groups[i], kind))
+            })
+        };
+        if !named.iter().all(|g| offered(g)) {
             continue;
         }
         let standard =
@@ -5792,37 +5807,64 @@ fn palette_group_found(
         };
         for (source, palette) in [("standard", standard), ("custom", custom)] {
             let Some(palette) = palette else { continue };
-            for b in members(&Palette::read(&palette), kind, g, at, &text) {
-                let folded = mg_core::text::fold(&b.name);
+            let mut entries = Vec::new();
+            walk(&Palette::read(&palette).nodes, "", &text, &mut entries);
+            let keyed: Vec<(mg_core::ResRef, &str)> =
+                entries.iter().map(|(r, n, _)| (*r, n.as_str())).collect();
+            let sorts: Vec<_> = named.iter().map(|g| g.sort(kind, &keyed)).collect();
+            let pairs: Vec<_> = named.iter().copied().zip(&sorts).collect();
+            let passed = filter(&pairs, entries.len(), &as_chosen);
+            for ((b_resref, b_name, category), _) in
+                entries.iter().zip(&passed.pass).filter(|(_, p)| **p)
+            {
+                let folded = mg_core::text::fold(b_name);
                 let named = name.is_none_or(|n| {
                     n.split_whitespace().all(|w| folded.contains(&mg_core::text::fold(w)))
                 });
-                let refd = resref.is_none_or(|r| mg_module::query::glob(r, &b.resref.to_string()));
+                let refd = resref.is_none_or(|r| mg_module::query::glob(r, &b_resref.to_string()));
                 if !named || !refd {
                     continue;
                 }
-                let key = ResKey::new(b.resref, kind.restype());
+                let key = ResKey::new(*b_resref, kind.restype());
                 let t = tag(&key);
-                let r = b.resref.to_lowercase().to_string();
-                out.line(format!("{source}\t{ext}\t{r}\t{t}\t{}\t{}", b.name, b.category));
+                let r = b_resref.to_lowercase().to_string();
+                out.line(format!("{source}\t{ext}\t{r}\t{t}\t{b_name}\t{category}"));
                 json.push(serde_json::json!({
                     "kind": "blueprint",
                     "type": ext,
                     "resref": r,
                     "tag": t,
-                    "name": b.name,
+                    "name": b_name,
                     "palette": source,
-                    "category": b.category,
+                    "category": category,
                 }));
             }
         }
     }
-    let group_name = at.map_or(OTHER, |i| g.groups[i].name.as_str());
-    out.note(format!("{} found in {} › {group_name}", json.len(), g.title));
+    // "Kind › Tables or Seats and Size › Large".
+    let said: Vec<String> = named
+        .iter()
+        .map(|g| {
+            let groups: Vec<String> = (chosen.iter().filter(|(h, _)| h.id == g.id))
+                .map(|(g, at)| group_name(g, *at))
+                .collect();
+            format!("{} › {}", g.title, groups.join(" or "))
+        })
+        .collect();
+    out.note(format!("{} found in {}", json.len(), said.join(" and ")));
+    let (g, at) = chosen[0];
     out.json = serde_json::json!({
         "grouping": g.id,
         "title": g.title,
-        "group": group_name,
+        "group": group_name(g, at),
+        "groups": chosen
+            .iter()
+            .map(|(g, at)| serde_json::json!({
+                "grouping": g.id,
+                "title": g.title,
+                "group": group_name(g, *at),
+            }))
+            .collect::<Vec<_>>(),
         "found": json,
     });
     Ok(out)
@@ -5956,10 +5998,11 @@ fn resman_with(
     Ok(rm)
 }
 
-/// A word of `mg verify --skip`: something Verify can leave out.
-fn verify_skip(word: &str) -> std::result::Result<String, String> {
-    mg_module::doctor::Skip::parse(&[word])?;
-    Ok(word.to_string())
+/// A value of `mg verify --skip`: things Verify can leave out, separated
+/// by commas (not within a glob's `{a,b}`).
+fn verify_skip(words: &str) -> std::result::Result<String, String> {
+    mg_module::doctor::Skip::parse(&mg_module::doctor::Skip::split(words))?;
+    Ok(words.to_string())
 }
 
 /// `mg verify --fix`: the checks whose findings' fixes to make, and
@@ -6091,6 +6134,14 @@ fn verify(
     let mut out = Output::default();
     project_file_notes(&m, &mut out);
     let rm = times.time("the game and the haks", || module_resman(gi, &m, &mut out))?;
+    // What is left out: --skip's and the project's (`[verify] skip`), each
+    // resource word found among the module's and its custom content's
+    // resources; one that leaves nothing out is said.
+    let mut skip = skip.clone();
+    skip.extend(&m.project_file.verify_skip, mg_module::doctor::Given::Project);
+    times.time("what is left out", || skip.resolve(&rm));
+    skip.unmatched_warnings().into_iter().for_each(|w| out.note(format!("warning: {w}")));
+    let skip = &skip;
     // A project's compiled scripts are build output (its tree holds only
     // sources): those its build compiles are compiled here, in memory, as
     // the window compiles them as it opens it, so a script reference is
@@ -6225,8 +6276,16 @@ fn verify(
             "files": u.script.map(|s| s.id()),
             "names": u.files().iter().map(ToString::to_string).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
-        // (What is left out isn't checked: null, nothing is counted of it.)
-        "skipped": skip.words().iter().map(|w| (w.clone(), serde_json::Value::Null)).collect::<serde_json::Map<_, _>>(),
+        // (What is left out isn't checked, nothing is counted of it: where
+        // each word was given, and the resources a resource word matched.)
+        "skipped": skip.words().iter().map(|w| {
+            let mut said = serde_json::Map::new();
+            said.insert("from".into(), skip.given(w).iter().map(|g| g.id()).collect());
+            if let Some(m) = skip.matched(w) {
+                said.insert("matched".into(), m.iter().map(|k| k.to_string()).collect());
+            }
+            (w.clone(), serde_json::Value::Object(said))
+        }).collect::<serde_json::Map<_, _>>(),
     });
     if !made.is_null()
         && let serde_json::Value::Object(o) = &mut out.json
@@ -6264,7 +6323,7 @@ fn verify(
     out.line(format!("{} content problems", findings.len()));
     fix_lines.into_iter().for_each(|l| out.line(l));
     for w in skip.words() {
-        out.line(format!("left out\t{w}: not checked"));
+        out.line(format!("left out\t{w}{}: not checked", skip.about(w)));
     }
     if show_unused {
         for u in &unused {
@@ -6763,4 +6822,24 @@ mod tests {
         assert_eq!(codepage_with(&cli, &m, None), first);
         assert_eq!(CODEPAGES_READ.load(SeqCst), read);
     }
+}
+
+/// `mg serve`, `mg test` and `mg watch` declare the server's options once
+/// (`serve::ServerArgs`): each option's help is the same in all three
+/// (review 5.16 CL9).
+#[cfg(test)]
+#[test]
+fn the_server_options_are_declared_once() {
+    let cli = <Cli as clap::CommandFactory>::command();
+    let help = |cmd: &str, arg: &str| {
+        let sub = cli.find_subcommand(cmd).expect(cmd);
+        let found = sub.get_arguments().find(|a| a.get_id() == arg);
+        found.and_then(|a| a.get_help()).map(|h| h.to_string()).expect(arg)
+    };
+    for arg in ["dir", "no_nwsync", "no_development", "env", "preload", "nwnx", "server_args"] {
+        let serve = help("serve", arg);
+        assert_eq!(help("test", arg), serve, "{arg}");
+        assert_eq!(help("watch", arg), serve, "{arg}");
+    }
+    assert!(help("test", "env").contains("may be given more than once"));
 }

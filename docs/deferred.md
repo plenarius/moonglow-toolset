@@ -3,7 +3,7 @@ type: Backlog
 title: 'Deferred: what was left out, for a decision later'
 description: What finished work left undone or unchecked, filed by area of the program (an entry's last words say which report, issue or review it came from), each awaiting a verdict - fix, add or drop; what is settled by decision or design is gathered at the end.
 tags: [backlog, deferred, after-parity]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-05T01:06:23Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-05T15:09:23Z }
 ---
 
 # Deferred: what was left out, for a decision later
@@ -185,6 +185,16 @@ its number, what is out of sight left out, tiles of one model posed
 once, meshes of one model drawn as instances of one draw), the
 galleries' pictures made for 2 ms a frame and kept while in sight.
 
+- **A drag on Area Properties › Grass grows the grass again** in 13.3
+  to 13.9 ms a frame (`frame_perf`'s `grass_frames_at_144`, "grown
+  again (a drag's frame)"), two frames of 144; the backlog gave 0.7 ms
+  when the test was added (2026-10-20), and the grass has been reworked
+  since. The cause was not looked for. The test names the figure as
+  known over the budget and fails past 16 ms (`GRASS_GROWN`), so it
+  grows no more unseen. Deferred because finding the cause and bringing
+  it under the frame's 6.94 ms goes beyond what was asked (the owner's
+  ruling on review 5.16's question 15: file it and give it a budget).
+  (M, the review of 5.16.0)
 - **Phase 1 of the renderer plan: seven items dropped, one held** (the
   owner's word, 2026-11-30). Nine changes were built on the branch
   `render-p1`, which is kept whole; one, the bones a skinned draw
@@ -355,6 +365,18 @@ galleries' pictures made for 2 ms a frame and kept while in sight.
   palette's Delete window. Deferred as going beyond what was asked
   (the request was the placed instances). (S) (Interface's second look
   at the palette's Delete with instances, 2026-12-02)
+
+- **A category emptied after a save keeps an empty `LIST` in the custom
+  palette.** Delete Category with blueprints, a save, Undo and a save
+  again give the same entries in the same categories, but the category
+  that held them for a while is written with an empty `LIST`, where the
+  first save wrote none (`palette.rs`'s `updated` drops only the lists
+  that the palette or the file as last saved never had). The game reads
+  both the same. Undo before a save leaves the file byte for byte as it
+  was. Deferred as going beyond what was asked: it is the save's
+  general rule for a category that loses its entries, not Delete
+  Category's, and changing it changes what every save writes. (S)
+  (RulesOfOverwatch's Delete Category, 2026-12-05)
 
 ## Custom content data (2DAs and talk tables)
 
@@ -752,6 +774,16 @@ Nothing open.
   the limits with the limiter at 60 would be needed, and none has been
   run. (S, waits on a client run) (from
   [the dangly rule](animated-objects-proposal.md#moonglows-rule-mg_renderdangly))
+- **With the game's shaders, an area read again is drawn brighter than
+  when it was first opened:** a 4 by 4 area on a hak's cobbled tileset
+  measured a mean of (64, 59, 59) as first drawn and (83, 76, 73) after
+  the haks were closed and opened again (Moonglow's own shaders: the
+  same both times), with or without the views held while a command runs
+  (`view_picture.rs`' `a_command_s_closed_haks_leave_the_view_as_it_was`,
+  which allows for it). Which of the two the client matches is not
+  known. Found while testing the area-view picture; outside that
+  request, so deferred as beyond what was asked. (M, needs a client
+  comparison)
 
 ## Models and textures
 
@@ -1346,6 +1378,12 @@ File › Project. What is left:
   (`a_quoted_program_with_a_quoted_argument_runs_as_typed`) was
   compiled here for `x86_64-pc-windows-gnu`, not run: CI runs it. Not
   on a builder's machine with a real update script. (S, needs Windows)
+- **`view_picture` on Windows:** `MOONGLOW_VIEW_PNG` unset with no
+  picture, tested by `if defined` in `cmd`
+  (`the_view_picture_is_named_or_unset`, and the UI tests' `windows`
+  scripts in `view_picture.rs`), was run on Linux only; CI's Windows run
+  takes the same tests. Not run with a builder's PowerShell submit. (S,
+  needs Windows)
 
 ## Release and packaging
 
@@ -1423,6 +1461,29 @@ File › Project. What is left:
   is read (9 MB) and its names put in a table each time the game data is
   put together; the game's storage's hashes are read by the window's
   look and `mg`, not at opening. (S, if opening is found slow)
+
+## The code review of December 2026 (5.16.0)
+
+What [the adversarial review of 5.16.0](adversarial-review-5-16.md)
+left, none of it in the code:
+
+- **The owner's 18 questions:** answered and done on branch
+  `ar516-rulings` (2026-12-05), each said in
+  [the report's questions](adversarial-review-5-16.md#questions-for-the-owner).
+  What one of them files is under Frames ("A drag on Area Properties ›
+  Grass grows the grass again").
+- **A test command's leftovers on Windows** (review 5.16's VW2): on
+  Linux and macOS the next test stops what a test command left running
+  after its shell ended (its process group). On Windows a command has no
+  group, and once `cmd` has ended, `taskkill /T` finds nothing under it;
+  a job object made for the command would hold its tree. Deferred for a
+  real consequence: the job object changes how every project command
+  starts on Windows, and none of it can be run or checked on this
+  machine. Waiting on a Windows machine. (S to M)
+- **Not run:** the full-corpus tests (`MOONGLOW_FULL_CORPUS=1`), which
+  the release runs; and nothing on Windows or macOS, where the review's
+  one Windows-only change (`mg lock`'s exit status) was cross-compiled
+  alone. Waiting on those machines. (S)
 
 ## Questions asked, unanswered
 

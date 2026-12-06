@@ -256,13 +256,16 @@ pub(crate) const UNSEEN_AFTER: f64 = 2.0;
 /// panels): its camera, animation, play and lights as left, its targets
 /// let go of as every unseen view's.
 pub(crate) fn let_go_of_unseen(app: &mut Moonglow, now: f64) {
-    let Some(vp) = app.viewport.as_mut() else { return };
+    // (With no GPU too: without one, every view was kept for the session.)
+    let mut vp = app.viewport.as_mut();
     let mut unseen = Vec::new();
     for (source, view) in app.model_views.iter_mut() {
         if view.last_frame.is_some_and(|t| now - t <= UNSEEN_AFTER) {
             continue;
         }
-        if view.targets.is_some() {
+        if view.targets.is_some()
+            && let Some(vp) = vp.as_deref_mut()
+        {
             view.let_go_of_targets(vp);
         }
         // (Not drawn yet: opened this frame. A hak's too, unseen since: its
@@ -281,6 +284,23 @@ pub(crate) fn let_go_of_unseen(app: &mut Moonglow, now: f64) {
     for source in unseen.into_iter().filter(|s| !shown.contains(s) && !a_tile_s(s)) {
         app.model_views.remove(&source);
     }
+}
+
+/// Removes the model views `keep` leaves out, each letting go of its
+/// targets first: egui's binding of the texture its picture was shown in
+/// held that on the GPU otherwise, for the session.
+pub(crate) fn retain_views(
+    views: &mut HashMap<Source, ModelView>,
+    mut vp: Option<&mut Viewport3d>,
+    mut keep: impl FnMut(&Source) -> bool,
+) {
+    views.retain(|source, view| {
+        let kept = keep(source);
+        if !kept && let Some(vp) = vp.as_deref_mut() {
+            view.let_go_of_targets(vp);
+        }
+        kept
+    });
 }
 
 /// What the open tabs show in a model view (a Properties window's page
@@ -369,6 +389,13 @@ impl ModelView {
     /// Whether its picture's targets are held.
     pub fn holds_targets(&self) -> bool {
         self.targets.is_some()
+    }
+
+    /// The egui texture its picture is shown in, where it holds targets,
+    /// for tests.
+    #[doc(hidden)]
+    pub fn texture_id(&self) -> Option<egui::TextureId> {
+        self.targets.as_ref().map(|(_, id)| *id)
     }
 }
 
@@ -1631,6 +1658,8 @@ fn show(app: &mut Moonglow, ui: &mut egui::Ui, source: Source, shown: Shown) -> 
             egui::Frame::new().inner_margin(margin).show(ui, |ui| {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             });
+            // (Shown: let go of as any other once unseen.)
+            view.last_frame = Some(ui.input(|i| i.time));
             app.model_views.insert(key, view);
             return false;
         }
@@ -1815,6 +1844,7 @@ fn show(app: &mut Moonglow, ui: &mut egui::Ui, source: Source, shown: Shown) -> 
     let shaders = app.game_shaders();
     let Some(vp) = app.viewport.as_mut() else {
         ui.label("No GPU.");
+        view.last_frame = Some(ui.input(|i| i.time));
         app.model_views.insert(key, view);
         return false;
     };
@@ -2366,8 +2396,44 @@ impl Thumbnails {
     /// appearance: [`Pictured::Creature`] with this and the row.
     pub(crate) fn creature(&mut self, creature: &Struct) -> u64 {
         let id = Self::creature_id(creature);
-        self.creatures.entry(id).or_insert_with(|| creature.clone());
+        self.keep_creature(id, creature);
         id
+    }
+
+    /// `creature` kept to be pictured as [`creature`](Self::creature)
+    /// gave it `id`, where it is not yet.
+    pub(crate) fn keep_creature(&mut self, id: u64, creature: &Struct) {
+        self.creatures.entry(id).or_insert_with(|| creature.clone());
+    }
+
+    /// The id [`creature`](Self::creature) gives the creature of a form
+    /// (its document and path, `at`), with its fields, worked out once a
+    /// workspace `revision` and kept in `ctx` for the last few forms:
+    /// written out, hashed and cloned each frame its Appearance was drawn,
+    /// a creature with a full inventory took 0.6 ms a frame (debug).
+    /// They are kept to be pictured only once a row asks
+    /// ([`keep_creature`](Self::keep_creature)).
+    pub(crate) fn creature_of_form(
+        ctx: &egui::Context,
+        at: (ResKey, mg_gff::GffPath),
+        revision: Option<u64>,
+        creature: &Struct,
+    ) -> (u64, Arc<Struct>) {
+        type Kept = Vec<((ResKey, mg_gff::GffPath), Option<u64>, u64, Arc<Struct>)>;
+        let key = egui::Id::unique("creature-of-form");
+        let mut kept: Kept = ctx.data(|d| d.get_temp(key)).unwrap_or_default();
+        if let Some((_, _, id, fields)) = kept.iter().find(|(a, r, ..)| *a == at && *r == revision)
+        {
+            return (*id, fields.clone());
+        }
+        let (id, fields) = (Self::creature_id(creature), Arc::new(creature.clone()));
+        kept.retain(|(a, ..)| *a != at);
+        kept.push((at, revision, id, fields.clone()));
+        if kept.len() > 4 {
+            kept.remove(0);
+        }
+        ctx.data_mut(|d| d.insert_temp(key, kept));
+        (id, fields)
     }
 
     /// The id [`creature`](Self::creature) gives `creature`.
@@ -3489,6 +3555,29 @@ fn advanced(time: f32, dt: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A form's creature is given the id [`Thumbnails::creature`] gives
+    /// it, worked out once a revision (the same fields kept, not written
+    /// out and cloned again), and anew at the next; it is kept to be
+    /// pictured only once a row asks.
+    #[test]
+    fn a_form_s_creature_is_worked_out_once_a_revision() {
+        let ctx = egui::Context::default();
+        let mut root = Struct::new(u32::MAX);
+        root.set("Tag", mg_gff::Value::String(b"bandit".to_vec()));
+        let at = (ResKey::parse("bandit", ResType::UTC).unwrap(), mg_gff::GffPath::default());
+        let mut t = Thumbnails::default();
+        let (id, fields) = Thumbnails::creature_of_form(&ctx, at.clone(), Some(1), &root);
+        assert_eq!(id, Thumbnails::creature_id(&root));
+        assert!(!t.has_creature(id), "not kept until a row asks");
+        let (again, kept) = Thumbnails::creature_of_form(&ctx, at.clone(), Some(1), &root);
+        assert!(again == id && Arc::ptr_eq(&fields, &kept), "kept for the revision");
+        root.set("Tag", mg_gff::Value::String(b"other".to_vec()));
+        let (changed, _) = Thumbnails::creature_of_form(&ctx, at, Some(2), &root);
+        assert_eq!(changed, Thumbnails::creature_id(&root), "anew at the next revision");
+        t.keep_creature(changed, &root);
+        assert!(t.has_creature(changed) && changed == t.creature(&root));
+    }
 
     /// An item's picture is kept by the body that wears it: an item
     /// blueprint's by the frame's, an item as it would be by the one asked

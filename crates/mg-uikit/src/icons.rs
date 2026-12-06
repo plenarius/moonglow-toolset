@@ -1,4 +1,4 @@
-//! The drawn icon set: 198 icons in a 24 by 24 box, strokes 1.5 wide with
+//! The drawn icon set: 199 icons in a 24 by 24 box, strokes 1.5 wide with
 //! round caps and joins, no fill, drawn at 16 px (the spec's section 8).
 //!
 //! The set is `icons/icons.json` (each name's SVG markup), made into Rust
@@ -291,9 +291,29 @@ fn paint_hued_icon_button(
 /// draws for `ButtonState::Pressed`, which a focused button is.)
 fn paint_on_fill_focus(painter: &egui::Painter, t: &Tokens, rect: Rect, focused: bool) {
     if focused {
-        let stroke = Stroke::new(1.5, t.on_fill);
-        painter.rect_stroke(rect.shrink(1.5), metrics::RADIUS, stroke, egui::StrokeKind::Inside);
+        paint_focus_ring(painter, t, rect, metrics::RADIUS, true, 0.0);
     }
+}
+
+/// The keyboard's focus ring round `rect`, its corners `radius`, stroked
+/// inside: on an `accent-fill` ground (`on_fill`), a 1.5 px `on-fill` ring
+/// 1.5 inside its edge, where `accent` hardly shows in the light theme;
+/// elsewhere a 1 px `accent` ring `inset` inside it. (A control whose
+/// box is stroked with its accent ring already, an icon button or a kit
+/// button, draws the `on_fill` ring alone here.)
+pub fn paint_focus_ring(
+    painter: &egui::Painter,
+    t: &Tokens,
+    rect: Rect,
+    radius: impl Into<egui::CornerRadius>,
+    on_fill: bool,
+    inset: f32,
+) {
+    let (ring_rect, stroke) = match on_fill {
+        true => (rect.shrink(1.5), Stroke::new(1.5, t.on_fill)),
+        false => (rect.shrink(inset), Stroke::new(1.0, t.accent)),
+    };
+    painter.rect_stroke(ring_rect, radius, stroke, egui::StrokeKind::Inside);
 }
 
 fn icon_button_ui(ui: &mut Ui, icon: Icon, tooltip: &str, on: Option<bool>) -> Response {
@@ -436,6 +456,7 @@ pub struct IconButton {
     join: Option<Join>,
     framed: bool,
     hued: bool,
+    title_bar: bool,
 }
 
 impl IconButton {
@@ -458,6 +479,7 @@ impl IconButton {
             join: None,
             framed: false,
             hued: false,
+            title_bar: false,
         }
     }
 
@@ -466,6 +488,14 @@ impl IconButton {
     /// not while it is selected (`on-fill` then), nor read-only.
     pub fn kind_hue(mut self) -> Self {
         self.hued = true;
+        self
+    }
+
+    /// On a window's title bar (`title-bar`, which is `raised`'s color):
+    /// an icon alone hovered there takes `raised-hover`
+    /// ([`crate::Tokens::on_title_bar`]).
+    pub fn on_title_bar(mut self) -> Self {
+        self.title_bar = true;
         self
     }
 
@@ -774,6 +804,7 @@ impl egui::Widget for IconButton {
                 });
                 if ui.is_rect_visible(rect) {
                     let tokens = ui.tokens();
+                    let tokens = if self.title_bar { tokens.on_title_bar() } else { tokens };
                     let on = self.selected == Some(true);
                     if crate::controls::is_read_only(ui) {
                         // (Quiet, as a read-only form's controls: nothing
@@ -1064,8 +1095,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_set_has_198_icons_named_as_in_the_file() {
-        assert_eq!(Icon::ALL.len(), 198);
+    fn the_set_has_199_icons_named_as_in_the_file() {
+        assert_eq!(Icon::ALL.len(), 199);
         let json = include_str!("../icons/icons.json");
         for icon in Icon::ALL {
             assert_eq!(Icon::from_name(icon.name()), Some(icon));
