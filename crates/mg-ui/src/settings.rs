@@ -3497,7 +3497,7 @@ mod tests {
             let kept: Vec<_> =
                 old.into_iter().filter(|(n, _)| !retired.contains(&n.as_str())).collect();
             // (Six area header fields (the walkmeshes, grid, fog and the
-            // Shadows toggle's memory) and seventeen more came after the file, Anti-aliasing, the
+            // Shadows toggle's memory) and eighteen more came after the file, Anti-aliasing, the
             // Alignment guides switch, the Sky switch, two from
             // develop's Builders' asks, M5's W1's, 5.2.0's W6's Smooth
             // scrolling, W7's Colored icons, 5.5.0's six of Options › Test

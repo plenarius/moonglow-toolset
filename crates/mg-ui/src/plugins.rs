@@ -4224,6 +4224,8 @@ mod tests {
             settings: vec![("n".into(), None)],
             claims: Vec::new(),
             said: Vec::new(),
+            above_nwsync: Vec::new(),
+            open: None,
         }
     }
 
