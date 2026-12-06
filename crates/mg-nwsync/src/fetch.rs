@@ -39,6 +39,10 @@ pub const SIDE_LIMIT: u64 = 64 << 20;
 /// that leaves room, and [`JOBS`] of them at once are 2 GiB of memory at
 /// most, not the 8 GiB a gigabyte each would be.
 pub const UNKNOWN_SIZE_LIMIT: u64 = 256 << 20;
+/// The most a manifest may say one file is: 256 MiB, five times the
+/// largest resource seen on a persistent world's server (49.8 MB). A
+/// file said to be larger is not asked for (review 5.16 FM1).
+pub const MAX_FILE_SIZE: u32 = 256 << 20;
 /// How many data files are downloaded at once, unless told.
 pub const JOBS: usize = 8;
 /// How many times a data file is asked for before it is given up.
@@ -309,13 +313,29 @@ pub struct Downloaded {
     pub stopped: bool,
 }
 
+/// The most of a data file of `size` bytes (as the manifest says them)
+/// that is read. A stored file is the bytes themselves, or an `NSYC`
+/// header (16 bytes, 24 before a zstd frame) and the bytes uncompressed,
+/// a zlib stream, or a zstd frame. For data that does not compress, a
+/// zstd frame is at most `size + size / 256` and 64 bytes (the
+/// reference library's `ZSTD_compressBound`) and a zlib stream less
+/// (zlib's `deflateBound`: `size + size / 4096 + size / 16384` and a few
+/// bytes): the MiB on top holds the headers with room to spare.
+fn data_limit(size: u32) -> u64 {
+    let size = u64::from(size);
+    size + size / 256 + (1 << 20)
+}
+
 /// One data file asked for, checked and kept: the bytes received.
 fn one(fetch: &dyn Fetch, url: &str, sha: &Sha1, size: u32, cache: &Cache) -> Result<u64, String> {
+    if size > MAX_FILE_SIZE {
+        return Err(format!(
+            "the manifest says it is {size} bytes, more than the 256 MiB a file may be"
+        ));
+    }
     let hex = sha1_hex(sha);
     let path = format!("data/sha1/{}/{}/{hex}", &hex[0..2], &hex[2..4]);
-    // (Compressed data is no bigger than the bytes and a header, but for
-    // data that doesn't compress; a size not known: `UNKNOWN_SIZE_LIMIT`.)
-    let limit = if size == 0 { UNKNOWN_SIZE_LIMIT } else { u64::from(size) * 2 + (1 << 20) };
+    let limit = if size == 0 { UNKNOWN_SIZE_LIMIT } else { data_limit(size) };
     let stored = fetch
         .get(&at(url, &path), limit)?
         .ok_or_else(|| "the server doesn't have it".to_string())?;
@@ -356,6 +376,7 @@ pub fn download(
                 got = one(fetch, url, sha, *size, cache);
                 match &got {
                     Ok(_) => break,
+                    Err(_) if *size > MAX_FILE_SIZE => break,
                     Err(e) if e == "the server doesn't have it" => break,
                     Err(_) if attempt + 1 < TRIES && !stop() => {
                         std::thread::sleep(Duration::from_millis(500 << attempt));
@@ -667,7 +688,85 @@ mod tests {
         assert_eq!(d.failed.len(), 2);
         let mut limits = limits.lock().unwrap().clone();
         limits.sort();
-        assert_eq!(limits, [1000 * 2 + (1 << 20), UNKNOWN_SIZE_LIMIT]);
+        assert_eq!(limits, [1000 + 1000 / 256 + (1 << 20), UNKNOWN_SIZE_LIMIT]);
         assert!(limits.iter().all(|l| *l <= 256 << 20), "{limits:?}");
+    }
+
+    /// A data file is read to a limit tight for the size the manifest
+    /// says: the largest a manifest can say is read to a little more than
+    /// itself, not to twice it.
+    #[test]
+    fn a_declared_size_is_read_to_a_limit_tight_for_it() {
+        let limits = Arc::new(Mutex::new(Vec::new()));
+        let seen = limits.clone();
+        struct Limits(Arc<Mutex<Vec<u64>>>);
+        impl Fetch for Limits {
+            fn get(&self, _: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
+                self.0.lock().unwrap().push(limit);
+                Ok(None)
+            }
+        }
+        let cache = Cache::new(mg_testkit::scratch_dir("nwsync-fetch-tight-limit"));
+        let (sha, other) = (mg_core::sha1::sha1(b"x"), mg_core::sha1::sha1(b"y"));
+        let done = download(
+            &Limits(seen),
+            "https://a.example",
+            &[(sha, MAX_FILE_SIZE), (other, MAX_FILE_SIZE + 1)],
+            &cache,
+            Options::default(),
+            &|_| {},
+            &|| false,
+        );
+        let most = u64::from(MAX_FILE_SIZE);
+        let limits = limits.lock().unwrap().clone();
+        assert_eq!(limits.len(), 1, "the file past the cap is not asked for");
+        assert!(limits[0] <= most + most / 256 + (1 << 20), "{limits:?}");
+        let refused = done.failed.iter().find(|(s, _)| *s == other).expect("refused");
+        assert_eq!(
+            refused.1,
+            "the manifest says it is 268435457 bytes, more than the 256 MiB a file may be"
+        );
+    }
+
+    /// Every form a data file is stored in fits the limit for its size,
+    /// for data that does not compress at all: the bytes themselves, and
+    /// `NSYC` uncompressed, zstd, and zlib.
+    #[test]
+    fn data_that_does_not_compress_fits_its_limit() {
+        use std::io::Write;
+        // (A generator's bytes: zstd and zlib find nothing to take out.)
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        for size in [1usize, 100, 4096, 131_072, 1 << 20, 3 << 20] {
+            let data: Vec<u8> = (0..size)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    (state >> 24) as u8
+                })
+                .collect();
+            let mut zlib = flate2::write::ZlibEncoder::new(
+                mg_erf::compressedbuf::store(&[], mg_erf::compressedbuf::MAGIC_NSYC),
+                flate2::Compression::default(),
+            );
+            zlib.write_all(&data).unwrap();
+            let mut zlib = zlib.finish().unwrap();
+            // (The header as a zlib file has it: algorithm 1, the size, a
+            // version word before the stream.)
+            zlib[8..12].copy_from_slice(&1u32.to_le_bytes());
+            zlib[12..16].copy_from_slice(&(size as u32).to_le_bytes());
+            zlib.splice(16..16, 1u32.to_le_bytes());
+            let forms = [
+                data.clone(),
+                mg_erf::compressedbuf::store(&data, mg_erf::compressedbuf::MAGIC_NSYC),
+                mg_erf::compressedbuf::compress(&data, mg_erf::compressedbuf::MAGIC_NSYC).unwrap(),
+                zlib,
+            ];
+            let limit = data_limit(size as u32);
+            for stored in forms {
+                assert_eq!(crate::unpack(&stored).unwrap(), data);
+                assert!(stored.len() as u64 <= limit, "{size}: {} > {limit}", stored.len());
+            }
+        }
     }
 }

@@ -71,6 +71,66 @@ use crate::Moonglow;
 use crate::palette_view::{Keys, give_keys, keys_are};
 use crate::tree::{self, Asked, Look, Placed, Step, TreeAt};
 
+/// The keys of a list that goes by its arrows, sideways too (a group
+/// opens and closes with them).
+const SIDE_KEYS: [egui::Key; 9] = [
+    egui::Key::ArrowDown,
+    egui::Key::ArrowUp,
+    egui::Key::PageDown,
+    egui::Key::PageUp,
+    egui::Key::Home,
+    egui::Key::End,
+    egui::Key::ArrowRight,
+    egui::Key::ArrowLeft,
+    egui::Key::Enter,
+];
+
+/// The keys of a list that goes up and down only.
+const UP_DOWN_KEYS: [egui::Key; 7] = [
+    egui::Key::ArrowDown,
+    egui::Key::ArrowUp,
+    egui::Key::PageDown,
+    egui::Key::PageUp,
+    egui::Key::Home,
+    egui::Key::End,
+    egui::Key::Enter,
+];
+
+/// The rows of a list of `count` that a scroll area shows in `view` (its
+/// viewport), laid out under the list's 2 points of room: the list's
+/// height set, the row `scroll_to` scrolled to, and a child `Ui` over the
+/// rows in sight with their widget IDs skipped ahead, with the range of
+/// them (`first..last`).
+fn visible_rows(
+    ui: &mut Ui,
+    view: egui::Rect,
+    count: usize,
+    scroll_to: Option<usize>,
+) -> (Ui, usize, usize) {
+    let pitch = mg_uikit::row_pitch(ui);
+    ui.set_height(COLUMNS_TOP + count as f32 * pitch);
+    let first = (((view.min.y - COLUMNS_TOP) / pitch).floor().max(0.0) as usize).min(count);
+    let last = ((((view.max.y - COLUMNS_TOP) / pitch).ceil().max(0.0) as usize) + 1).min(count);
+    let top = ui.max_rect().top() + COLUMNS_TOP;
+    if let Some(c) = scroll_to {
+        let y = top + c as f32 * pitch;
+        let row = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), y..=y + pitch);
+        ui.scroll_to_rect(row, None);
+    }
+    let shown_rows = egui::Rect::from_x_y_ranges(
+        ui.max_rect().x_range(),
+        top + first as f32 * pitch..=top + last as f32 * pitch,
+    );
+    let mut rows_ui = ui.new_child(egui::UiBuilder::new().max_rect(shown_rows));
+    rows_ui.skip_ahead_auto_ids(first);
+    (rows_ui, first, last)
+}
+
+/// The first of `keys` pressed this frame (no modifier), consumed.
+fn consume_one_of(ui: &egui::Ui, keys: &[egui::Key]) -> Option<egui::Key> {
+    ui.input_mut(|i| keys.iter().copied().find(|k| i.consume_key(egui::Modifiers::NONE, *k)))
+}
+
 /// The Outliner's name: the group its header and rows are in, apart from
 /// the area header's (whose "Show Creatures" its eye shares a name with).
 pub const OUTLINER: &str = "Outliner";
@@ -595,6 +655,13 @@ fn panel(app: &mut Moonglow, ui: &mut Ui) {
     }
     crate::widgets::home_and_end(ui, &mut rows);
     crate::palette_view::keys_outline(ui, rows.inner_rect, Keys::Outliner);
+    let pitch = mg_uikit::row_pitch(ui);
+    crate::list_keys::keep_page(
+        ui.ctx(),
+        tree::page_id("outliner"),
+        rows.inner_rect.height(),
+        pitch,
+    );
     // An eye clicked: its kind shown or hidden, in every view.
     if let Some(kind) = keys.eye {
         crate::area_view::show_kind(app, area, kind, !shown[kind.index()]);
@@ -652,19 +719,7 @@ fn panel(app: &mut Moonglow, ui: &mut Ui) {
     // the Outliner's, as the Status Bar's hints count it).
     if keys_are(&ctx, Keys::Outliner) && tree::keys_free(ui) {
         use egui::Key;
-        let arrows = [
-            Key::ArrowDown,
-            Key::ArrowUp,
-            Key::PageDown,
-            Key::PageUp,
-            Key::Home,
-            Key::End,
-            Key::ArrowRight,
-            Key::ArrowLeft,
-            Key::Enter,
-        ];
-        let pressed =
-            ui.input_mut(|i| arrows.into_iter().find(|k| i.consume_key(egui::Modifiers::NONE, *k)));
+        let pressed = consume_one_of(ui, &SIDE_KEYS);
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             app.outliner.cursor = None;
             crate::palette_view::give_arrows(&ctx, false);
@@ -701,7 +756,9 @@ fn panel(app: &mut Moonglow, ui: &mut Ui) {
             }
             ctx.request_repaint();
         }
-        match pressed.map_or(Step::None, |key| tree::step_in(&listed, app.outliner.cursor, key)) {
+        let page = crate::list_keys::kept_page(&ctx, tree::page_id("outliner"), 10);
+        let cursor = app.outliner.cursor;
+        match pressed.map_or(Step::None, |key| tree::step_in(&listed, cursor, key, page)) {
             Step::To(at) => {
                 app.outliner.cursor = Some(at);
                 app.outliner.cursor_moved = true;
@@ -896,19 +953,7 @@ fn bookmarks(app: &mut Moonglow, ui: &mut Ui, key: ResKey, window: bool) {
     // The keys, while they are this list's.
     if here {
         use egui::Key;
-        let keys = [
-            Key::ArrowDown,
-            Key::ArrowUp,
-            Key::PageDown,
-            Key::PageUp,
-            Key::Home,
-            Key::End,
-            Key::ArrowRight,
-            Key::ArrowLeft,
-            Key::Enter,
-        ];
-        let pressed =
-            ui.input_mut(|i| keys.into_iter().find(|k| i.consume_key(egui::Modifiers::NONE, *k)));
+        let pressed = consume_one_of(ui, &SIDE_KEYS);
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             app.outliner.marks_cursor = None;
             app.outliner.marks_keys = None;
@@ -917,15 +962,12 @@ fn bookmarks(app: &mut Moonglow, ui: &mut Ui, key: ResKey, window: bool) {
         }
         // (The rows listed: the group's, then its bookmarks' while open.)
         let last = if open { rows.len() } else { 0 };
-        let page = ((shown.inner_rect.height() / mg_uikit::row_pitch(ui)) as usize).max(1);
+        let page = crate::list_keys::page_rows(shown.inner_rect.height(), mg_uikit::row_pitch(ui));
         let at = cursor.unwrap_or(0).min(last);
         let to = match pressed {
-            Some(Key::ArrowDown) => Some((at + 1).min(last)),
-            Some(Key::ArrowUp) => Some(at.saturating_sub(1)),
-            Some(Key::PageDown) => Some((at + page).min(last)),
-            Some(Key::PageUp) => Some(at.saturating_sub(page)),
-            Some(Key::Home) => Some(0),
-            Some(Key::End) => Some(last),
+            // (The six keys of a list: `list_keys::step`.)
+            Some(k) if crate::list_keys::Move::of(k).is_some() => crate::list_keys::Move::of(k)
+                .and_then(|m| crate::list_keys::step(cursor, last + 1, m, page)),
             Some(Key::ArrowRight) if at == 0 && !open && !rows.is_empty() => {
                 app.outliner.marks_fold = Some((owner, true));
                 Some(0)
@@ -1131,7 +1173,7 @@ fn tileset(app: &mut Moonglow, ui: &mut Ui, id: u32, window: bool) {
                     let mut tree_row = mg_uikit::TreeRow::new(name)
                         .icon(icon)
                         .count(counts[g])
-                        .label(crate::problems::count(counts[g], word))
+                        .label(crate::text::count(counts[g], word))
                         .selected(marked);
                     if counts[g] == 0 {
                         tree_row = tree_row.dim();
@@ -1207,19 +1249,7 @@ fn tileset(app: &mut Moonglow, ui: &mut Ui, id: u32, window: bool) {
     }
     if here {
         use egui::Key;
-        let keys = [
-            Key::ArrowDown,
-            Key::ArrowUp,
-            Key::PageDown,
-            Key::PageUp,
-            Key::Home,
-            Key::End,
-            Key::ArrowRight,
-            Key::ArrowLeft,
-            Key::Enter,
-        ];
-        let pressed =
-            ui.input_mut(|i| keys.into_iter().find(|k| i.consume_key(egui::Modifiers::NONE, *k)));
+        let pressed = consume_one_of(ui, &SIDE_KEYS);
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             app.outliner.marks_cursor = None;
             app.outliner.marks_keys = None;
@@ -1227,16 +1257,15 @@ fn tileset(app: &mut Moonglow, ui: &mut Ui, id: u32, window: bool) {
             cursor = None;
         }
         let last = rows.len().saturating_sub(1);
-        let page = ((shown.inner_rect.height() / mg_uikit::row_pitch(ui)) as usize).max(1);
+        let page = crate::list_keys::page_rows(shown.inner_rect.height(), mg_uikit::row_pitch(ui));
         let at_row = cursor.unwrap_or(0).min(last);
         let row = rows.get(at_row).copied();
         let to = match (pressed, row) {
-            (Some(Key::ArrowDown), _) => Some((at_row + 1).min(last)),
-            (Some(Key::ArrowUp), _) => Some(at_row.saturating_sub(1)),
-            (Some(Key::PageDown), _) => Some((at_row + page).min(last)),
-            (Some(Key::PageUp), _) => Some(at_row.saturating_sub(page)),
-            (Some(Key::Home), _) => Some(0),
-            (Some(Key::End), _) => Some(last),
+            // (The six keys of a list: `list_keys::step`.)
+            (Some(k), _) if crate::list_keys::Move::of(k).is_some() => {
+                crate::list_keys::Move::of(k)
+                    .and_then(|m| crate::list_keys::step(cursor, last + 1, m, page))
+            }
             (Some(Key::ArrowRight), Some(OutlineRow::Group(g))) if counts[g] > 0 => match open[g] {
                 false => toggled_now(app, at, g, true),
                 true => return_at(at_row + 1),
@@ -1373,26 +1402,12 @@ fn hak(app: &mut Moonglow, ui: &mut Ui, id: u32, window: bool) {
     // does, under the list's 2 points of room.)
     let rows = scroll.show_viewport(ui, |ui, view| {
         mg_uikit::list_rows(ui);
-        let pitch = mg_uikit::row_pitch(ui);
-        let count = types.len();
-        ui.set_height(COLUMNS_TOP + count as f32 * pitch);
-        let first = (((view.min.y - COLUMNS_TOP) / pitch).floor().max(0.0) as usize).min(count);
-        let last = ((((view.max.y - COLUMNS_TOP) / pitch).ceil().max(0.0) as usize) + 1).min(count);
-        let top = ui.max_rect().top() + COLUMNS_TOP;
-        if moved && let Some(c) = cursor {
-            let y = top + c as f32 * pitch;
-            let row = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), y..=y + pitch);
-            ui.scroll_to_rect(row, None);
-        }
-        let shown_rows = egui::Rect::from_x_y_ranges(
-            ui.max_rect().x_range(),
-            top + first as f32 * pitch..=top + last as f32 * pitch,
-        );
-        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(shown_rows));
-        ui.skip_ahead_auto_ids(first);
+        let scroll_to = if moved { cursor } else { None };
+        let (mut rows_ui, first, last) = visible_rows(ui, view, types.len(), scroll_to);
+        let ui = &mut rows_ui;
         for (n, (t, count)) in types.iter().enumerate().take(last).skip(first) {
             let words = format!(".{t}");
-            let said = format!("{words}, {}", crate::problems::count(*count, "resource"));
+            let said = format!("{words}, {}", crate::text::count(*count, "resource"));
             let r = mg_uikit::TreeRow::new(words.as_str())
                 .kind_icon(crate::browser::kind_icon(*t))
                 .count(*count)
@@ -1422,17 +1437,7 @@ fn hak(app: &mut Moonglow, ui: &mut Ui, id: u32, window: bool) {
     }
     if here {
         use egui::Key;
-        let keys = [
-            Key::ArrowDown,
-            Key::ArrowUp,
-            Key::PageDown,
-            Key::PageUp,
-            Key::Home,
-            Key::End,
-            Key::Enter,
-        ];
-        let pressed =
-            ui.input_mut(|i| keys.into_iter().find(|k| i.consume_key(egui::Modifiers::NONE, *k)));
+        let pressed = consume_one_of(ui, &UP_DOWN_KEYS);
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             app.outliner.marks_cursor = None;
             app.outliner.marks_keys = None;
@@ -1440,15 +1445,12 @@ fn hak(app: &mut Moonglow, ui: &mut Ui, id: u32, window: bool) {
             cursor = None;
         }
         let last = types.len().saturating_sub(1);
-        let page = ((rows.inner_rect.height() / mg_uikit::row_pitch(ui)) as usize).max(1);
+        let page = crate::list_keys::page_rows(rows.inner_rect.height(), mg_uikit::row_pitch(ui));
         let at_row = cursor.unwrap_or(0).min(last);
         let to = match pressed {
-            Some(Key::ArrowDown) => Some((at_row + 1).min(last)),
-            Some(Key::ArrowUp) => Some(at_row.saturating_sub(1)),
-            Some(Key::PageDown) => Some((at_row + page).min(last)),
-            Some(Key::PageUp) => Some(at_row.saturating_sub(page)),
-            Some(Key::Home) => Some(0),
-            Some(Key::End) => Some(last),
+            // (The six keys of a list: `list_keys::step`.)
+            Some(k) if crate::list_keys::Move::of(k).is_some() => crate::list_keys::Move::of(k)
+                .and_then(|m| crate::list_keys::step(cursor, last + 1, m, page)),
             Some(Key::Enter) => {
                 go = Some(at_row);
                 Some(at_row)
@@ -1542,23 +1544,9 @@ fn factions(app: &mut Moonglow, ui: &mut Ui, window: bool) {
     // does, under the list's 2 points of room.)
     let rows = scroll.show_viewport(ui, |ui, view| {
         mg_uikit::list_rows(ui);
-        let pitch = mg_uikit::row_pitch(ui);
-        let count = names.len();
-        ui.set_height(COLUMNS_TOP + count as f32 * pitch);
-        let first = (((view.min.y - COLUMNS_TOP) / pitch).floor().max(0.0) as usize).min(count);
-        let last = ((((view.max.y - COLUMNS_TOP) / pitch).ceil().max(0.0) as usize) + 1).min(count);
-        let top = ui.max_rect().top() + COLUMNS_TOP;
-        if moved && let Some(c) = cursor {
-            let y = top + c as f32 * pitch;
-            let row = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), y..=y + pitch);
-            ui.scroll_to_rect(row, None);
-        }
-        let shown_rows = egui::Rect::from_x_y_ranges(
-            ui.max_rect().x_range(),
-            top + first as f32 * pitch..=top + last as f32 * pitch,
-        );
-        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(shown_rows));
-        ui.skip_ahead_auto_ids(first);
+        let scroll_to = if moved { cursor } else { None };
+        let (mut rows_ui, first, last) = visible_rows(ui, view, names.len(), scroll_to);
+        let ui = &mut rows_ui;
         for (n, name) in names.iter().enumerate().take(last).skip(first) {
             let r = mg_uikit::TreeRow::new(name.as_str())
                 .icon(mg_uikit::Icon::Faction)
@@ -1591,15 +1579,12 @@ fn factions(app: &mut Moonglow, ui: &mut Ui, window: bool) {
             crate::palette_view::give_arrows(&ctx, false);
         }
         let last = names.len().saturating_sub(1);
-        let page = ((rows.inner_rect.height() / mg_uikit::row_pitch(ui)) as usize).max(1);
+        let page = crate::list_keys::page_rows(rows.inner_rect.height(), mg_uikit::row_pitch(ui));
         let at = (chosen as usize).min(last);
         let to = match pressed {
-            Some(Key::ArrowDown) => Some((at + 1).min(last)),
-            Some(Key::ArrowUp) => Some(at.saturating_sub(1)),
-            Some(Key::PageDown) => Some((at + page).min(last)),
-            Some(Key::PageUp) => Some(at.saturating_sub(page)),
-            Some(Key::Home) => Some(0),
-            Some(Key::End) => Some(last),
+            // (The six keys of a list: `list_keys::step`.)
+            Some(k) if crate::list_keys::Move::of(k).is_some() => crate::list_keys::Move::of(k)
+                .and_then(|m| crate::list_keys::step(Some(at), last + 1, m, page)),
             _ => None,
         };
         // Letters go to the faction whose name begins with them (the names
@@ -1738,23 +1723,9 @@ fn columns(app: &mut Moonglow, ui: &mut Ui, id: u32, window: bool) {
     // sight by its place, drawn or not.)
     let rows = scroll.show_viewport(ui, |ui, view| {
         mg_uikit::list_rows(ui);
-        let pitch = mg_uikit::row_pitch(ui);
-        let count = names.len();
-        ui.set_height(COLUMNS_TOP + count as f32 * pitch);
-        let first = (((view.min.y - COLUMNS_TOP) / pitch).floor().max(0.0) as usize).min(count);
-        let last = ((((view.max.y - COLUMNS_TOP) / pitch).ceil().max(0.0) as usize) + 1).min(count);
-        let top = ui.max_rect().top() + COLUMNS_TOP;
-        if moved && let Some(c) = cursor {
-            let y = top + c as f32 * pitch;
-            let row = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), y..=y + pitch);
-            ui.scroll_to_rect(row, None);
-        }
-        let shown_rows = egui::Rect::from_x_y_ranges(
-            ui.max_rect().x_range(),
-            top + first as f32 * pitch..=top + last as f32 * pitch,
-        );
-        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(shown_rows));
-        ui.skip_ahead_auto_ids(first);
+        let scroll_to = if moved { cursor } else { None };
+        let (mut rows_ui, first, last) = visible_rows(ui, view, names.len(), scroll_to);
+        let ui = &mut rows_ui;
         for c in first..last {
             let column = &names[c];
             let (icon, words) = seen.looks[c].clone();
@@ -1797,30 +1768,20 @@ fn columns(app: &mut Moonglow, ui: &mut Ui, id: u32, window: bool) {
     let mut mark_go = mark_go;
     if here && let Some(b) = marks_here {
         use egui::Key;
-        let keys = [
-            Key::ArrowDown,
-            Key::ArrowUp,
-            Key::PageDown,
-            Key::PageUp,
-            Key::Home,
-            Key::End,
-            Key::ArrowRight,
-            Key::ArrowLeft,
-            Key::Enter,
-        ];
-        let pressed =
-            ui.input_mut(|i| keys.into_iter().find(|k| i.consume_key(egui::Modifiers::NONE, *k)));
+        let pressed = consume_one_of(ui, &SIDE_KEYS);
         let last = if marks_open { marks.len() } else { 0 };
         let b = b.min(last);
+        // (A page: the rows of the pane in sight, `list_keys::page_rows`.)
+        let page = crate::list_keys::page_rows(ui.clip_rect().height(), mg_uikit::row_pitch(ui));
         // (Where the keys go: Some(Ok(row)) among the bookmarks, Some(Err(c))
         // to column c.)
         let to: Option<Result<usize, usize>> = match pressed {
-            Some(Key::ArrowDown | Key::PageDown) if b < last => {
-                Some(Ok(if pressed == Some(Key::PageDown) { last } else { b + 1 }))
-            }
+            Some(Key::ArrowDown) if b < last => Some(Ok(b + 1)),
+            Some(Key::PageDown) if b < last => Some(Ok((b + page).min(last))),
             Some(Key::ArrowDown) if !names.is_empty() => Some(Err(0)),
             Some(Key::ArrowUp) => Some(Ok(b.saturating_sub(1))),
-            Some(Key::PageUp | Key::Home) => Some(Ok(0)),
+            Some(Key::PageUp) => Some(Ok(b.saturating_sub(page))),
+            Some(Key::Home) => Some(Ok(0)),
             Some(Key::End) if !names.is_empty() => Some(Err(names.len() - 1)),
             Some(Key::ArrowRight) if b == 0 && !marks.is_empty() => match marks_open {
                 true => Some(Ok(1)),
@@ -1875,17 +1836,7 @@ fn columns(app: &mut Moonglow, ui: &mut Ui, id: u32, window: bool) {
             app.outliner.marks_moved = Some(owner);
             ctx.request_repaint();
         }
-        let keys = [
-            Key::ArrowDown,
-            Key::ArrowUp,
-            Key::PageDown,
-            Key::PageUp,
-            Key::Home,
-            Key::End,
-            Key::Enter,
-        ];
-        let pressed =
-            ui.input_mut(|i| keys.into_iter().find(|k| i.consume_key(egui::Modifiers::NONE, *k)));
+        let pressed = consume_one_of(ui, &UP_DOWN_KEYS);
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             app.outliner.marks_cursor = None;
             app.outliner.marks_keys = None;
@@ -1893,15 +1844,12 @@ fn columns(app: &mut Moonglow, ui: &mut Ui, id: u32, window: bool) {
             cursor = None;
         }
         let last = names.len().saturating_sub(1);
-        let page = ((rows.inner_rect.height() / mg_uikit::row_pitch(ui)) as usize).max(1);
+        let page = crate::list_keys::page_rows(rows.inner_rect.height(), mg_uikit::row_pitch(ui));
         let at = cursor.unwrap_or(0).min(last);
         let to = match pressed {
-            Some(Key::ArrowDown) => Some((at + 1).min(last)),
-            Some(Key::ArrowUp) => Some(at.saturating_sub(1)),
-            Some(Key::PageDown) => Some((at + page).min(last)),
-            Some(Key::PageUp) => Some(at.saturating_sub(page)),
-            Some(Key::Home) => Some(0),
-            Some(Key::End) => Some(last),
+            // (The six keys of a list: `list_keys::step`.)
+            Some(k) if crate::list_keys::Move::of(k).is_some() => crate::list_keys::Move::of(k)
+                .and_then(|m| crate::list_keys::step(cursor, last + 1, m, page)),
             Some(Key::Enter) => {
                 go = Some(at);
                 Some(at)

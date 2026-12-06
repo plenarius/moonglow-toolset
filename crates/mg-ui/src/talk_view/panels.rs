@@ -580,24 +580,6 @@ pub(crate) fn references(app: &mut Moonglow, ui: &mut Ui, editor: Option<&Tab>) 
                 n => format!("Used in {n} places:"),
             };
             ui.add(egui::Label::new(egui::RichText::new(words).color(t.text_2)).truncate());
-            let line = |ui: &mut Ui, icon: Icon, words: &str, link: bool| -> egui::Response {
-                ui.horizontal(|ui| {
-                    let size = egui::Vec2::splat(mg_uikit::metrics::ICON);
-                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                    icon.paint(ui.painter(), rect, t.text_3);
-                    match link {
-                        true => {
-                            let text = egui::RichText::new(words).color(t.accent);
-                            let label = egui::Label::new(text).truncate().sense(egui::Sense::click());
-                            let r = ui.add(label);
-                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, words));
-                            r.on_hover_cursor(egui::CursorIcon::PointingHand)
-                        }
-                        false => ui.add(egui::Label::new(words).truncate()),
-                    }
-                })
-                .inner
-            };
             let mut first = true;
             for u in uses.iter().take(LISTED) {
                 let icon = match u.instance() {
@@ -608,7 +590,7 @@ pub(crate) fn references(app: &mut Moonglow, ui: &mut Ui, editor: Option<&Tab>) 
                     None => crate::browser::kind_icon(u.from.restype),
                 };
                 let words = quoted(&u.place, &table.line(row).text);
-                let r = line(ui, icon, &words, true).on_hover_text("Go there");
+                let r = crate::widgets::icon_line(ui, &t, icon, &words, true).on_hover_text("Go there");
                 if focus && first {
                     r.request_focus();
                 }
@@ -621,7 +603,7 @@ pub(crate) fn references(app: &mut Moonglow, ui: &mut Ui, editor: Option<&Tab>) 
                 note(ui, format!("and {} more in the module", uses.len() - LISTED));
             }
             for c in cells.iter().take(LISTED) {
-                line(ui, Icon::Table, &c.place(), false);
+                crate::widgets::icon_line(ui, &t, Icon::Table, &c.place(), false);
             }
             if cells.len() > LISTED {
                 note(ui, format!("and {} more in the haks", cells.len() - LISTED));
@@ -925,7 +907,7 @@ fn module_s_table(app: &mut Moonglow, ui: &mut Ui, name: Option<String>, focus: 
 /// What the Status Bar shows beside a talk table (M4's U17, the Talk
 /// board's): its lines and, only looked at, so ("112228 lines,
 /// read-only"); and the list's keys, fixed today: Up / Down Choose line,
-/// Page Up / Page Down By ten, Enter To its text, Double Click To its text
+/// Page Up / Page Down By a page, Enter To its text, Double Click To its text
 /// (always), Esc Leave list: the keys while the list has them and nothing
 /// is typed, none while a modal, a dialog or a menu is in front.
 pub(crate) fn shown(app: &Moonglow, ctx: &egui::Context, which: Which) -> crate::shell::Shown {
@@ -947,7 +929,7 @@ pub(crate) fn shown(app: &Moonglow, ctx: &egui::Context, which: Which) -> crate:
     let keys = super::list_has_keys(app, ctx, which) && !ctx.egui_wants_keyboard_input();
     if keys {
         hints.push(Hint::either(["Up", "Down"], "Choose line"));
-        hints.push(Hint::either(["Page Up", "Page Down"], "By ten"));
+        hints.push(Hint::either(["Page Up", "Page Down"], "By a page"));
         hints.push(Hint::keys(["Enter"], "To its text"));
     }
     hints.push(Hint::keys(["Double Click"], "To its text"));

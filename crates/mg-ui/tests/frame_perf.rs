@@ -39,7 +39,8 @@
 //! frame, untimed), and `FRAME_SAMPLES=1` (or `2`, `8`,
 //! `16`) is Options › Area › Anti-aliasing Off (or 2×, 8×, 16×), and
 //! `FRAME_NO_GUIDES=1` turns the area header's Alignment guides off (a
-//! selection dragged, timed without them), and
+//! selection dragged, timed without them), and `FRAME_GRID_SQUARES=10`
+//! (or `2`, `4`, `5`) is the header's Subdivide (1 m squares), and
 //! `FRAME_PARTS_SAMPLES=8,16` times the areas taken apart at those counts too, and
 //! `FRAME_ANISOTROPY=1` (or `2`, `4`, `16`) draws the textures at that
 //! anisotropy (`Renderer::set_anisotropy`; 8 unless given). (With another program drawing, the game say,
@@ -91,6 +92,9 @@ const MARGIN: f64 = 1.25;
 /// Views known to be over the budget, by a part of their names, and the
 /// entry of `docs/deferred.md` that holds each: named, but not failed.
 const KNOWN_OVER: &[(&str, &str)] = &[
+    // A drag on Area Properties › Grass: 13.3 to 13.6 ms, 2026-12-05
+    // (review 5.16's question 15), held to GRASS_GROWN below.
+    ("grass grown again (a drag's frame)", GRASS_GROWN_ENTRY),
     // 13 to 16 ms seen whole, 21 to 28 turning, 2026-10-27.
     ("area woods (", "A dense area seen whole is still slower with the switch on"),
     // The wheel zooming over the whole of area084 (16,000 meshes drawn):
@@ -176,6 +180,13 @@ const KNOWN_OVER: &[(&str, &str)] = &[
 const TIMING: &str = "The review of November 2026's performance fixes without a timing view";
 /// The entry of `docs/deferred.md` for the largest areas' frames.
 const LARGEST: &str = "The largest areas in full view";
+/// The entry of `docs/deferred.md` for the grass grown again in a drag.
+const GRASS_GROWN_ENTRY: &str = "A drag on Area Properties › Grass grows the grass again";
+/// The most the grass grown again in a drag on Area Properties › Grass may
+/// take (its median): over the frame's budget (`GRASS_GROWN_ENTRY`), and
+/// held there so that it grows no more unseen (13.3 to 13.6 ms when it was
+/// set, 2026-12-05).
+const GRASS_GROWN: Duration = Duration::from_millis(16);
 
 const CAMPAIGN: &str = "Neverwinter Nights - Tyrants of the Moonsea.nwm";
 
@@ -1022,10 +1033,16 @@ fn pages_scrolled(h: &mut App<'_>, r: &mut Report, what: &str, key: ResKey) {
     let rect = rect_of(h.state(), &tab).expect("the blueprint's window");
     let pages = mg_ui::blueprint::pages(key.restype);
     let at = |h: &App<'_>| h.state().blueprint_pages.get(&(key, mg_edit::GffPath::root())).copied();
-    // (Over the pages, in their left margin beside the list, the
-    // window's own margin before it: a list on a page takes the wheel
-    // over it.)
-    let over = egui::pos2(rect.left() + mg_uikit::pages::PAGE_LIST + 12.0, rect.center().y);
+    // (Over the pages, in their left margin just past the rail of page
+    // icons: a list on a page takes the wheel over it, and the fields
+    // start a few points further in. Found by the rail drawn, not by a
+    // width: past the old page list's 150 points, the pointer was on the
+    // fields and the Feats list held the wheel.)
+    let rail = (h.query_all_by_label(mg_uikit::pages::PAGES))
+        .map(|n| n.rect())
+        .find(|r| rect.contains(r.center()))
+        .expect("the window's rail of pages");
+    let over = egui::pos2(rail.right() + 4.0, rect.center().y);
     // (Enough frames to reach the last page, at 120 points a frame.)
     let mut f = frames(h, rect, Pointer::Down(over, 120.0), 4, |_, _| {});
     let mut more = 0;
@@ -1157,6 +1174,10 @@ fn harness<'a>(mut app: Moonglow, rs: egui_wgpu::RenderState) -> App<'a> {
     // (`FRAME_NO_GUIDES=1`: the area header's Alignment guides off, to
     // time a drag without them.)
     app.settings.no_alignment_guides = std::env::var_os("FRAME_NO_GUIDES").is_some();
+    // (`FRAME_GRID_SQUARES=10`: Overlays › Subdivide, so many squares
+    // across each tile of the grid; 10 is 1 m squares.)
+    app.settings.grid_squares =
+        std::env::var("FRAME_GRID_SQUARES").ok().and_then(|n| n.parse().ok());
     if std::env::var("FRAME_SHADOW_QUALITY").is_ok_and(|q| q.eq_ignore_ascii_case("high")) {
         app.settings.shadow_quality = mg_ui::settings::ShadowQuality::High;
     }
@@ -3734,7 +3755,15 @@ fn grass_frames_at_144() {
         scene.update_grass(&gpu, &game, &model, &growing);
         times.push(t.elapsed());
     }
-    println!("  grown again (a drag's frame): {:.2} ms", ms(pick(times, 0.5)));
+    let grown = pick(times, 0.5);
+    println!("  grown again (a drag's frame): {:.2} ms", ms(grown));
+    r.took("grass grown again (a drag's frame)".into(), grown);
+    assert!(
+        grown <= GRASS_GROWN,
+        "the grass grown again took {:.2} ms, over its {:.2} ms (\"{GRASS_GROWN_ENTRY}\")",
+        ms(grown),
+        ms(GRASS_GROWN)
+    );
     r.end();
 }
 

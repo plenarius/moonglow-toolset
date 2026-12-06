@@ -164,7 +164,6 @@ impl Walkmesh {
     }
 }
 
-/// The height of face `f` above `p`, if `p` is inside it (seen from above).
 /// How nearly upright a face's normal must be to count as flat, a surface
 /// to set things on: its height part at least this (about 45° of slope).
 pub const FLAT: f32 = 0.7;
@@ -176,6 +175,7 @@ fn is_flat([a, b, c]: [Vec3; 3]) -> bool {
     n.z.abs() >= FLAT
 }
 
+/// The height of face `f` above `p`, if `p` is inside it (seen from above).
 fn height_on(f: &WalkFace, p: Vec2) -> Option<f32> {
     let [a, b, c] = f.corners;
     let (a2, b2, c2) = (a.truncate(), b.truncate(), c.truncate());
@@ -244,7 +244,7 @@ impl FaceGrid {
         let mut next = grid.starts.clone();
         grid.faces = vec![0; grid.starts[side * side] as usize];
         for (i, f) in w.faces.iter().enumerate() {
-            for c in cells(f, &grid).collect::<Vec<_>>() {
+            for c in cells(f, &grid) {
                 grid.faces[next[c] as usize] = i as u32;
                 next[c] += 1;
             }
@@ -1037,6 +1037,7 @@ mod tests {
             },
             grass: Vec::new(),
             border: Vec::new(),
+            edge_table_missing: false,
             problems: Vec::new(),
         };
         g.update(&empty, &area);

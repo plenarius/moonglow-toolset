@@ -23,7 +23,7 @@ use crate::widgets::{FieldTarget, LocStringEdit, VarTableEdit, commit_number, re
 use crate::{Action, Moonglow, Tab};
 
 mod creature;
-pub(crate) use creature::{with_a_body, with_its_portrait};
+pub(crate) use creature::{item_blueprint, with_a_body, with_its_portrait};
 pub use inventory::{COLUMN_STRIP, CONTENTS_LEAST, PALETTE_COLUMN, STACKS_UNDER};
 mod creature_lists;
 mod door;
@@ -1092,23 +1092,39 @@ impl Form<'_> {
 
     /// An Appearance list's rows (`choices`, of an object of `kind`), each
     /// with no model to draw marked so after its name
-    /// ([`mg_rules::GameData::appearance_choices`]).
+    /// ([`mg_rules::GameData::appearance_choices`]); those whose row has no
+    /// model left out while the Appearance Gallery's Hide rows with no
+    /// model is on, the object's own appearance kept
+    /// ([`crate::appearance_gallery::shown_rows`]). A door's list is
+    /// doortypes.2da's, whose row 0 (the generic door) is never left out.
     pub(crate) fn appearance_rows(
         &self,
         ctx: &egui::Context,
         kind: mg_rules::ObjectKind,
         choices: &std::sync::Arc<Vec<Choice>>,
     ) -> std::sync::Arc<Vec<Choice>> {
-        match self.app.game.as_deref() {
-            Some(game) => kept_for(
-                ctx,
-                egui::Id::unique(("appearance-rows", kind)),
-                choices,
-                &self.app.load_order,
-                || game.appearance_choices(kind, choices),
-            ),
-            None => choices.clone(),
-        }
+        let Some(game) = self.app.game.as_deref() else { return choices.clone() };
+        let marked = kept_for(
+            ctx,
+            egui::Id::unique(("appearance-rows", kind)),
+            choices,
+            &self.app.load_order,
+            || game.appearance_choices(kind, choices),
+        );
+        let field = match kind {
+            mg_rules::ObjectKind::Creature => "Appearance_Type",
+            _ => "Appearance",
+        };
+        let object = |row: usize| {
+            let generic = kind == mg_rules::ObjectKind::Door && row == 0;
+            let mut object = Struct::new(0);
+            object.set(field, Value::Int(row as i32));
+            (!generic).then_some((kind, object))
+        };
+        let kept = [Some(self.int(field)), None];
+        let ids =
+            (egui::Id::unique(("appearance-rows-without", kind)), self.id("appearance-shown"));
+        crate::appearance_gallery::shown_rows(self.app, ctx, ids, &marked, kept, object).0
     }
 
     /// An item's Properties, from the inventory that holds it (item `index`
@@ -2290,12 +2306,12 @@ impl Form<'_> {
 
     /// A choice among 2DA rows (the field holds the row; `default` is its
     /// type when the blueprint lacks it). Long lists get a filter.
-    pub(crate) fn choice(
+    pub(crate) fn choice<'c>(
         &mut self,
         ui: &mut Ui,
         what: &str,
         label: &str,
-        choices: &[Choice],
+        choices: impl Into<crate::widgets::ChoiceRows<'c>>,
         default: FieldType,
     ) {
         self.mark_mixed(ui, label);
@@ -2304,18 +2320,23 @@ impl Form<'_> {
 
     /// A creature's or a placeable's appearance: [`choice`](Self::choice),
     /// with each appearance's picture beside the row the pointer rests on.
-    pub(crate) fn appearance_choice(
+    pub(crate) fn appearance_choice<'c>(
         &mut self,
         ui: &mut Ui,
         label: &str,
-        choices: &[Choice],
+        choices: impl Into<crate::widgets::ChoiceRows<'c>>,
         default: FieldType,
         creature: bool,
     ) {
         self.mark_mixed(ui, label);
+        let choices = choices.into();
         if creature {
-            let dressed = self.app.thumbnails.creature(&self.root);
+            let revision = self.app.ws.as_ref().map(|ws| ws.revision());
+            let at = (self.key, self.path.clone());
+            let (dressed, fields) =
+                crate::model_view::Thumbnails::creature_of_form(ui.ctx(), at, revision, &self.root);
             let mut show = move |app: &mut Moonglow, ui: &mut Ui, row| {
+                app.thumbnails.keep_creature(dressed, &fields);
                 creature_picture(app, ui, dressed, row);
             };
             self.choice_shown(ui, "Appearance", label, choices, default, Some(&mut show));
@@ -2327,11 +2348,11 @@ impl Form<'_> {
 
     /// [`choice`](Self::choice), with what `about` shows of a row (its
     /// picture) beside the row the pointer rests on.
-    pub(crate) fn pictured_choice(
+    pub(crate) fn pictured_choice<'c>(
         &mut self,
         ui: &mut Ui,
         (what, label): (&str, &str),
-        choices: &[Choice],
+        choices: impl Into<crate::widgets::ChoiceRows<'c>>,
         default: FieldType,
         about: Shown<'_>,
     ) {
@@ -2341,7 +2362,11 @@ impl Form<'_> {
 
     /// The loading screen (a loadscreens.2da row): its picture shows under
     /// the choice, and each one's on the row the pointer rests on.
-    pub(crate) fn load_screen(&mut self, ui: &mut Ui, choices: &[Choice]) {
+    pub(crate) fn load_screen<'c>(
+        &mut self,
+        ui: &mut Ui,
+        choices: impl Into<crate::widgets::ChoiceRows<'c>>,
+    ) {
         self.mark_mixed(ui, "LoadScreenID");
         ui.vertical(|ui| {
             self.choice_shown(
@@ -2361,15 +2386,16 @@ impl Form<'_> {
 
     /// [`choice`](Self::choice), with what `about` shows of a row beside
     /// the one the pointer rests on.
-    fn choice_shown(
+    fn choice_shown<'c>(
         &mut self,
         ui: &mut Ui,
         what: &str,
         label: &str,
-        choices: &[Choice],
+        choices: impl Into<crate::widgets::ChoiceRows<'c>>,
         default: FieldType,
         about: Option<Shown<'_>>,
     ) {
+        let choices: crate::widgets::ChoiceRows<'c> = choices.into();
         let current = self.int(label);
         let id = self.id(label);
         let app = &mut *self.app;

@@ -5,7 +5,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -69,6 +69,37 @@ pub(crate) struct Passwords {
     /// The admin password (default: a random one).
     #[arg(long)]
     pub admin_password: Option<String>,
+}
+
+/// The server's options, declared once for `mg serve`, `mg test` and `mg
+/// watch` (with `mg serve`'s help texts: review 5.16 CL9).
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub(crate) struct ServerArgs {
+    /// The server's user directory (its vault, database, logs and
+    /// settings). Default: one of Moonglow's in the temporary folder,
+    /// the same for each run of this module.
+    #[arg(long)]
+    pub dir: Option<PathBuf>,
+    /// Take the module's haks and talk table from disk, as though its
+    /// project named no NWSync server ([nwsync] source).
+    #[arg(long)]
+    pub no_nwsync: bool,
+    /// Give the server no link to your development folder (the found
+    /// user folder's, or --user-dir's).
+    #[arg(long)]
+    pub no_development: bool,
+    /// A file of NAME=value lines added to the server's environment
+    /// (NWNX's settings, say); may be given more than once.
+    #[arg(long)]
+    pub env: Vec<PathBuf>,
+    /// A library loaded into the server (LD_PRELOAD; Linux).
+    #[arg(long)]
+    pub preload: Option<PathBuf>,
+    #[command(flatten)]
+    pub nwnx: NwnxArgs,
+    /// More arguments for nwserver, after `--`.
+    #[arg(last = true)]
+    pub server_args: Vec<String>,
 }
 
 /// `--nwnx DIR` and `--no-nwnx`, as `mg serve`, `mg test` and `mg watch
@@ -190,10 +221,21 @@ pub(crate) fn run_dir(kind: &str, module: &Path) -> Scratch {
     Scratch { dir: parent.join(name), _held: None }
 }
 
-/// A server is running (Ctrl+C stops it; otherwise Ctrl+C ends `mg`).
-static SERVING: AtomicBool = AtomicBool::new(false);
-/// Ctrl+C was pressed while a server ran.
+/// How many servers are running, one inside another (`mg watch --serve
+/// --test` runs the tests' server inside the served one): while any is,
+/// Ctrl+C stops them; otherwise Ctrl+C ends `mg`.
+static SERVING: AtomicUsize = AtomicUsize::new(0);
+/// Ctrl+C was pressed while a server ran: every running server stops,
+/// the outer one too, and `mg` ends. Never cleared: a server that
+/// starts after it (the served one of `mg watch --serve --test`, after
+/// the first tests' server) stops at once.
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// Whether Ctrl+C was pressed while a server ran: what runs servers one
+/// after another (`mg watch --test`) ends then.
+pub(crate) fn interrupted() -> bool {
+    INTERRUPTED.load(Ordering::SeqCst)
+}
 
 /// Catches Ctrl+C (and the terminal closing, and a TERM), once for the
 /// process: while a server runs, it is stopped as `/quit` stops it, with
@@ -205,7 +247,7 @@ fn catch_interrupt() -> bool {
     static CAUGHT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CAUGHT.get_or_init(|| {
         ctrlc::set_handler(|| {
-            if SERVING.load(Ordering::SeqCst) {
+            if SERVING.load(Ordering::SeqCst) > 0 {
                 INTERRUPTED.store(true, Ordering::SeqCst);
             } else {
                 std::process::exit(130);
@@ -215,20 +257,30 @@ fn catch_interrupt() -> bool {
     })
 }
 
-/// [`SERVING`] for as long as it lives.
+/// One more in [`SERVING`] for as long as it lives.
 struct Serving;
 
 impl Serving {
     fn start() -> Serving {
-        INTERRUPTED.store(false, Ordering::SeqCst);
-        SERVING.store(true, Ordering::SeqCst);
+        // (A Ctrl+C an inner server took is the outer one's too, and a
+        // Ctrl+C an earlier server took is the next one's.)
+        SERVING.fetch_add(1, Ordering::SeqCst);
         Serving
     }
 }
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        SERVING.store(false, Ordering::SeqCst);
+        SERVING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// What a run whose server has stopped ends with: none where it is to
+/// start again, unless Ctrl+C was pressed (while it stopped, say).
+fn after_stopping(flow: Flow) -> Option<End> {
+    match flow {
+        Flow::Restart if !interrupted() => None,
+        _ => Some(End::Stopped),
     }
 }
 
@@ -247,17 +299,7 @@ pub(crate) fn prepare(
     progress: bool,
     no_nwsync: bool,
 ) -> Result<(String, Vec<String>)> {
-    let last = std::sync::Mutex::new(Instant::now() - Duration::from_secs(60));
-    let said = |p: mg_nwsync::haks::Progress| {
-        if !progress || p.of_bytes == 0 {
-            return;
-        }
-        let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
-        if last.elapsed() >= Duration::from_secs(3) {
-            *last = Instant::now();
-            eprintln!("{}", crate::nwsync_read::hak_progress(&p));
-        }
-    };
+    let said = crate::nwsync_read::hak_progress_printer(progress);
     let (name, notes) = mg_module::server_dir::prepare(gi, module, dir, project, &said, no_nwsync)?;
     // (The note of a module folder beside the .mod is the module's, as
     // `open_module` says it: once with the output, not at every restart
@@ -519,12 +561,7 @@ fn preloaded_core(preload: Option<&Path>, more: &[(String, String)]) -> Option<P
 /// `.mod`, folder or nasher project the builder named).
 fn project_file_of(original: &Path) -> mg_module::project_file::ProjectFile {
     use mg_module::project_file::{Place, ProjectFile};
-    let root = match original.file_name() {
-        Some(n) if n == "nasher.cfg" => original.parent().map(Path::to_path_buf),
-        _ if original.is_dir() => Some(original.to_path_buf()),
-        _ => None,
-    };
-    match root {
+    match crate::project_root(original).ok() {
         Some(root) => ProjectFile::read(&root),
         None => Place::beside(original)
             .filter(|p| p.team().is_file())
@@ -710,7 +747,7 @@ pub(crate) fn serve(
                 events.push(Event::Note("stopping the server: it runs without NWNX".into()));
                 flow = Flow::Stop;
             }
-            if INTERRUPTED.swap(false, Ordering::SeqCst) {
+            if interrupted() {
                 events.push(Event::Note("Ctrl+C: stopping the server".into()));
                 flow = Flow::Stop;
             }
@@ -761,9 +798,9 @@ pub(crate) fn serve(
         if heard.nwnx_failed {
             return Ok(End::Nwnx);
         }
-        match std::mem::replace(&mut flow, Flow::Continue) {
-            Flow::Restart => continue,
-            _ => return Ok(End::Stopped),
+        match after_stopping(std::mem::replace(&mut flow, Flow::Continue)) {
+            None => continue,
+            Some(end) => return Ok(end),
         }
     }
 }
@@ -846,6 +883,54 @@ mod tests {
     use mg_core::ResType;
     use mg_module::ModuleLocation;
     use mg_resman::ResKey;
+
+    /// Ctrl+C under nested servers (`mg watch --serve --test` runs the
+    /// tests' server inside the served one) and across a restart: one
+    /// test, since the guard is process-wide.
+    #[test]
+    fn ctrl_c_is_kept_for_the_outer_server_and_across_a_restart() {
+        let serving = || SERVING.load(Ordering::SeqCst) > 0;
+        // A nested guard ending keeps the outer one serving.
+        let outer = Serving::start();
+        {
+            let _inner = Serving::start();
+        }
+        assert!(serving(), "the outer server still runs");
+        // A Ctrl+C the inner server took is still there for the outer one.
+        {
+            let _inner = Serving::start();
+            INTERRUPTED.store(true, Ordering::SeqCst);
+        }
+        assert!(interrupted(), "the outer server is to stop too");
+        // Another nested start (the next test run) does not forget it.
+        let again = Serving::start();
+        assert!(interrupted(), "a nested start does not forget a Ctrl+C");
+        drop(again);
+        // A restart asked for then is not made.
+        assert_eq!(after_stopping(Flow::Restart), Some(End::Stopped));
+        drop(outer);
+        assert!(!serving());
+        // With no Ctrl+C, a restart is made.
+        INTERRUPTED.store(false, Ordering::SeqCst);
+        let fresh = Serving::start();
+        assert!(!interrupted());
+        assert_eq!(after_stopping(Flow::Restart), None);
+        assert_eq!(after_stopping(Flow::Stop), Some(End::Stopped));
+        drop(fresh);
+        // `mg watch --serve --test` runs its first tests before the
+        // served server starts, so with none running: a Ctrl+C then is
+        // still there when the served server starts, which stops at once.
+        {
+            let _first_tests = Serving::start();
+            INTERRUPTED.store(true, Ordering::SeqCst);
+        }
+        assert!(!serving());
+        assert!(interrupted(), "the watch is to end");
+        let served = Serving::start();
+        assert!(interrupted(), "the served server does not forget a Ctrl+C");
+        drop(served);
+        INTERRUPTED.store(false, Ordering::SeqCst);
+    }
 
     fn same(a: &Path, b: &Path) -> bool {
         std::fs::canonicalize(a)
@@ -1229,6 +1314,7 @@ mod tests {
         set_time(&theirs, CAME - 60);
         let e = prepare(&gi, &folder, &user, None, false, false).unwrap_err();
         assert!(format!("{e:#}").contains("a file of your own NWN folder"), "{e:#}");
+        assert!(!format!("{e:#}").contains("  "), "{e:#}");
         assert_eq!(std::fs::read(&theirs).unwrap(), b"the player's");
         // A hak of their own, newer: theirs, used as it is.
         set_time(&theirs, CAME + 60);
@@ -1243,6 +1329,52 @@ mod tests {
         );
         assert_eq!(std::fs::read(&link).unwrap(), their_hak);
         assert_eq!(std::fs::read(&theirs).unwrap(), b"the player's");
+    }
+
+    /// `--real-user-dir`: the module is served under a name of Moonglow's
+    /// own (`NAME.moonglow.mod`), so the player's own `NAME.mod` and its
+    /// `.mod.bak` stay as they were, at a second run too, and for the
+    /// player's own module served from their `modules` (review 5.16 MD1).
+    #[test]
+    fn the_players_own_module_and_its_backup_are_never_written() {
+        let Some(root) = mg_testkit::nwn_root() else { return };
+        let dir = mg_testkit::scratch_dir("mg-serve-real-dir-module");
+        let user = dir.join("user");
+        std::fs::create_dir_all(user.join("modules")).unwrap();
+        let gi = GameInstall::new(&root, Some(user.clone()), "en");
+        let (theirs, backup) = (user.join("modules/mine.mod"), user.join("modules/mine.mod.bak"));
+        let chess = std::fs::read(root.join("data/mod/Neverwinter Chess.mod")).unwrap();
+        std::fs::write(&theirs, &chess).unwrap();
+        std::fs::write(&backup, b"the player's backup").unwrap();
+        // A project of the same name: compiled and saved as Moonglow's copy.
+        let project = dir.join("mine");
+        let mut m = mg_module::Module::new();
+        m.set_info(&mg_gff::Gff::new(*b"IFO ")).unwrap();
+        m.save_as(&ModuleLocation::Project { root: project.clone(), target: "default".into() })
+            .unwrap();
+        for _ in 0..2 {
+            let (name, _) = prepare(&gi, &project, &user, None, false, false).unwrap();
+            assert_eq!(name, format!("{}.moonglow", module_name(&project)));
+            assert!(user.join(format!("modules/{name}.mod")).is_file());
+        }
+        // An archive of the same name, and the player's own module itself.
+        let archive = dir.join("elsewhere/mine.mod");
+        std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        let mut other = mg_module::Module::open(&theirs).unwrap();
+        other.save_as(&ModuleLocation::Archive(archive.clone())).unwrap();
+        for module in [&archive, &theirs] {
+            let (name, _) = prepare(&gi, module, &user, None, false, false).unwrap();
+            assert_eq!(name, "mine.moonglow");
+        }
+        assert!(std::fs::read(&theirs).unwrap() == chess);
+        assert_eq!(std::fs::read(&backup).unwrap(), b"the player's backup");
+        assert!(
+            std::fs::read(user.join("modules/mine.moonglow.mod")).unwrap() == chess,
+            "the player's own module served as a copy"
+        );
+        // In a folder of Moonglow's, the module keeps its name.
+        let (name, _) = prepare(&gi, &archive, &dir.join("server"), None, false, false).unwrap();
+        assert_eq!(name, "mine");
     }
 
     /// The player's own folder is refused without an install too (`mg

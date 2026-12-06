@@ -1058,6 +1058,7 @@ const AREA_HOLDERS: [(&str, &[&str]); 8] = [
             "Animations",
             "Grass",
             "Tile border",
+            "Sky",
             "Shaders",
         ],
     ),
@@ -1066,6 +1067,7 @@ const AREA_HOLDERS: [(&str, &[&str]); 8] = [
         &[
             "Show overlays",
             "Grid",
+            "Subdivide grid",
             "Minimap",
             "Alignment guides",
             "Traps",

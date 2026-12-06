@@ -3,7 +3,7 @@ type: Manual Page
 title: Command-line tools
 description: The mg command-line tool - archives and files, the game's resources, modules, setting fields and edit files, several areas at once, the machine's locks (mg lock), JSON output, nasher projects and NWScript in other editors.
 tags: [manual, command-line, mg]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-03T08:23:12Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-06T05:35:11Z }
 ---
 
 # Command-line tools
@@ -51,7 +51,7 @@ These options apply to all commands:
 | `mg tileset-palette SET [-o OUT]` | Makes a tileset's palette (`<tileset>palstd.itp`) from its `.set` file. The palette holds the groups and the features (in a folder, a terrain), the terrains, and the crossers. |
 | `mg ls ARCHIVE` | Lists a `.mod`, `.hak`, `.erf`, `.nwm`, or `.sav` file. For each resource, it shows the size and the name. With `--json`, the result has `resources`, each with `name` and `size`. `--sha256` adds the SHA-256 of each resource (`sha256`). To do this, the command reads the full archive. If the processor has SHA instructions, a 1.5 GB hak takes less than one second. If the processor does not have them, the same hak takes about three seconds. |
 | `mg unpack ARCHIVE OUT` | Unpacks the archive into the folder `OUT`. |
-| `mg pack DIR ARCHIVE` | Packs a folder into an archive. The extension sets the type of the archive. If an archive was already there, the new archive replaces it only when the new archive is complete. The command warns you if files would start past 2 GiB, because the game stops reading there. `--compile-models` compiles the models kept as text (ASCII `.mdl`) as they go into the archive. It compiles each model against its supermodel, from the folder or from the game. If the supermodel comes from the game, the command needs the game, and it finds the game as the other commands do. A model goes into the archive as the text it is, and the command names it, in these cases: the model does not compile, the model has errors that `mg verify` would name, or its supermodel is not found. |
+| `mg pack DIR ARCHIVE` | Packs a folder into an archive. The extension sets the type of the archive. If an archive was already there, the new archive replaces it only when the new archive is complete. If the archive is in the folder that you pack, the command does not put the archive into itself, and a note tells you. The command warns you if files would start past 2 GiB, because the game stops reading there. `--compile-models` compiles the models kept as text (ASCII `.mdl`) as they go into the archive. It compiles each model against its supermodel, from the folder or from the game. If the supermodel comes from the game, the command needs the game, and it finds the game as the other commands do. A model goes into the archive as the text it is, and the command names it, in these cases: the model does not compile, the model has errors that `mg verify` would name, or its supermodel is not found. |
 | `mg model compile IN.mdl OUT.mdl` | Compiles one model kept as text into the binary model that the game loads. The result is the same as what the game's own compiler makes. The command looks for the model's supermodel beside the model first, then in the game. The model's nodes take their part numbers from the supermodel. The command looks for the materials (`.mtr`) that the meshes name in the same way. The command prints the compiler's notes, by line: what the compiler left out or made up. One of these notes is a node with no `parent` line. The game leaves such a node out of the model, together with the nodes under it. |
 | `mg model decompile IN.mdl OUT.mdl` | Writes a binary model as the text that it compiles from. `mg cat --text` does the same for a game resource. A body part's skin can be compiled against the skeleton of the creature that wears it (Beamdog's HD bodies). In that case, the command names the bones from that skeleton (`pmh0` for `pmh0_neck001`). It finds the skeleton beside the model or in the game. If the skeleton is not found, the bones stay unnamed, and the text says so. |
 | `mg model info MODEL` | Shows a model's facts. The model comes from its file (text or compiled), or by its name from the load order (`plc_a01`). `--module` and `--hak` work as for `mg cat`. The facts are these. Its classification: `effect`, `tile`, `character`, `door`, or `other`. `other` is the byte 0. A text gives the byte 0 if it has no `classification` line, or if it has a word that the game does not know, for example `gui` and `item`. Its nodes, by kind. Its faces: `faces` is the triangles of every mesh, and `faces_rendered` is the triangles of the meshes that the game draws (`render` on, and not the `aabb` of a walkmesh). Its vertices. The command counts the faces and vertices as the game's compiler makes them from a text. If a face has two corners on one vertex after the vertices are merged, the command leaves that face out, as the game leaves it out. The command counts such faces in `faces_left_out`. This value is 0 for a compiled model. If the reader passed over something in a text, for example faces past its vertices, the command says it with its line (`notes` with `--json`). The box that its drawn meshes fill: `bounds`, with `min` and `max` in the model's space at rest. Each node is placed by the positions, orientations, and scales of its parents. A skin is at its bind pose, as its vertices lie. The box leaves out the particles of emitters, lights, walkmeshes, and meshes that are not drawn. `bounds` is `null` for a model that draws no mesh. Its skins, with the bones that their weights move and their triangles: `skins`, each with `node`, `bones`, and `faces`. The top-level `bones` holds the bones of all the skins, each one once. The textures that it names: those of its meshes, emitters, and flares. The materials. Its supermodel (`null` for none). Its own animations, each with `length`, `transtime`, and the number of `events`. The command does not list the animations that its supermodel gives it. `--json` is for scripts. The facts are the same for a model's text and for the model compiled from it, except `faces_left_out` and the notes. |
@@ -100,7 +100,7 @@ command names the layer by its kind and the path as you gave it:
 | Command | Does |
 | --- | --- |
 | `mg info MODULE` | Shows the module's name, tag, entry area, areas, haks, talk table, game version, and resources by type. The areas are those that its area list names, which are the areas that the game loads. The command warns of an ARE that the list leaves out (`unlisted_areas` in the JSON). |
-| `mg find MODULE` | Finds blueprints and objects placed in the areas. These options narrow the search, each as often as necessary. `--type utc,utp`. `--tag`, where `*` matches any run of characters. `--name`: words that the name contains, in the name as the module tree shows it. That is the talk table's string if the object has no name of its own, and the name in another language if it has no English name. `--resref`: the blueprint of a placed object. `--area`. `--placed` or `--blueprints`. `--where Label=Value`: the value of a field, with `*` as in tags. `Label` alone finds what has the field. A field that holds a row of one of the game's tables also takes the label or name of the row, for each type that it is a row of (`--where Race=Human`). `Appearance=Chest` is a placeables.2da row for a placeable, and a doortypes.2da row for a door. If two rows have that name, the command says so, and you must give the row by number or label. `--palette-group GROUPING/GROUP` lists a group of a [palette grouping](03-modules.md#palette-groupings) instead (`Kind/Tables`, by the grouping's id or title). `Kind/Other` lists the blueprints of no group. The command lists the blueprints of the standard palettes (the game's and the haks') and of the module's custom palettes that it is offered in. If the module has no custom palette file, the command uses the one that Build's Palettes would make, as the palette shows. Each blueprint comes with its palette, Tag, name, and category. `--type`, `--name`, and `--resref` narrow this list. |
+| `mg find MODULE` | Finds blueprints and objects placed in the areas. These options narrow the search, each as often as necessary. `--type utc,utp`. `--tag`, where `*` matches any run of characters. `--name`: words that the name contains, in the name as the module tree shows it. That is the talk table's string if the object has no name of its own, and the name in another language if it has no English name. `--resref`: the blueprint of a placed object. `--area`. `--placed` or `--blueprints`. `--where Label=Value`: the value of a field, with `*` as in tags. `Label` alone finds what has the field. A field that holds a row of one of the game's tables also takes the label or name of the row, for each type that it is a row of (`--where Race=Human`). `Appearance=Chest` is a placeables.2da row for a placeable, and a doortypes.2da row for a door. If two rows have that name, the command says so, and you must give the row by number or label. `--palette-group GROUPING/GROUP` lists a group of a [palette grouping](03-modules.md#palette-groupings) instead (`Kind/Tables`, by the grouping's id or title). `Kind/Other` lists the blueprints of no group. You can give `--palette-group` more than once, as the palette's [Filter](05-blueprints.md#only-some-groups-filter) chooses groups: two groups of one grouping list the blueprints of both (`--palette-group Kind/Tables --palette-group Kind/Seats`), and groups of two groupings list the blueprints that are in both (`--palette-group Kind/Tables --palette-group Property/Large`). The JSON's `groups` names each group given. The command lists the blueprints of the standard palettes (the game's and the haks') and of the module's custom palettes that it is offered in. If the module has no custom palette file, the command uses the one that Build's Palettes would make, as the palette shows. Each blueprint comes with its palette, Tag, name, and category. `--type`, `--name`, and `--resref` narrow this list. |
 | `mg search MODULE` | Finds blueprints, placed objects (and the items that they hold), areas, and conversations by what they hold. Each condition that you give must be met. If you give several conditions, all of them must be met: `--class fighter --feat "weapon focus (longsword)"`. With `--any`, one of them is enough. `--not` before a condition leaves out what meets it: `--class fighter --not --feat alertness`. It also leaves out what holds it, or is held by it. The conditions are these. `--var NAME`, where `*` matches any run of characters (with `--var-type int` and `--value`). `--property TYPE` (with `--subtype`, `--value`, `--param`). `--class` (with `--levels N` or `MIN..MAX`). `--feat`. `--spell` (with `--spell-class CLASS`: known or memorized as that class). `--skill` (with `--min-rank N`). `--appearance ROW` (with `--of creature`, `placeable`, `door`, `generic-door`, `waypoint`, or `item`). `--script NAME`. Any field, by `--field LABEL` with `--int N`, `--number RANGE` (`5..10`, `0.5..`, a float), or `--text TEXT`. With `--regex`, the names and texts are regular expressions: `--var '^tdod_(rent|own)' --regex`. A row is its number, or its name in the game's 2DAs and talk table (and in those of the module's haks): `--property "skill bonus" --subtype hide`. `--type uti,utc` and `--placed` or `--blueprints` narrow the search as in `mg find`. If the command finds an item blueprint, it also finds the item in the inventories of the blueprints that carry it. `--haks-and-game` also searches the blueprints of the haks and of the game that the module does not have, read-only. Each of these lines ends with the layer that the blueprint is read from (`key:nwn_base (read-only)`; `"layer"` in JSON). |
 | `mg verify MODULE [--unused]` | Finds missing resources and problems in the custom content. With `--unused`, it also finds unused resources. It lists a script once: `unused\tx.nss\tsource and compiled`, `compiled only (no source)`, or `source only (not compiled)`. What counts as used is the same as for Build Module's [Unused](09-build-and-test.md#what-counts-as-used). If there are errors, the command fails, so a build pipeline stops. The command first compiles a project's scripts, in memory, as [Verify Module](09-build-and-test.md#verify-module) compiles them. |
 | `mg roundtrip MODULE [--keep COPY.mod]` | Checks that Moonglow keeps the module as it is. The command saves a copy, which is a temporary copy. It does not touch the module. It reads the copy back and compares every resource byte for byte. Then it writes every GFF and 2DA again and compares what it reads back: the same fields and cells, which includes the fields that it has no name for. It lists what is different, and it fails if anything is different. **Build › Round-Trip Check** does the same in the window. |
@@ -110,7 +110,7 @@ command names the layer by its kind and the path as you gave it:
 | `mg used MODULE [--add NAME] [--remove NAME] [--kind KIND]` | Works with what Unused counts as used, though nothing in the module names it. This is the `[used]` table of the project file. Beside a `.mod`, the project file is `NAME.moonglow.toml`, and the command makes it if there is none. The command lists the names. `--add` and `--remove` add or take out names or globs (repeatable). `--kind` is `scripts` (the default), `conversations`, or `blueprints`. An example is a script that `ExecuteScript` runs by a name that is made as the script runs ([What counts as used](09-build-and-test.md#what-counts-as-used)). |
 | `mg builder-code PROJECT [CODE]` | Shows, sets, or (with `--clear`) takes out your builder code in a module folder or nasher project. The code is kept in the project's `.moonglow/user.toml`, which version control leaves out. The ResRefs that the window proposes begin with your code. The command also shows what the team's `[resrefs] pattern` makes of a name. If the pattern has no `{code}`, that is its own prefix, without a code. If you set a code that holds claims in the project's claims table, the command says so ([Modules](03-modules.md#your-builder-code)). |
 | `mg checks` | Lists the checks that `mg verify` makes of custom content. For each check, it shows its id (a finding's `check` in the JSON), its group, and what it holds to be true. |
-| `mg verify MODULE --skip WHAT` | Leaves something out of the check. The option is repeatable, or you can give several things separated by commas: `--skip tilesets,models,2das`. You can leave out: a group (`references`, which is missing resources; `tilesets`, `models`, `2das`, `objects`, `module`, or `plugins`); one check by its id (`set-hole`, as `mg checks` lists them, or a plugin's check as its findings name it); a category of missing references (`references:creatures`, the categories of Build Module's Missing Resources); the references that only the player's own content has (`references:override`, `references:userpatch`, `references:workshop`, or all three: `references:local`); a hak (`hak:NAME` or `NAME.hak`); `override`; `development`; or one resource (`ttr01.set`, a tileset with the models of its tiles; `appearance.2da`; a model). The command does not check what you leave out. The tilesets and models of a hundred haks take most of the time of a Verify. The JSON's `skipped` names each word, as `null` (not checked). Only the rest count toward a failure. |
+| `mg verify MODULE --skip WHAT` | Leaves something out of the check. The option is repeatable, or you can give several things separated by commas: `--skip tilesets,models,2das`. You can leave out: a group (`references`, which is missing resources; `tilesets`, `models`, `2das`, `objects`, `module`, or `plugins`); one check by its id (`set-hole`, as `mg checks` lists them, or a plugin's check as its findings name it); a category of missing references (`references:creatures`, the categories of Build Module's Missing Resources); the references that only the player's own content has (`references:override`, `references:userpatch`, `references:workshop`, or all three: `references:local`); a hak (`hak:NAME` or `NAME.hak`); `override`; `development`; one resource (`ttr01.set`, a tileset with the models of its tiles; `appearance.2da`; a model); or the resources that a glob matches on their whole name, with case not important (`ashto_*.mdl`, `[tz]cn01.set`, `c_horse_pack?.mdl`, `{helm,ashto}_*.mdl`: [the rule](09-build-and-test.md#verify-module), which is the rule of `[used]`). A comma inside `{a,b}` does not separate words. The command refuses a glob in a group, a check, a category, or a hak, and a glob that it cannot read. It adds the project file's `[verify] skip`. The command does not check what you leave out. The tilesets and models of a hundred haks take most of the time of a Verify. The JSON's `skipped` has an object for each word: `from` (`project`, `--skip`, or both) and, for a resource or a glob, `matched` (the resources that it left out). The text output gives the same as `left out` lines. A word that leaves nothing out gives a warning (on stderr, or in the JSON's `notes`). Only the rest count toward a failure. |
 | `mg verify MODULE --timings` | Also prints how long each part of the check took, to stderr. The report does not change. The parts are: opening the module; the haks; the checks of each group; the time of the tilesets, 2DAs, materials, and models, each added up, with the longest of each; and the time of each check of the module's areas, objects, and blueprints, added up. Each of those files is read once, on every core, for all of these checks. |
 | `mg verify MODULE --plugins DIR` | Also runs the checks of the plugins in `DIR`. `DIR` is a plugin's folder, or a folder of plugins. Their problems count with the others. A project's own plugins (its `plugins/`) run as you allowed them in Moonglow. For each plugin that did not run, a note says so. |
 | `mg verify MODULE --allow-project-plugins` | Runs the checks of every plugin that the project comes with, allowed or not. This is for a build pipeline, where nobody is asked ([A project's own plugins](15-plugins.md#a-projects-own-plugins)). |
@@ -411,7 +411,10 @@ If the project keeps several, the command uses the game's language.
   your NWN folder, which it only reads. `--dir FOLDER` names another
   folder. The command refuses your own NWN folder without
   `--real-user-dir`. With `--real-user-dir`, it never replaces a file of
-  yours there (a file that is not a link that Moonglow made). If the
+  yours there (a file that is not a link that Moonglow made). The server
+  gets the module under a name of Moonglow's own, `NAME.moonglow.mod` in
+  your `modules` folder. Your own `NAME.mod` and `NAME.mod.bak` stay as
+  they are. If the
   module's NWSync content would replace such a file, the run stops and
   says so. The server's `development` folder is a link to yours (the user
   folder that `--user-dir` names, or the one that `mg` finds), as the
@@ -576,6 +579,8 @@ void main()
 | `AssertValid(oObject, sName)` | Passes if the object is valid. |
 | `Pass(sName)`, `Fail(sName, sDetail = "")` | Gives a result of your own. |
 | `Describe(sGroup)` | Gives a name that the results after it are grouped under. |
+| `TestPending()` | Says that one more part of the test asserts later. Call it in `main()`, once for each part. |
+| `TestFinished()` | Says that the test, or one of its parts, has made its last assertion. |
 
 - **Your module is not changed.** The tests run in a copy in a scratch
   folder. In the copy, a driver becomes the module's OnModuleLoad script.
@@ -603,8 +608,9 @@ void main()
 - `--filter TEXT` runs the tests with that text in their name (`*` for
   any run of characters). `--tests FOLDER` adds the scripts of a folder
   to the copy. `--settle SECONDS` waits that long after the last test,
-  for what tests assert later (`DelayCommand`). `--timeout SECONDS` (120)
-  gives up after that time.
+  for what tests assert later (`DelayCommand`). The run stops before
+  then when each test has said that it is finished (see below).
+  `--timeout SECONDS` (120) gives up after that time.
 - The result is one line for each test, the failures with what the test
   got and expected, and a failing exit status if a test failed or did
   not run to its end. `--json` gives the same as fields (`tests`, each
@@ -618,7 +624,39 @@ void main()
   the copy). The command refuses your own NWN folder as `--dir`, before
   it writes anything there.
 
-What the include writes to the log is its format 2 (`MG_TEST_FORMAT`):
+**Stop when the tests are finished.** The server cannot see what a test
+has queued. Thus, a test must say when it has made its last assertion.
+Call `TestFinished()` at the end of `main()`. For each part that asserts
+later (for example, each walker that you send off), call `TestPending()`
+in `main()`, and call `TestFinished()` when that part has made its last
+assertion:
+
+```c
+#include "mg_test"
+void Arrive()
+{
+    Assert(GetArea(OBJECT_SELF) == GetObjectByTag("INN"), "the walker arrives");
+    TestFinished();
+}
+void main()
+{
+    TestPending();
+    DelayCommand(30.0, Arrive());
+    TestFinished();
+}
+```
+
+A test is finished when its `main()` has returned and it has called
+`TestFinished()` once, and once more for each `TestPending()`. When each
+test is finished, the run stops. It does not wait for `--settle`. A test
+that does not call `TestFinished()` is waited for until `--settle` runs
+out, as before, so that no late assertion is lost. A part that is pending
+when `--settle` runs out fails its test (the case `TestFinished()`). An
+assertion that a test makes after it is finished fails, because the run
+may have stopped before it. A module with its own older `mg_test.nss`
+keeps the full wait.
+
+What the include writes to the log is its format 3 (`MG_TEST_FORMAT`):
 `MG_TEST PASS name` and `MG_TEST FAIL name :: detail`. An assertion can
 be made after the `main()` of its test has returned, in a `DelayCommand`,
 or in an `AssignCommand` inside one. Such an assertion names its test
@@ -626,7 +664,8 @@ first: `MG_TEST FAIL [test_name] name :: detail`. The server still runs
 it as the test that queued it. The result reports it under that test,
 after other tests have run (in `--json`, the case has
 `"delayed": true`). `Describe()` holds only for the test that called it,
-also for the delayed assertions of that test. Under `--driver none`, the
+also for the delayed assertions of that test. Format 3 adds
+`MG_TEST PENDING test_name` and `MG_TEST FINISHED test_name`. Under `--driver none`, the
 lines name no test, as in format 1. What is asserted while no test runs
 goes under "(outside a test)".
 
@@ -712,7 +751,8 @@ own settings only at its start.
   does not compile runs no tests. `--test-filter TEXT` runs only the
   tests with that text in their name, as `mg test --filter` does. With
   `--serve`, the tests have their server, and the module served has its
-  own, apart.
+  own, apart. Ctrl+C during a test run stops the tests' server and ends
+  the command, as Ctrl+C does at all other times.
 - `--ndb` also makes the debug file (`.ndb`) of each compiled script, for
   the game's script debugger. The command puts the debug file beside the
   compiled script, and builds it into the module.

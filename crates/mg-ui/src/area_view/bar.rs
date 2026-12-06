@@ -29,6 +29,21 @@ pub(crate) fn status(app: &Moonglow, view: &AreaView, ctx: &egui::Context) -> Sh
     if let Some(m) = &view.model {
         let n = m.objects.iter().filter(|o| view.show[o.kind.index()]).count();
         counts.push(Count::new(format!("{} by {} tiles", m.width, m.height)));
+        // (The Tile Border on and nothing to draw: the tileset has no edge
+        // table, which is the tileset's to give, not a fault of the view.)
+        if app.settings.tile_border
+            && m.edge_table_missing
+            && let Some(set) = m.tileset
+        {
+            let table = mg_area::border::edge_table(&set.to_string());
+            counts.push(Count {
+                text: format!("{set} has no edge table ({table}.2da)"),
+                tip: Some(
+                    "Without this table, the game draws nothing past the area's edge either".into(),
+                ),
+                warn: true,
+            });
+        }
         counts.push(Count::new(format!("{n} objects")));
     }
     Shown { hints, counts, note: None }
@@ -387,6 +402,10 @@ fn hints(
             out.push(Hint::new("Scale").part(glyph(Glyph::Scale)));
         }
         out.push(Hint::keys(["Right Drag"], "Turn view"));
+    } else if let Some(hints) = view.key_turn.is_none().then(|| corner_hints(view, ctx)).flatten() {
+        // The pointer on a corner or an edge of a selected outline: what
+        // it does there.
+        out.extend(hints);
     } else {
         // Selected (the Main board's): what turns only where something
         // selected turns (a sound does not, `turns`), and Raise where
@@ -426,10 +445,38 @@ fn hints(
         let flip = flip_hint(view, now, "Place");
         out.insert(out.len().min(1), flip);
     }
+    // A corner edit refused: why, first, for four seconds.
+    if let Some((why, at)) = &view.corner_refused
+        && let left = 4.0 - (ctx.input(|i| i.time) - at)
+        && left > 0.0
+    {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        out.insert(0, Hint::note(why.clone()));
+    }
     // (The tileset palette's rows or the Prefabs list with the keys: theirs
     // after the area's own.)
     out.extend(crate::palette_view::list_hints(app, ctx));
     out
+}
+
+/// What the pointer on a corner or an edge of a selected outline can do
+/// (no key held, nothing in hand): a drag moves the corner, Delete or the
+/// menu's Remove Corner removes it (but one of three), a double click on
+/// an edge adds one there.
+fn corner_hints(view: &AreaView, ctx: &egui::Context) -> Option<Vec<Hint>> {
+    let free = ctx.input(|i| i.modifiers.is_none());
+    let pos = ctx.pointer_hover_pos().filter(|p| free && view.rect.contains(*p))?;
+    if let Some((object, _)) = view.corner_at(pos) {
+        let o = view.model.as_ref()?.objects.get(object)?;
+        let remove = if o.outline.len() > 3 {
+            Hint::either(["Delete", "Right Click"], "Remove corner")
+        } else {
+            Hint::note(super::least_corners(o.kind))
+        };
+        return Some(vec![Hint::keys(["Drag"], "Move corner"), remove]);
+    }
+    view.edge_at(pos)?;
+    Some(vec![Hint::keys(["Double Click"], "Add corner"), Hint::keys(["Drag"], "Move")])
 }
 
 /// What V does during a drag that snaps (`now`: it snaps as it is,

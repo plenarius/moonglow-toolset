@@ -809,8 +809,13 @@ impl Picker {
     fn shown(&mut self) -> &[ResRef] {
         let filter = mg_core::text::Needle::new(&self.filter);
         if self.found.as_ref().is_none_or(|(typed, _)| typed != filter.as_str()) {
-            let found =
-                self.choices.iter().filter(|r| filter.finds(&r.to_string())).copied().collect();
+            // (The name itself, not a text made of it: `to_string_lossy`
+            // only for one that is not UTF-8, as the Resources panel does.)
+            let finds = |r: &ResRef| match r.as_str() {
+                Some(s) => filter.finds(s),
+                None => filter.finds(&r.to_string_lossy()),
+            };
+            let found = self.choices.iter().filter(|r| finds(r)).copied().collect();
             self.found = Some((filter.as_str().to_string(), found));
         }
         self.found.as_ref().map_or(&[], |(_, found)| found)
@@ -2962,6 +2967,33 @@ pub(crate) fn icon_only(icon: mg_uikit::Icon, name: &str) -> mg_uikit::IconButto
     mg_uikit::IconButton::new(icon, name).icon_only(true)
 }
 
+/// A line of a used-in list: `icon` in `text-3`, then `words`, a link
+/// (`accent`, clicked, a hand over it) where `link`, else plain text.
+pub(crate) fn icon_line(
+    ui: &mut Ui,
+    t: &mg_uikit::Tokens,
+    icon: mg_uikit::Icon,
+    words: &str,
+    link: bool,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        let size = egui::Vec2::splat(mg_uikit::metrics::ICON);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        icon.paint(ui.painter(), rect, t.text_3);
+        match link {
+            true => {
+                let text = egui::RichText::new(words).color(t.accent);
+                let label = egui::Label::new(text).truncate().sense(egui::Sense::click());
+                let r = ui.add(label);
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, words));
+                r.on_hover_cursor(egui::CursorIcon::PointingHand)
+            }
+            false => ui.add(egui::Label::new(words).truncate()),
+        }
+    })
+    .inner
+}
+
 /// An icon button (22 px, frameless until hovered) named `name`, with
 /// `tip` (or its name) under the pointer, disabled too.
 pub(crate) fn icon_button(
@@ -3786,15 +3818,7 @@ pub(crate) fn text_menus_begin(ctx: &egui::Context) {
                 repeat: false,
                 modifiers: Modifiers::COMMAND,
             }),
-            TextAction::Paste => {
-                let came = asked_paste(ctx, text_paste_id());
-                let waiting = (ctx.data(|d| d.get_temp::<PasteAsked>(paste_ids().0)))
-                    .is_some_and(|a| a.id == text_paste_id());
-                if came.is_none() && waiting {
-                    keep_text_menus(ctx, m.clone());
-                }
-                came.map(Event::Paste)
-            }
+            TextAction::Paste => asked_paste(ctx, text_paste_id()).map(Event::Paste),
             TextAction::Undo | TextAction::Redo => None,
         };
         // (A paste still on its way stays pending until the text comes.)
@@ -4130,7 +4154,12 @@ pub(crate) fn text_menu<R>(
         return (None, None);
     }
     if keyed && open.lit.is_none() {
-        open.lit = Some(usize::from(undo.as_ref().is_some_and(|u| !u.can_undo && !u.can_redo)));
+        // (The first row that is on, as the rows below are drawn: Undo and
+        // Redo where given, Cut, Copy, Paste and Select All, always on.)
+        let copy = open.selected && !open.password;
+        let undo_rows = undo.as_ref().map_or(Vec::new(), |u| vec![u.can_undo, u.can_redo]);
+        let rows = undo_rows.into_iter().chain([copy && !open.read_only, copy, !open.read_only]);
+        open.lit = Some(rows.take_while(|on| !on).count());
     }
     // (Escape and the arrows stay the menu's: egui would give the keys up
     // at Escape, or move them at an arrow, before the frame's widgets.)
@@ -5819,7 +5848,7 @@ pub(crate) fn wheel_pick(ui: &Ui, r: &egui::Response, rows: &[i64], current: i64
 #[must_use]
 pub(crate) struct RowChoice<'a> {
     id: egui::Id,
-    choices: &'a [mg_rules::Choice],
+    choices: ChoiceRows<'a>,
     current: Option<i64>,
     width: Option<f32>,
     shown: Option<egui::WidgetText>,
@@ -5858,16 +5887,70 @@ pub(crate) fn table_choices(
     game.and_then(|g| g.choice_list(table, columns).ok()).unwrap_or_default()
 }
 
+/// The rows a list of choices shows: borrowed, or the list a table's rows
+/// make once and share ([`table_choices`], `GameData::choice_list`'s),
+/// which an open long list tells by its address, kept alive while it is
+/// told so, instead of reading every row each frame (the owner's ruling on
+/// review 5.16's WG3: 170 µs a frame at 15,000 rows).
+#[derive(Clone, Copy)]
+pub(crate) enum ChoiceRows<'a> {
+    Rows(&'a [mg_rules::Choice]),
+    Shared(&'a std::sync::Arc<Vec<mg_rules::Choice>>),
+}
+
+impl<'a> ChoiceRows<'a> {
+    pub(crate) fn is_empty(self) -> bool {
+        self.rows().is_empty()
+    }
+
+    pub(crate) fn rows(self) -> &'a [mg_rules::Choice] {
+        match self {
+            ChoiceRows::Rows(rows) => rows,
+            ChoiceRows::Shared(list) => list.as_slice(),
+        }
+    }
+}
+
+impl<'a> From<&'a [mg_rules::Choice]> for ChoiceRows<'a> {
+    fn from(rows: &'a [mg_rules::Choice]) -> Self {
+        ChoiceRows::Rows(rows)
+    }
+}
+
+impl<'a, const N: usize> From<&'a [mg_rules::Choice; N]> for ChoiceRows<'a> {
+    fn from(rows: &'a [mg_rules::Choice; N]) -> Self {
+        ChoiceRows::Rows(rows)
+    }
+}
+
+impl<'a> From<&'a Vec<mg_rules::Choice>> for ChoiceRows<'a> {
+    fn from(rows: &'a Vec<mg_rules::Choice>) -> Self {
+        ChoiceRows::Rows(rows)
+    }
+}
+
+impl<'a> From<&'a std::sync::Arc<[mg_rules::Choice]>> for ChoiceRows<'a> {
+    fn from(rows: &'a std::sync::Arc<[mg_rules::Choice]>) -> Self {
+        ChoiceRows::Rows(rows)
+    }
+}
+
+impl<'a> From<&'a std::sync::Arc<Vec<mg_rules::Choice>>> for ChoiceRows<'a> {
+    fn from(list: &'a std::sync::Arc<Vec<mg_rules::Choice>>) -> Self {
+        ChoiceRows::Shared(list)
+    }
+}
+
 /// A list of `choices` with `current` chosen (`None`: no row), its box
 /// `id`: see [`RowChoice`].
 pub(crate) fn row_choice<'a>(
     id: egui::Id,
-    choices: &'a [mg_rules::Choice],
+    choices: impl Into<ChoiceRows<'a>>,
     current: impl Into<Option<i64>>,
 ) -> RowChoice<'a> {
     RowChoice {
         id,
-        choices,
+        choices: choices.into(),
         current: current.into(),
         width: None,
         shown: None,
@@ -5976,7 +6059,7 @@ impl<'a> RowChoice<'a> {
     pub(crate) fn show_optional(self, ui: &mut Ui) -> Option<Option<i64>> {
         let RowChoice {
             id,
-            choices,
+            choices: listed,
             current,
             width,
             shown,
@@ -5989,6 +6072,7 @@ impl<'a> RowChoice<'a> {
             mut about,
             name,
         } = self;
+        let choices = listed.rows();
         let shown = shown.unwrap_or_else(|| match current {
             Some(row) => mg_rules::choice_text(choices, row).into(),
             None => unset.into(),
@@ -6141,7 +6225,7 @@ impl<'a> RowChoice<'a> {
                     // the filter changes: not sorted and searched every frame.)
                     type Kept = (ChoicesSig, bool, String, std::sync::Arc<Vec<usize>>);
                     let kept_id = open_id.with("found");
-                    let sig = choices_sig(choices);
+                    let sig = sig_of(listed);
                     let kept = ui.data(|d| d.get_temp::<Kept>(kept_id));
                     let at = match kept {
                         Some((s, ordered_name, f, at))
@@ -6154,7 +6238,7 @@ impl<'a> RowChoice<'a> {
                         }
                         _ => {
                             let at: Vec<usize> = if by_name {
-                                let order = cached_name_order(ui, choices);
+                                let order = cached_name_order(ui, listed);
                                 order.iter().copied().filter(|&i| matches(&choices[i])).collect()
                             } else {
                                 (0..choices.len()).filter(|&i| matches(&choices[i])).collect()
@@ -6250,7 +6334,7 @@ impl<'a> RowChoice<'a> {
                 });
             if nav_key || wheel_moved {
                 let rows: Vec<i64> = if by_name {
-                    let order = cached_name_order(ui, choices);
+                    let order = cached_name_order(ui, listed);
                     (none.map(|_| NO_ROW).into_iter())
                         .chain(order.iter().map(|&i| choices[i].row as i64))
                         .collect()
@@ -6306,7 +6390,42 @@ impl<'a> RowChoice<'a> {
     }
 }
 
-type ChoicesSig = (usize, u64);
+/// What tells one list of choices from another for the caches of an open
+/// list: a shared list by its address, held while it is kept (so no other
+/// list can come to that address meanwhile), and borrowed rows by a hash of
+/// every row.
+#[derive(Clone)]
+enum ChoicesSig {
+    Hashed(usize, u64),
+    Shared(std::sync::Arc<Vec<mg_rules::Choice>>),
+}
+
+impl PartialEq for ChoicesSig {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (ChoicesSig::Hashed(a, b), ChoicesSig::Hashed(c, d)) => (a, b) == (c, d),
+            (ChoicesSig::Shared(a), ChoicesSig::Shared(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Debug for ChoicesSig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ChoicesSig::Hashed(len, hash) => write!(f, "Hashed({len}, {hash:x})"),
+            ChoicesSig::Shared(list) => write!(f, "Shared({:p}, {})", list.as_ptr(), list.len()),
+        }
+    }
+}
+
+/// [`ChoicesSig`] of `choices`: a shared list's without reading its rows.
+fn sig_of(choices: ChoiceRows<'_>) -> ChoicesSig {
+    match choices {
+        ChoiceRows::Shared(list) => ChoicesSig::Shared(list.clone()),
+        ChoiceRows::Rows(rows) => choices_sig(rows),
+    }
+}
 
 fn choices_sig(choices: &[mg_rules::Choice]) -> ChoicesSig {
     use std::hash::{Hash, Hasher};
@@ -6320,12 +6439,13 @@ fn choices_sig(choices: &[mg_rules::Choice]) -> ChoicesSig {
         c.row.hash(&mut h);
         c.text.hash(&mut h);
     }
-    (len, h.finish())
+    ChoicesSig::Hashed(len, h.finish())
 }
 
-fn cached_name_order(ui: &Ui, choices: &[mg_rules::Choice]) -> std::sync::Arc<Vec<usize>> {
+fn cached_name_order(ui: &Ui, listed: ChoiceRows<'_>) -> std::sync::Arc<Vec<usize>> {
     type Entry = (ChoicesSig, std::sync::Arc<Vec<usize>>);
-    let sig = choices_sig(choices);
+    let choices = listed.rows();
+    let sig = sig_of(listed);
     let cache_id = egui::Id::unique("mg-row-choice-name-order");
     if let Some(hit) = ui.data_mut(|d| {
         let lru = d.get_temp_mut_or_default::<Vec<Entry>>(cache_id);
@@ -6354,34 +6474,18 @@ fn cached_name_order(ui: &Ui, choices: &[mg_rules::Choice]) -> std::sync::Arc<Ve
 /// The arrow keys on a list of choices, as in Aurora: with the list's
 /// button `r` in focus (clicked, or reached with Tab), Up and Down choose
 /// the row before and after `current` among `rows` (in the order the list
-/// shows them), Page Up and Page Down ten away, Home and End the first
-/// and last. The row chosen so.
+/// shows them), Page Up and Page Down a page away (the rows its list shows
+/// open, less one, as every list's: `list_keys::page_rows`), Home and End
+/// the first and last. The row chosen so.
 pub(crate) fn arrow_pick(ui: &Ui, r: &egui::Response, rows: &[i64], current: i64) -> Option<i64> {
     if !hold_arrows(ui, r) || rows.is_empty() {
         return None;
     }
-    let last = rows.len() as i64 - 1;
-    let at = rows.iter().position(|&row| row == current).map(|a| a as i64);
-    let to = ui.input(|i| {
-        let key = |k| i.key_pressed(k) && i.modifiers.is_none();
-        let step = |by: i64| Some(at.map_or(0, |a| (a + by).clamp(0, last)));
-        if key(egui::Key::ArrowDown) {
-            step(1)
-        } else if key(egui::Key::ArrowUp) {
-            step(-1)
-        } else if key(egui::Key::PageDown) {
-            step(10)
-        } else if key(egui::Key::PageUp) {
-            step(-10)
-        } else if key(egui::Key::Home) {
-            Some(0)
-        } else if key(egui::Key::End) {
-            Some(last)
-        } else {
-            None
-        }
-    })?;
-    rows.get(to as usize).copied().filter(|&row| row != current)
+    let at = rows.iter().position(|&row| row == current);
+    let by = ui.input(|i| i.modifiers.is_none().then(|| crate::list_keys::pressed_move(i)))??;
+    let page = crate::list_keys::page_rows(ui.spacing().combo_height, mg_uikit::row_pitch(ui));
+    let to = crate::list_keys::step(at, rows.len(), by, page)?;
+    rows.get(to).copied().filter(|&row| row != current)
 }
 
 /// A list of choices' box `r` takes the keyboard when clicked, and the
@@ -6919,17 +7023,14 @@ fn combo_looks<R>(ui: &mut Ui, show: impl FnOnce(&mut Ui) -> R) -> R {
     r
 }
 
-/// How long letters typed to a list go together, seconds: after a rest,
-/// what is typed begins anew.
-const TYPED_REST: f64 = 1.0;
-
 /// Letters typed to a list whose box `r` has the keys or whose list is
 /// open: the option (of `count`, named by `names`, `at` the one chosen)
-/// whose name begins with what was typed, case aside, as lists take
-/// letters on every desktop (a builder's report: a long one could only
-/// be scrolled through). The same letter again goes to the next that
-/// begins with it; what is typed after a rest of [`TYPED_REST`] begins
-/// anew. The letters are taken: nothing else reads them.
+/// whose name begins with what was typed, case and accents aside, as lists
+/// take letters on every desktop (a builder's report: a long one could
+/// only be scrolled through). The same letter again goes to the next that
+/// begins with it; what is typed after a rest of
+/// [`crate::dialog_view::TYPE_AHEAD`] begins anew. The letters are taken:
+/// nothing else reads them.
 fn typed_to(
     ui: &mut Ui,
     r: &egui::Response,
@@ -6959,25 +7060,35 @@ fn typed_to(
     let now = ui.input(|i| i.time);
     let (mut so_far, last): (String, f64) =
         ui.data(|d| d.get_temp(id)).unwrap_or((String::new(), f64::MIN));
-    if now - last > TYPED_REST {
+    if now - last > crate::dialog_view::TYPE_AHEAD {
         so_far.clear();
     }
-    so_far.push_str(&typed.to_lowercase());
+    so_far.push_str(&typed);
     ui.data_mut(|d| d.insert_temp(id, (so_far.clone(), now)));
-    let begins = |i: usize, with: &str| names(i).trim_start().to_lowercase().starts_with(with);
-    // (One letter typed again and again: the next with it, round.)
-    let mut letters = so_far.chars();
-    let first = letters.next()?;
-    let repeated = letters.all(|c| c == first);
-    let (with, from) = if repeated {
-        (first.to_string(), at.map_or(0, |a| a + 1))
-    } else {
-        (so_far.clone(), at.unwrap_or(0))
-    };
-    let order = (0..count).map(|k| (from + k) % count);
-    let found = order.clone().find(|&i| begins(i, &with));
-    // (Typed on past what begins with it: from the first again.)
-    found.or_else(|| (0..count).find(|&i| begins(i, &so_far)))
+    typed_row(names, count, at, &so_far)
+}
+
+/// The option [`typed_to`] goes to for the letters `so_far`: the rule
+/// every list keeps ([`crate::dialog_view::type_ahead`]), on the names
+/// folded (`mg_core::text::fold`). Where none is chosen the search begins
+/// at the first row: one letter is sought after the seed, so its seed is
+/// the last row; letters that differ are sought from the seed itself, so
+/// theirs is the first.
+fn typed_row(
+    names: impl Fn(usize) -> String,
+    count: usize,
+    at: Option<usize>,
+    so_far: &str,
+) -> Option<usize> {
+    let fold = mg_core::text::fold;
+    let texts: Vec<String> = (0..count).map(|i| fold(names(i).trim_start())).collect();
+    let typed = fold(so_far);
+    let one_letter = typed.chars().next().is_some_and(|first| {
+        let lower = |c: char| c.to_lowercase().collect::<String>();
+        typed.chars().all(|c| lower(c) == lower(first))
+    });
+    let from = at.unwrap_or(if one_letter { count.saturating_sub(1) } else { 0 });
+    crate::dialog_view::type_ahead(&texts, from, &typed)
 }
 
 /// Where [`Dropdown::show_menu`]'s keys are: the box (last drawn), its
@@ -7528,6 +7639,31 @@ mod tests {
     }
     use super::*;
 
+    /// A dropdown's letters typed find a name as every other list does,
+    /// accents folded: "e" goes to "Élan"; the same letter again to the
+    /// next that begins with it, round; letters together to the first
+    /// from the one chosen that begins with them all (review 5.16's WG2).
+    #[test]
+    fn a_dropdown_s_letters_find_names_with_accents_folded() {
+        let rows = ["Alpha", "Élan", "Echo", "elm"];
+        let names = |i: usize| rows[i].to_string();
+        assert_eq!(typed_row(names, rows.len(), None, "e"), Some(1), "Élan");
+        assert_eq!(typed_row(names, rows.len(), Some(1), "e"), Some(2));
+        assert_eq!(typed_row(names, rows.len(), Some(3), "ee"), Some(1), "round");
+        assert_eq!(typed_row(names, rows.len(), Some(0), "el"), Some(1));
+        assert_eq!(typed_row(names, rows.len(), Some(2), "el"), Some(3));
+        assert_eq!(typed_row(names, rows.len(), Some(0), "x"), None);
+        // None chosen: from the first row, one letter or letters that
+        // differ alike (the last is not tried first).
+        let rows = ["Abbey", "Alpha", "Abyss"];
+        let names = |i: usize| rows[i].to_string();
+        assert_eq!(typed_row(names, rows.len(), None, "ab"), Some(0), "Abbey");
+        assert_eq!(typed_row(names, rows.len(), None, "a"), Some(0));
+        assert_eq!(typed_row(names, rows.len(), None, "aa"), Some(0));
+        assert_eq!(typed_row(names, 0, None, "ab"), None);
+        assert_eq!(typed_row(names, 0, None, "a"), None);
+    }
+
     /// The keys step through a palette's rows, as far as the list goes, and
     /// a color past its last is a step of its own after it, so a key leaves
     /// it or goes to one that shows.
@@ -7666,6 +7802,29 @@ mod tests {
             (0..100).map(|row| mg_rules::Choice { row, text: format!("Other {row:03}") }).collect();
         assert_ne!(base, choices_sig(&other), "another table of the same length");
         assert_eq!(base, choices_sig(&rows(None)), "the same rows");
+    }
+
+    /// A shared list (a table's, `GameData::choice_list`'s) is told by its
+    /// address, its rows not read (review 5.16's WG3), and held by the key:
+    /// another list of the same rows is another list, and a list let go
+    /// of elsewhere stays the cache's while its key is kept, so no other
+    /// can come to its address.
+    #[test]
+    fn a_shared_list_is_told_by_its_address_and_held() {
+        let rows: Vec<mg_rules::Choice> =
+            (0..15_000).map(|row| mg_rules::Choice { row, text: format!("Row {row}") }).collect();
+        let shared = std::sync::Arc::new(rows.clone());
+        let key = sig_of(ChoiceRows::from(&shared));
+        assert_eq!(key, sig_of((&shared).into()), "the same list");
+        let copy = std::sync::Arc::new(rows.clone());
+        assert_ne!(key, sig_of((&copy).into()), "another list of the same rows");
+        assert_ne!(key, sig_of((&rows).into()), "rows borrowed are hashed");
+        assert_eq!(sig_of((&rows).into()), choices_sig(&rows));
+        let weak = std::sync::Arc::downgrade(&shared);
+        drop(shared);
+        assert!(weak.upgrade().is_some(), "held while its key is kept");
+        drop(key);
+        assert!(weak.upgrade().is_none());
     }
 
     /// A range that runs backwards (the Levelup Wizard's for a class past

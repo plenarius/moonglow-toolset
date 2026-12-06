@@ -207,6 +207,9 @@ fn differing(mine: &[mg_tlk::TlkEntry], theirs: &[mg_tlk::TlkEntry]) -> Vec<u32>
     }
     let step = len.div_ceil(threads);
     std::thread::scope(|scope| {
+        // (Every part is started before the first is waited for: they run
+        // side by side.)
+        #[allow(clippy::needless_collect)]
         let parts: Vec<_> = (0..len)
             .step_by(step)
             .map(|from| scope.spawn(move || of(from, (from + step).min(len))))
@@ -478,12 +481,6 @@ impl GameData {
     /// `dialog.tlk`.
     pub fn tlk(&self) -> &Tlk {
         &self.tlk
-    }
-
-    /// Shared handle to `dialog.tlk` so tests can build fresh [`GameData`]
-    /// instances without re-parsing all 112k talk-table entries.
-    pub fn tlk_arc(&self) -> Arc<Tlk> {
-        Arc::clone(&self.tlk)
     }
 
     /// Forgets cached tables (call after the resource stack changes, e.g.

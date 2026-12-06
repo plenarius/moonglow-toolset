@@ -8,7 +8,7 @@ use mg_uikit::header::{self, Place};
 
 /// The names `Settings::hidden_area_tools` hides the header's controls
 /// by (`icons::AREA_TOOLS`), but the Show toggles' ("Show Creatures").
-const AREA_TOOLS: [&str; 31] = [
+const AREA_TOOLS: [&str; 32] = [
     "Start",
     "All",
     "None",
@@ -21,6 +21,7 @@ const AREA_TOOLS: [&str; 31] = [
     "Animations",
     "Grass",
     "Tile Border",
+    "Sky",
     "Shaders",
     "Grid",
     "Minimap",
@@ -111,7 +112,7 @@ fn held_names(h: &Harness<'_, Moonglow>) -> Vec<String> {
 
 /// The controls inside the popovers, menus and held menus: each found by
 /// [`area_tool`] (which opens what holds it) at the widths it is tried at.
-const IN_POPOVERS: [&str; 23] = [
+const IN_POPOVERS: [&str; 24] = [
     "Show Creatures",
     "Show Start",
     "All",
@@ -127,6 +128,7 @@ const IN_POPOVERS: [&str; 23] = [
     "Animations",
     "Grass",
     "Tile border",
+    "Sky",
     "Shaders",
     "Show overlays",
     "Grid",
@@ -455,7 +457,7 @@ fn the_overlays_switch_hides_its_five_and_gives_them_back() {
 /// The wide row (section 5.3, WideArea): the three popovers unfolded into
 /// it; Day, Night, Lighting, Shadows, Fog, Grid, Minimap, Walkmesh and
 /// Sound ranges with their words, Fade Geometry a combo box, and
-/// Animations, Grass, Tile border, Shaders and the three Audio switches
+/// Animations, Grass, Tile border, Sky, Shaders and the three Audio switches
 /// icon toggles.
 #[test]
 fn the_wide_row_unfolds_the_popovers_with_their_words() {
@@ -484,8 +486,8 @@ fn the_wide_row_unfolds_the_popovers_with_their_words() {
     ] {
         assert!(width(&h, name) > icon + 10.0, "{name} with its words: {}", width(&h, name));
     }
-    for name in ["Animations", "Grass", "Tile border", "Shaders", "Play Sounds", "Ambient", "Music"]
-    {
+    let icons = ["Animations", "Grass", "Tile border", "Sky", "Shaders", "Play Sounds", "Ambient"];
+    for name in icons.into_iter().chain(["Music"]) {
         assert!(width(&h, name) <= icon, "{name} an icon: {}", width(&h, name));
     }
     let fade = h.get_by_label(AREA_HEADER).get_by_label("Fade Geometry");
@@ -802,6 +804,86 @@ fn grid_and_fog_are_kept_for_the_next_view() {
     assert_eq!(now(&h), (true, false), "and back");
 }
 
+/// Overlays › Subdivide: its list says the squares' sides, it is grayed
+/// while the grid is off (its choice kept), and its choice is kept for
+/// the views opened after. Unfolded (WideArea), the Grid toggle's held
+/// menu has the same choices.
+#[test]
+fn subdivide_lists_square_sides_and_is_kept() {
+    let Some((mut h, area)) = area_ui_harness("header-subdivide") else { return };
+    settle(&mut h);
+    let squares = |h: &Harness<'_, Moonglow>| h.state().area_views[&area].grid_squares;
+    assert_eq!(squares(&h), 1, "the tiles alone at first");
+    assert!(!area_tool(&mut h, "Subdivide grid").accesskit_node().is_disabled());
+    area_tool(&mut h, "Subdivide grid").click();
+    h.run_steps(3);
+    for side in ["10 m", "5 m", "2.5 m", "2 m", "1 m"] {
+        assert!(h.query_by_label(side).is_some(), "{side} in the list");
+    }
+    h.get_by_label("2.5 m").click();
+    h.run_steps(3);
+    close_area_popover(&mut h);
+    settle(&mut h);
+    assert_eq!(squares(&h), 4);
+    assert_eq!(h.state().settings.grid_squares, Some(4), "kept in the settings");
+    // The grid off: grayed, the choice kept.
+    area_click(&mut h, "Grid");
+    settle(&mut h);
+    assert!(area_tool(&mut h, "Subdivide grid").accesskit_node().is_disabled(), "grayed");
+    close_area_popover(&mut h);
+    assert_eq!(squares(&h), 4);
+    area_click(&mut h, "Grid");
+    settle(&mut h);
+    // A view opened after takes it.
+    h.state_mut().area_views.remove(&area);
+    settle(&mut h);
+    assert_eq!(squares(&h), 4, "as left in a view opened after");
+    // Unfolded: the Grid toggle right-clicked, its menu's 1 m.
+    h.set_size(egui::vec2(3000.0, 800.0));
+    settle(&mut h);
+    h.get_by_label(AREA_HEADER).get_by_label("Grid").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("1 m").click();
+    h.run_steps(3);
+    close_area_popover(&mut h);
+    settle(&mut h);
+    assert_eq!(squares(&h), 10);
+    assert_eq!(h.state().settings.grid_squares, Some(10));
+    // And back to the tiles alone: none kept.
+    h.get_by_label(AREA_HEADER).get_by_label("Grid").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("10 m").click();
+    h.run_steps(3);
+    close_area_popover(&mut h);
+    settle(&mut h);
+    assert_eq!((squares(&h), h.state().settings.grid_squares), (1, None));
+    assert!(h.state().area_views[&area].grid, "the grid still on");
+    // With the Overlays switch off, the unfolded Grid toggle is grayed.
+    area_click(&mut h, "Show overlays");
+    settle(&mut h);
+    let grid = h.get_by_label(AREA_HEADER).get_by_label("Grid").accesskit_node();
+    assert!(grid.is_disabled(), "Grid grayed with the overlays off");
+    area_click(&mut h, "Show overlays");
+}
+
+/// Snap's list has 2 m (for the 2 m and 1 m grids), and choosing it
+/// snaps to 2 m.
+#[test]
+fn snap_offers_2_m() {
+    let Some((mut h, _)) = area_ui_harness("header-snap-2-m") else { return };
+    settle(&mut h);
+    area_tool(&mut h, "Snap grid").click();
+    h.run_steps(3);
+    for step in ["0.25 m", "0.5 m", "1 m", "2 m", "2.5 m", "5 m"] {
+        assert!(h.query_by_label(step).is_some(), "{step} in the list");
+    }
+    h.get_by_label("2 m").click();
+    h.run_steps(3);
+    close_area_popover(&mut h);
+    settle(&mut h);
+    assert_eq!(h.state().settings.snapping.grid, 200);
+}
+
 /// A view that shows other choices than the settings (one opened before
 /// they were changed in another) leaves the settings alone until its own
 /// header changes them: two such views would otherwise write theirs in
@@ -867,4 +949,84 @@ fn the_alignment_guides_check_is_kept() {
     area_click(&mut h, "Alignment guides");
     assert!(h.state().area_views[&area].align_guides, "checked again");
     assert!(!h.state().settings.no_alignment_guides, "and in the settings");
+}
+
+/// With Tile Border on, an area whose tileset has no edge table
+/// (`tzz01`, a copy of Rural's `.set` kept in the module, with no
+/// `tzz01_edge.2da`) has the Status Bar say so, naming the table; with it
+/// off, or on a tileset with its table (Rural), nothing is said.
+#[test]
+fn the_status_bar_says_when_a_tileset_has_no_edge_table() {
+    let scratch = |m: &mut mg_module::Module, game: &mg_rules::GameData, area: ResRef| {
+        let ttr = game.resman.get(&ResKey::parse("ttr01", ResType::SET).unwrap()).unwrap();
+        let set = String::from_utf8_lossy(&ttr).replace("Name=ttr01", "Name=tzz01");
+        m.set(ResKey::parse("tzz01", ResType::SET).unwrap(), set.into_bytes());
+        let key = ResKey::new(area, ResType::ARE);
+        let mut are = m.gff(&key).unwrap().unwrap();
+        are.root.set("Tileset", mg_gff::Value::ResRef(b"tzz01".to_vec()));
+        m.set_gff(key, &are).unwrap();
+    };
+    let said =
+        |h: &Harness<'_, Moonglow>, text: &str| h.state().status_said().iter().any(|s| s == text);
+    const NOTE: &str = "tzz01 has no edge table (tzz01_edge.2da)";
+    let Some((mut h, area)) = area_ui_harness_with("edge-note", "ttr01", None, 4, None, &scratch)
+    else {
+        return;
+    };
+    {
+        let m = h.state().area_views[&area].model.as_ref().unwrap();
+        assert!(m.edge_table_missing, "{:?} {:?}", m.tileset, m.problems);
+    }
+    h.run_steps(2);
+    assert!(!said(&h, NOTE), "Tile Border off: {:?}", h.state().status_said());
+    h.state_mut().settings.tile_border = true;
+    h.run_steps(2);
+    assert!(said(&h, NOTE), "{:?}", h.state().status_said());
+    // Rural has its table: nothing said.
+    let Some((mut h, area)) = area_ui_harness("edge-note-rural") else { return };
+    assert!(!h.state().area_views[&area].model.as_ref().unwrap().edge_table_missing);
+    h.state_mut().settings.tile_border = true;
+    h.run_steps(2);
+    let warned = h.state().status_said().iter().any(|s| s.contains("has no edge table"));
+    assert!(!warned, "{:?}", h.state().status_said());
+}
+
+/// The header's Sky switch (Lighting, unfolded in the wide row): on by
+/// default; clicked, the skybox is not drawn ([`Settings::no_sky`], kept
+/// for every area view). Its tooltip says what it draws, and, in an area with
+/// no skybox, that it changes nothing there.
+#[test]
+fn the_sky_switch_is_on_by_default_and_its_tip_says_when_there_is_no_skybox() {
+    let skybox = |m: &mut mg_module::Module, _: &mg_rules::GameData, area: ResRef| {
+        let key = ResKey::new(area, ResType::ARE);
+        let mut are = m.gff(&key).unwrap().unwrap();
+        are.root.set("SkyBox", mg_gff::Value::Byte(1));
+        m.set_gff(key, &are).unwrap();
+    };
+    let tip_shown = |h: &mut Harness<'_, Moonglow>, tip: &str| {
+        h.get_by_label(AREA_HEADER).get_by_label("Sky").hover();
+        for _ in 0..120 {
+            h.step();
+            if h.query_by_label(tip).is_some() {
+                return true;
+            }
+        }
+        false
+    };
+    let made = area_ui_harness_with("header-sky", "ttr01", None, 4, None, &skybox);
+    let Some((mut h, _)) = made else { return };
+    h.set_size(egui::vec2(3000.0, 800.0));
+    settle(&mut h);
+    assert!(!h.state().settings.no_sky, "on by default");
+    let sky = h.get_by_label(AREA_HEADER).get_by_label("Sky");
+    assert_eq!(sky.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    assert!(tip_shown(&mut h, "Draw the area's skybox around the view, as the game does"));
+    h.get_by_label(AREA_HEADER).get_by_label("Sky").click();
+    settle(&mut h);
+    assert!(h.state().settings.no_sky, "off, as the setting");
+    // An area with no skybox (the harness's own): the tip says so.
+    let Some((mut h, _)) = area_ui_harness("header-no-sky") else { return };
+    h.set_size(egui::vec2(3000.0, 800.0));
+    settle(&mut h);
+    assert!(tip_shown(&mut h, "This area has no skybox, so Sky changes nothing here"));
 }

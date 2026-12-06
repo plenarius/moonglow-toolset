@@ -265,6 +265,37 @@ fn a_part_based_appearance_brings_a_body() {
     assert_eq!(c.integer("BodyPart_Torso"), None);
 }
 
+/// The pointer resting on a creature's Appearance list shows the creature
+/// as it is in the appearance chosen, drawn (its fields kept to be
+/// pictured once the row asks, not written out each frame).
+#[test]
+fn a_creature_s_appearance_list_shows_it_in_the_appearance() {
+    let Some((mut h, _)) = area_harness("ui-bp-creature-appearance") else { return };
+    h.set_size(egui::vec2(1600.0, 1000.0));
+    let key = ResKey::parse("bandit_look", ResType::UTC).unwrap();
+    let game = h.state().game.clone().unwrap();
+    let data = game.resman.get_named("nw_bandit001", ResType::UTC).unwrap().into_owned();
+    h.state_mut().actions.push(mg_ui::Action::Apply(mg_edit::Command::new(
+        "copy",
+        vec![mg_edit::Edit::SetResource { key, data: Some(data) }],
+    )));
+    h.state_mut().actions.push(mg_ui::Action::OpenTab(Tab::Blueprint(key)));
+    settle(&mut h);
+    assert_eq!(h.state().thumbnails.creature_pictures(), (0, 0), "none before");
+    let combo = egui_kittest::kittest::by().role(egui::accesskit::Role::ComboBox);
+    let line = h.get_by_label("Gallery…").rect().center().y;
+    let at = (h.query_all(combo).map(|n| n.rect().center()))
+        .find(|c| (c.y - line).abs() < 6.0)
+        .expect("the Appearance dropdown");
+    h.hover_at(at);
+    let started = std::time::Instant::now();
+    while h.state().thumbnails.creature_pictures().0 == 0 {
+        h.run_steps(5);
+        assert!(started.elapsed().as_secs() < 60, "never drawn");
+    }
+    assert_eq!(h.state().thumbnails.creature_pictures().1, 0, "drawn with something to draw");
+}
+
 /// Picks appearance `name` in a creature's Basic page's Appearance
 /// dropdown (the one beside Gallery…).
 fn pick_appearance(h: &mut Harness<'_, Moonglow>, name: &str) {
@@ -546,6 +577,34 @@ fn a_short_row_list_goes_to_what_is_typed() {
     assert_eq!(index(&mut h), Some(0), "Very Easy");
 }
 
+/// An encounter's Unique box keeps the type `SingleSpawn` has in the file
+/// (an INT written by another tool stays an INT), as it does when several
+/// encounters are edited together.
+#[test]
+fn an_encounter_s_unique_box_keeps_the_field_s_type() {
+    let Some((mut h, key)) = blueprint_harness("nw_verminbeet", "encounter_int", ResType::UTE)
+    else {
+        return;
+    };
+    settle(&mut h);
+    let path = mg_edit::GffPath::root().item("CreatureList", 0);
+    let int = vec![mg_edit::Edit::SetField {
+        key,
+        path,
+        label: "SingleSpawn".into(),
+        value: Some(mg_gff::Value::Int(0)),
+    }];
+    h.state_mut().actions.push(mg_ui::Action::Apply(mg_edit::Command::new("int", int)));
+    settle(&mut h);
+    page(&mut h, "Creature List");
+    settle(&mut h);
+    let list = in_page(&h, "Creature List");
+    list.get_all_by_role(egui::accesskit::Role::CheckBox).next().expect("a Unique box").click();
+    settle(&mut h);
+    let first = field(&mut h, &key).list("CreatureList").unwrap()[0].clone();
+    assert_eq!(first.get("SingleSpawn"), Some(&mg_gff::Value::Int(1)));
+}
+
 #[test]
 fn encounter_editor_lists_creatures_and_respawns() {
     let Some((mut h, key)) = blueprint_harness("nw_verminbeet", "encounter_copy", ResType::UTE)
@@ -802,14 +861,30 @@ fn door_editor_sets_appearance_lock_and_transition() {
     let generic = {
         let game = h.state().game.as_deref().unwrap();
         let cols = mg_rules::ChoiceColumns { name: Some("Name"), label: Some("Label") };
-        game.choices("genericdoors", cols).unwrap()
+        // (Those with a model: Hide rows with no model, on by default,
+        // leaves the others out of the list.)
+        let door = |row: usize| {
+            let mut s = mg_gff::Struct::new(0);
+            s.set("Appearance", mg_gff::Value::Int(0));
+            s.set("GenericType_New", mg_gff::Value::Int(row as i32));
+            s
+        };
+        let mut all = game.choices("genericdoors", cols).unwrap();
+        let kind = mg_rules::ObjectKind::Door;
+        all.retain(|c| c.row == 0 || game.appearance_row_problem(kind, &door(c.row)).is_none());
+        all
     };
     assert_eq!(field(&mut h, &key).integer("Appearance"), Some(0));
     h.get_by_value(&generic[0].text).click();
     h.run();
     // (A long list, by name, laid out where in sight: the row found by
-    // the filter.)
-    type_into_hint(&mut h, "Filter", &generic[1].text);
+    // the filter, where the list is long enough to have one.)
+    if h.query_by(list_filter).is_some() {
+        type_into_hint(&mut h, "Filter", &generic[1].text);
+    } else {
+        h.get_by_label(&generic[1].text).scroll_to_me();
+        h.run();
+    }
     h.get_by_label(&generic[1].text).click();
     h.run();
     let s = field(&mut h, &key);
@@ -912,6 +987,9 @@ fn a_placeable_s_appearance_without_a_model_is_said() {
     let path = sample_module(&dir);
     let mut app = game_app(&root, None);
     app.set_render_state(rs.clone());
+    // (The lists and the gallery show the rows with no model, to mark
+    // them: Hide rows with no model off.)
+    app.settings.show_rows_without_model = true;
     // The game's placeables.2da in the module, with a row more: a model
     // no one has.
     let (chest, row) = {
@@ -4390,7 +4468,8 @@ fn the_keys_leave_a_color_past_the_list_or_show_the_one_they_go_to() {
             (Key::PageDown, v),
             (Key::End, v),
             (Key::ArrowUp, 175),
-            (Key::PageUp, 166),
+            // (A page: the rows of the list open, less one.)
+            (Key::PageUp, 170),
             (Key::Home, 0),
         ] {
             assert_eq!(keyed(&mut h, &shown, label, k), Some(i64::from(to)), "{label} {k:?}");

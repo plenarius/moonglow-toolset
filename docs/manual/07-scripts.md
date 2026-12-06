@@ -3,7 +3,7 @@ type: Manual Page
 title: Scripts
 description: Scripts - the script editor, finding your way in code, the compiler, and script fields (the drop list, Select Resource, Edit on an empty field or on a game script).
 tags: [manual, scripts, nwscript]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-03T08:22:55Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-05T15:09:23Z }
 ---
 
 # Scripts
@@ -176,6 +176,10 @@ with them, also after a restart. Every kind of window keeps its own (see
   Shift+F10 while the keyboard is on it. Ctrl+C copies the row that the
   keyboard is on. If the dock is open on a panel other than the Log,
   setting or clearing a bookmark brings Bookmarks to the front.
+  A bookmark stays on the text of its line. When you add or remove
+  lines above it (also with Undo or Redo), the bookmark moves with its
+  text. If you remove its line, the bookmark goes to the line where the
+  change is.
 - **Search Results**: what the last search found (Find In Files, Find In
   Currently Open Scripts, References). Over the lines, the panel shows
   what was searched for. The switch of the panel shows the count of the
@@ -734,6 +738,10 @@ The parts of a script field work like this:
   the field as it is, and the log says so. The module's Save leaves out a
   script with no title. If you close such a script with text typed, it
   asks Save, Don't Save, or Cancel. Its Save asks the name first.
+  If you give it the name of a script that is open in another editor
+  with changes that are not saved, **Save Resource** asks first. Its
+  button changes to **Replace**. Click Replace to save over that script.
+  The other editor then closes, so the script has one tab.
 - **Edit on a game's or a hak's script** first warns that, when you save
   it, the module's own copy is used in its place. For a game script, the
   warning uses Aurora's words. For a hak's script, it names the hak.

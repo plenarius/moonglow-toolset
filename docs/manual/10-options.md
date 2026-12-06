@@ -3,7 +3,7 @@ type: Manual Page
 title: Options
 description: The Options tab page by page (folders and the NWSync upload command, area, general with Open editors (as tabs or as floating windows), the graphics backend, script editor with its tips over names, conversation editor, sounds, verify, language, keyboard, updates with installing them automatically and pre-releases) and where the settings are kept.
 tags: [manual, options]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-03T08:26:46Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-06T04:38:32Z }
 ---
 
 # Options
@@ -434,11 +434,15 @@ window:
   option is off, the tree stays where it is, and marks only the area in
   front, as Aurora's tree does. Show in Module Tree, on a tab's menu,
   goes to the resource either way.
-- **List areas and blueprints by name** in the module tree, not by
-  ResRef, and **Show ResRefs beside names**. In the tree, the ResRef
-  shows dimmed after the name. In the palettes, it shows as
-  `Name (resref)`. Areas are listed by name in Find Instance's In Area,
-  and in the area transition's destinations too.
+- **List areas by name** (off): areas are listed by name, not by
+  ResRef, in the module tree, in the tabs of areas, in Find Instance's
+  In Area, and in the area transition's destinations.
+- **List blueprints by name** (off): blueprints are listed by name, not
+  by ResRef, in the module tree. The two options are independent. A
+  settings file from before 5.17 that had the old option **List areas
+  and blueprints by name** set turns on both.
+- **Show ResRefs beside names**. In the tree, the ResRef shows dimmed
+  after the name. In the palettes, it shows as `Name (resref)`.
 - **Show tags beside names in the module tree** (off): a blueprint's tag
   shows dimmed after what the blueprint is listed by. Where both show,
   the tag comes after the blueprint's dimmed ResRef, with a dot between
@@ -814,16 +818,30 @@ a plugin that is not enabled now stays listed there too, so that you can
 check it again.
 **Also leave out** takes these, separated by commas: haks
 (`tdod_tiles01.hak`), the `override` or `development` folder, resources
-(a tileset, `ttr01.set`, with its tiles' models, a 2DA, or a model), and
-what only your own content has (`references:override`,
-`references:userpatch`, `references:workshop`, or all three as
-`references:local`: see [Game Content](#game-content)). If a word is
-none of these, Moonglow says so under the field, and does not keep it.
+(a tileset, `ttr01.set`, with its tiles' models, a 2DA, or a model),
+globs of resources (`ashto_*.mdl`, `[tz]cn01.set`), and what only your
+own content has (`references:override`, `references:userpatch`,
+`references:workshop`, or all three as `references:local`: see [Game
+Content](#game-content)). A glob matches the whole name of a resource,
+with its extension, and case is not important. It takes `*`, `?`,
+`[abc]`, `[a-z]`, `[!abc]`, and `{a,b}` ([Build, verify and
+test](09-build-and-test.md#verify-module) tells what each one matches).
+If a word is none of these, Moonglow says so under the field, and does
+not keep it. This includes a glob in a hak's name, and a glob that
+Moonglow cannot read (`[tz.set`), with the reason. When a module is
+open, the field shows under it how many resources each glob matches
+(`[tz]cn01.set: 2 resources`). If a word leaves nothing
+out (no resource of the module matches it, or the module has no such
+hak), the field gives a warning. Moonglow keeps the word, because your
+list can name content of another module. The project file's `[verify]
+skip` also leaves things out, for the whole team
+([The project file](03-modules.md#the-project-file-moonglowtoml)).
+The field shows those words too, with "from the project".
 What you typed there shows there again the next time Options opens, so
 that you can take it out. Verify does not check what is left out at
 all. Thus leaving out the tilesets and models of a module with many haks
 makes Verify much quicker. After a Verify, the log's summary line names
-what it left out, not checked. This is so that a module is not taken to be clean for what was not looked at. `mg verify --skip` does the same from a
+what it left out, not checked, with where each thing was given. This is so that a module is not taken to be clean for what was not looked at. `mg verify --skip` does the same from a
 terminal.
 
 ## Test Module
@@ -1047,4 +1065,12 @@ Two Moonglows open at once share the file. Each saves the options that
 you changed in it, and leaves the others as the other window saved
 them. Thus an option set in one window is not put back by the other. An
 option changed in both is as the window that saved last has it. A window
-shows an option changed in the other only when it is started again.
+saves an option within a second after you change it, and the other
+window shows it at once (for example, the theme). An option that you
+changed in a window and that it did not save yet stays as you set it.
+This applies to the options of Tools › Options. Each window keeps its
+own layout: the sizes of its docks, panels, and windows, the panels it
+shows, and what is open in it.
+If the other window changes the game's folders or the language edited,
+this window reads the game's data again, as **OK** in Options does. It
+asks about unsaved work first.

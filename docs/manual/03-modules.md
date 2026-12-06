@@ -3,7 +3,7 @@ type: Manual Page
 title: Modules
 description: Modules - opening and saving, where things are used and renaming, find and replace, advanced search, nasher projects, merging in git (mg merge-gff as the merge driver), the project file (moonglow.toml), your builder code, described variables (variables.toml), claimed and protected areas (the claims table), the project's commands (File › Project, update and submit, one run as the module opens), recovering unsaved work, Module Properties, haks and talk tables, the hak editor, the 2DA editor, import and export.
 tags: [manual, modules, haks, nasher]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-03T12:10:41Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-06T04:38:32Z }
 ---
 
 # Modules
@@ -1160,6 +1160,9 @@ conversations = []
 [tilesets]                          # the tilesets builders pick from
 hidden = ["zcn01", "ttf01", "z*"]   # left out of the Area Wizard's list
 
+[verify]                            # what Verify leaves out, for the whole team
+skip = ["ashto_*.mdl", "[tz]cn01.set", "c_horse_pack?.mdl"]
+
 [pack]                              # a nasher project's Pack
 compile_models = true               # models kept as text go in compiled
 
@@ -1237,7 +1240,8 @@ characters. `{a,b}` matches either alternative.
 | `[store] keeper_variable` | A String variable that Moonglow sets on the shopkeeper to the store's tag. | None. |
 | `[resrefs] pattern` | How Moonglow makes the ResRefs that it proposes. `{name}` occurs once. `{code}` (the builder's code) and `{kind}` (the kind's text, by `kinds`) occur at most once each. The rest is letters, digits, and `_` (`"{name}_{code}"`, `"t{code}{name}"`). Without `{code}`, the pattern is the team's prefix, for everyone, with a code or not (`"tdod_{name}"`, `"tdod_{kind}{name}"`). | `"{code}_{name}"`, where a builder has a code. |
 | `[resrefs] kinds` | The text that `{kind}` stands for, by the kind of resource: `area`, `creature`, `door`, `encounter`, `item`, `placeable`, `sound`, `store`, `trigger`, `waypoint`, `script`, `conversation` (`{ creature = "n_", item = "i_" }`). A kind that is not named has no text. | No `{kind}` text. |
-| `[used] scripts`, `conversations`, `blueprints` | What [Unused](09-build-and-test.md#what-counts-as-used) (Build Module, `mg verify --unused`) counts as used, although nothing in the module names it. Examples: a script that `ExecuteScript` runs by a name made at run time (`"j_ai_" + sMode`), a blueprint that `CreateObject` makes in that way (any type, by its ResRef), and a conversation started in that way. Build Module's **Mark as Used** and **Counted as Used** write this key, and so does `mg used`. They keep the rest of the file as it is written. Aurora never touches the file. | None. |
+| `[used] scripts`, `conversations`, `blueprints` | What [Unused](09-build-and-test.md#what-counts-as-used) (Build Module, `mg verify --unused`) counts as used, although nothing in the module names it. Examples: a script that `ExecuteScript` runs by a name made at run time (`"j_ai_" + sMode`), a blueprint that `CreateObject` makes in that way (any type, by its ResRef), and a conversation started in that way. Names and globs follow the rule of Verify's leave-outs (`*`, `?`, `[abc]`, `[a-z]`, `[!abc]`, `{a,b}`, case not important), on the ResRef. Build Module's **Mark as Used** and **Counted as Used** write this key, and so does `mg used`. They keep the rest of the file as it is written. Aurora never touches the file. | None. |
+| `[verify] skip` | What [Verify](09-build-and-test.md#verify-module) leaves out for everyone who works on the module: the words of **Options › Verify**'s **Also leave out** and `mg verify --skip`. These are groups, checks, categories of references, haks, folders, resources, and globs of resources (`"ashto_*.mdl"`, `"[tz]cn01.set"`: a glob matches the whole name with its extension, and case is not important). Use it for a list of known-bad content in the team's haks, which the module does not use. Verify leaves out these and each builder's own Options (or `--skip`), both. Its summary line and the JSON's `skipped` say where each thing was given (`from the project`). A word that Verify cannot read gives a warning with its line, and Moonglow does not use it. A word that leaves nothing out gives a warning when Verify runs. The section is the team's: in `.moonglow/user.toml`, it gives a warning. Moonglow 5.18.0 gives the warning "[verify] is not a section Moonglow reads", and reads the rest of the file. | Nothing is left out but what each builder leaves out. |
 | `[tilesets] hidden` | Tilesets, by resref or glob (`["zcn01", "z*"]`, and case is not important), that the [Area Wizard](04-areas.md) and Change Tileset leave out of their lists. Use it for another version of a set that the team does not want builders to pick (the game's set, its EE facelift, or a hak's copy). These tilesets stay in the game's load order. An area on one of them opens, draws, and is named as any other. **Show hidden tilesets** in either window lists them all the same. It is off when the window opens. Change Tileset always lists the area's own tileset. | Every tileset is listed. |
 | `[pack] compile_models` | A nasher project's **Build › Pack** (and `mg build`) compiles the models kept as text (ASCII `.mdl`) into the target's file as they go in. It does this as **Compile Models** does for a hak's models. Each model compiles against its supermodel from the project, its haks, or the game. If a model cannot compile (errors in its text, or its supermodel is found nowhere), it goes in as the text that it is, and the log says why. The project's sources stay as text. | The models go in as text. |
 | `[lights] generated` | Sets [Custom Light](04-areas.md#lights-of-any-color-and-reach) on (`true`) or off (`false`) for everyone who works on the module, whatever their Tools › Options › Area say. Custom Light makes lights of any color and reach, as a model and a placeables.2da row written into a hak. | Each builder's Tools › Options › Area (off by default). |
@@ -1877,9 +1881,19 @@ A command is its text, or a table of these keys:
   the file (`run_tests` as Run tests);
 - `key`: the keys that it asks for, as Tools › Options › Keyboard writes
   them;
+- `releases_haks = false`: the haks stay open while it runs. Use it for
+  a command that changes the module's files but no hak, for example an
+  update that merges the work of others with git. Moonglow reads the
+  module's files again after the command, as for every command. If the
+  command changed the hak list in `module.ifo`, Moonglow then opens the
+  haks that the list names. Without this key, the haks are closed while
+  the command runs, so that it can write over them;
 - `writes = false`: it writes none of the module's files, as for a
-  submit. The haks stay open while it runs;
-- `input = true`: it reads what you type (see step 4 below).
+  submit. The haks stay open while it runs, as with
+  `releases_haks = false`;
+- `input = true`: it reads what you type (see step 4 below);
+- `view_picture = true`: it gets a picture of the area view (see
+  [A picture of the area view](#a-picture-of-the-area-view) below).
 
 The commands are also in **Quick Open**, under Project. They are in
 **Tools › Options › Keyboard** under Project Commands. There, the keys that
@@ -1919,15 +1933,20 @@ When you choose a command, Moonglow does these steps:
    - Moonglow keeps no other file of the project open.
    - If the game data is still in use, the haks stay open, and the log
      says so.
-   - A command with `writes = false` leaves the haks open, so the open
-     areas are not drawn again after it.
+   - A command with `writes = false` or `releases_haks = false` leaves
+     the haks open, so the open areas are not drawn again after it.
+   - While the haks are closed, each area view keeps the picture that it
+     had. Moonglow does not draw the area again without the haks (an area
+     on a hak's tileset would show only its grid). It reads the areas again
+     after the command.
 4. **It runs the command** in the project's folder, by the system's shell:
    `sh -c` on Linux and macOS, and `cmd /S /C` on Windows. Thus a text
    that begins with a quoted program (`"%MOONGLOW_MG%" tlk-alloc "my
    module"`) runs as written.
    - It sets `MOONGLOW_PROJECT` (the
      folder), `MOONGLOW_BUILDER` (your code, where you have one), and
-     `MOONGLOW_MG`.
+     `MOONGLOW_MG`. A command with `view_picture = true` can also get
+     `MOONGLOW_VIEW_PNG` ([below](#a-picture-of-the-area-view)).
    - `MOONGLOW_MG` is the whole path of the `mg` that came with Moonglow
      (`mg.exe` in its folder on Windows, whose installer does not put it
      on `PATH`). It is for a script that runs `mg`, for example a Git
@@ -1978,6 +1997,44 @@ When you choose a command, Moonglow does these steps:
 The menu is there but off for a module without commands (a `.mod`, or a
 project whose `moonglow.toml` names none). A command without a text for
 this system is there but off.
+
+#### A picture of the area view
+
+A command with `view_picture = true` gets a picture of the area view.
+For example, a submit script can attach the picture to the pull request
+that it opens:
+
+```toml
+[commands]
+submit = { run = "bin/submit", writes = false, view_picture = true }
+```
+
+- Before the command runs, Moonglow writes the area view that you looked
+  at last to a PNG file. The picture is the view as Moonglow drew it: the
+  camera, the objects, the lighting, and the selection boxes. Moonglow
+  writes it before it closes the haks.
+- If the view is not fully drawn yet (its models or textures are still
+  being read, for example just after you open the area or after an
+  update), the command waits until it is. After 20 seconds, the command
+  runs without the picture, and the log shows a warning. Thus a picture
+  never shows a half-drawn view.
+- The picture has the pixel size of the view. If the view is wider than
+  1,920 pixels, Moonglow makes the picture smaller, with the same shape.
+- `MOONGLOW_VIEW_PNG` is the whole path of the file. The file is in
+  Moonglow's own scratch folder (in its cache folder). Moonglow writes the
+  same file again for each command, and removes the folder after a week.
+- If no area view is open, `MOONGLOW_VIEW_PNG` is not set. This is also
+  so if the view's tab was behind another tab for some time, because
+  Moonglow then lets go of the picture. Show the area's tab before you run
+  the command.
+- If Moonglow cannot get the picture, the log shows a warning, and the
+  command runs without `MOONGLOW_VIEW_PNG`.
+- A command without `view_picture = true` never gets `MOONGLOW_VIEW_PNG`.
+
+To find out if the command got a picture:
+- On Linux and macOS (`sh`): `if [ -n "${MOONGLOW_VIEW_PNG:-}" ]; then
+  …; fi`.
+- On Windows (`cmd`): `if defined MOONGLOW_VIEW_PNG ( … )`.
 
 #### A command as the module opens
 
@@ -2344,7 +2401,9 @@ in turn:
   texture. This is also true where the cloak lies in an area.
 - **A model's own files**: walkmeshes, textures (the DDS or TGA that the
   game picks, and a PLT), materials and TXIs and what they name, its
-  emitters' models, and its supermodels.
+  emitters' models, and the models of its supermodels. The textures of
+  a supermodel are not followed, because the game does not draw the
+  meshes of a supermodel.
 - **The scripts that the game runs from its 2DAs**, as the module sees
   them (for example, a hak's `spells.2da` over the game's). These are a
   spell's impact script, the three scripts of an area of effect
@@ -2953,6 +3012,14 @@ whose project file has the link.
   what the failed update did not. **OK** does not close the tab then.
   If you close the hak, what the source did not take is lost: use
   `mg update-project` with `--base`, or update the source by hand.
+- If Moonglow cannot read back what the save changed (for example,
+  another program changed the hak's file on disk), the hak stays saved
+  and the source takes nothing. The log and the notice say so. Then
+  **Update Source** unpacks the whole hak, as saved, into the source:
+  the source gets each resource of the hak, and Moonglow removes the
+  source's files of resources that are not in the hak. Files that the
+  source changed after the last save are replaced. The notice stays
+  until this unpack succeeds.
 - Undo does not take a source update back. Use your version control.
 - A hak that has no link saves as before.
 

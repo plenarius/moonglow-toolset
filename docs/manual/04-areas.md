@@ -3,7 +3,7 @@ type: Manual Page
 title: Areas
 description: Areas - the viewer's header and its popovers, minimaps and camera, selecting, arranging and placing objects, Setup Store, duplicate tags, claimed and protected areas, painting placeables, painting terrain, tiles, Area Properties, area sounds and making tilesets.
 tags: [manual, areas, terrain, tiles]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-04T06:08:02Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-06T05:14:52Z }
 ---
 
 # Areas
@@ -67,7 +67,7 @@ is in its tip) or in More:
     **Minimap**, **Alignment guides**, **Traps**, **Walkmesh**, and
     **Sound ranges** show with their words.
   - **Fade Geometry** is a list.
-  - Animations, Grass, Tile border, Shaders, and the three Audio
+  - Animations, Grass, Tile border, Sky, Shaders, and the three Audio
     switches are icon toggles.
 
 A popover opens under its button. It stays open while you check its
@@ -409,6 +409,11 @@ Under it are the shadows, the fog, and how the scene is drawn.
   - Moonglow draws the tileset's edge tiles (`<tileset>_edge.2da`),
     darkened. It draws them five deep beyond each edge tile, and five by
     five beyond each corner.
+  - If the tileset has no edge table, there is nothing to draw past the
+    edge, in Moonglow and in the game. The Status Bar then shows, for
+    example, *tkc02 has no edge table (tkc02_edge.2da)*. This is a fault
+    of the tileset, not of the view. To correct it, add the table to the
+    tileset's hak.
   - Each edge tile continues the side of the area's edge tile: its two
     corners' terrains, and the road, stream, or wall that crosses it.
     Thus grass continues as grass and water as water, and a road runs
@@ -417,14 +422,32 @@ Under it are the shadows, the fog, and how the scene is drawn.
     game.
   - They are lit as the area is lit, with half its sun's (or moon's)
     light, as the game lights them.
-  - Beyond them is the area's skybox, if it has one. If it has none,
+  - Beyond them is the area's skybox, if it has one. The tile border
+    shows the sky also when **Sky** is off. If the area has no skybox,
     beyond them is the area's fog color, as in the game. This is so
     whatever the fog's amount is, and whether or not **Fog** is on.
-  - If it is off, Moonglow draws nothing past the edge, and the edge is
+  - If it is off, Moonglow draws no tiles past the edge. The sky shows
+    past the edge while **Sky** is on. If **Sky** is off too, the edge is
     black, as in Aurora.
   - You cannot select or paint the border tiles.
   - It is off by default, because Aurora shows the edge that way. It
     applies in every area view, and it stays as you leave it.
+- **Sky**: draws the area's skybox around the view, as the game draws
+  it. It is the skybox of Area Properties (`skyboxes.2da`), its day or
+  night model as **Day** and **Night** show.
+  - With the tile border off, the area ends at its edge and the sky
+    shows beyond it, as the game shows it when its Enable Tile Border
+    option is off. Below the horizon, the sky's fade and the area's fog
+    color fill the space, as in the game. This is so whether or not
+    **Fog** is on.
+  - The tile border brings the sky too, so **Sky** changes nothing while
+    **Tile border** is on.
+  - In an area with no skybox, it changes nothing. Its tooltip then
+    says so.
+  - It is on by default, as the game draws the sky, though Aurora does
+    not. To see the area as Aurora shows it, with a black edge, turn off
+    **Sky** and **Tile border**. It applies in every area view, and it
+    stays as you leave it.
 - **Shaders**: draws with the game's own shaders, as the game draws.
   Moonglow compiles them on your machine from the game and from the
   module's haks.
@@ -512,6 +535,23 @@ The overlays are:
     well.
   - Areas that you open later open with **Grid** as you left it. It is
     on at first.
+- **Subdivide**: divides each tile of the grid into smaller squares.
+  - The list shows the side of the squares: **10 m** (no subdivision),
+    **5 m**, **2.5 m**, **2 m**, and **1 m**. The default is 10 m.
+  - Subdivide is gray while **Grid** is off. It keeps its value.
+  - When the header is wide, **Grid** is a button on the header. Hold
+    it, or right-click it, to choose the squares.
+  - When the grid is subdivided, the tile lines are stronger and the
+    lines of the squares are fainter. Thus you can still count tiles.
+  - The squares lie flat at the ground level of each tile, as the tile
+    lines do. Moonglow does not draw them at the area's foot.
+  - Where the squares are less than about 14 pixels apart on the screen,
+    their lines fade. Below about 6 pixels, Moonglow does not draw them.
+    Thus a far view does not become gray with lines.
+  - As the grid turns red near the ground, the squares fade out. In fog,
+    they fade as the tile lines do.
+  - Areas that you open later open with **Subdivide** as you left it.
+  - Aurora has no subdivisions.
 - **Minimap**: the area's map, in the bottom right corner of the view,
   as the game's map draws it ([Minimaps](#minimaps)).
   - It shows where the camera looks, as a white dot with a wedge in the
@@ -560,7 +600,8 @@ The overlays are:
     traps.2da), its detect DC, and its disarm DC. For example: "Trap: Holy
     Trap, Average · detect DC 20 · disarm DC 25". If the view is too
     narrow for this line, it shows a shorter line: "Trap: Holy Trap,
-    Average · DC 20 / 25".
+    Average · DC 20 / 25". The line also names the trap of a locked
+    object, which a click does not select.
   - When you set or remove a trap, the box changes immediately.
   - Traps is off when you first use Moonglow. The check stays as you
     leave it, for the areas that you open after.
@@ -856,9 +897,11 @@ has the keys ([Conversations](06-conversations.md)).
 | G | Drop them to the ground. |
 | Shift+G | Drop them onto the placeable below. |
 | Page Up, Page Down | Move them up or down to the next flat surface: a placeable's top, a floor, the ground. This also applies to a blueprint that is about to be placed. For a door on a door hook with other hooks above or below it, choose the next hook up or down (see Doors, below). |
-| Alt + drag | Raise or lower them. This does not apply to creatures, which stand on the ground. An object that is 0.25 m or less above the ground stands on the ground: when you drag, copy, or paste it, it goes on the ground under it. Raise it more than 0.25 m to keep it in the air. |
+| Alt + drag | Raise or lower them. This does not apply to creatures, which stand on the ground. An object that is 0.25 m or less above the ground stands on the ground: when you drag, copy, or paste it, it goes on the ground under it. This does not apply to a height that you set by hand (Alt + drag, Page Up and Page Down, Drop onto Object, the Z of Adjust Location, or a placement onto an object). Moonglow keeps that height, and marks the object with a field of its own (`MG_Lifted`, which the game does not read). Drop to Ground removes the mark. |
 | V, held during a drag | Flip the snapping for that drag. When **Snap** or **Turn** is off, the drag snaps to the value in its list. When it is on, the drag moves or turns freely. V also flips the snapping when you hold Shift for the handles. Ctrl during a drag moves the camera. |
-| Delete | Delete them. |
+| Delete | Delete them. With the pointer on a corner of a selected trigger or encounter, Delete removes that corner (see [Reshaping a trigger or an encounter](#reshaping-a-trigger-or-an-encounter)). |
+| Drag a corner of a selected trigger or encounter | Move that corner over the ground. |
+| Double-click an edge of a selected trigger or encounter | Add a corner there. |
 | Escape | Select nothing. First, it drops a drag, a brush, or a paste. |
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste, in this area or in another. The copies follow the pointer, and each copy is outlined by the box of its model. Q and E turn them together before the click puts them down. |
 | Double-click | Open the object's Properties in the Properties panel of the Right Dock, with the object selected ([Blueprints](05-blueprints.md#instances)). On overlapping triggers and encounters, with one of them already selected, it opens the Properties of that one, and Moonglow takes back the cycling of the first click. A double-click on a row in the module tree or the Outliner focuses the camera on the object instead. A triple-click there opens its Properties in a tab or window. |
@@ -892,6 +935,8 @@ too.
   Lower**, **Tilt (Y Rotation)**, **Tilt (Z Rotation)**, **Scale**.
   - On an encounter's spawn point, the chip says **Turn Spawn Point**
     and **Move Spawn Point**.
+  - On a corner of a selected trigger or encounter, the chip says **Move
+    Corner**.
   - On the start location's marker, the chip says **Turn Start
     Location** and **Move Start Location**, and the marker's ring and
     arrow are lit and thicker.
@@ -1267,7 +1312,22 @@ moves the view**. **Escape** drops the drag, and nothing moves.
   its snapping on or off. Both are off at first. The list beside each
   button keeps its value when the snapping is off.
 - **Snap** moves objects to a grid when you drag, place, or paste them.
-  Its list has 0.25, 0.5, 1, 2.5, and 5 m. The default is 1 m.
+  Its list has 0.25, 0.5, 1, 2, 2.5, and 5 m. The default is 1 m.
+- The Snap grid starts at the area's corner, as the drawn grid does.
+  A Snap value reaches every line of the drawn squares when it divides
+  the side of the squares into equal steps. The tooltip of the list
+  tells you these values for the current **Subdivide**:
+
+  | Subdivide | Snap values that reach every line |
+  | --- | --- |
+  | 10 m | all |
+  | 5 m | 0.25, 0.5, 1, 2.5, and 5 m |
+  | 2.5 m | 0.25, 0.5, and 2.5 m |
+  | 2 m | 0.25, 0.5, 1, and 2 m |
+  | 1 m | 0.25, 0.5, and 1 m |
+
+  A larger Snap value that is a multiple of the side (for example, 5 m
+  on 2.5 m squares) puts objects on lines too, but it skips lines.
 - **Turn** turns them in steps. Its list has 5°, 15°, 45°, and 90°, and
   **Other**, where you type a different number of degrees. The default
   is 15°. **Q** and **E** turn by this angle, also when **Turn** is off.
@@ -1541,7 +1601,8 @@ The menu has these items:
     Blueprint…**) is not locked.
 - Doors: **Reverse Door**, **Initial State** (open or closed, locked).
   Placeables: **Initial State** (open, active…). Sounds: **Mute** or
-  **Turn On**. Triggers and encounters: **Redraw Polygon**. Encounters:
+  **Turn On**. Triggers and encounters: **Redraw Polygon**, and **Remove
+  Corner** when you right-click a corner of a selected one. Encounters:
   **Add Spawn Point** (at the point that you right-clicked).
 - **Conversation**, **Inventory** (creatures, placeables with an
   inventory, stores).
@@ -1761,12 +1822,14 @@ window. On those systems, let go of Alt first. Escape drops the outline,
 so that you can begin again point by point. If the rectangle is to lie
 another way, turn it after you place it, by its ring.
 
-However you click the corners, Moonglow saves a trigger as Aurora saves
-it:
+However you click the corners, Moonglow saves a trigger or an encounter
+as Aurora saves it:
 
 - Its corners run counterclockwise, seen from above, from the
-  westernmost corner.
-- The trigger itself stands at the first corner that you clicked.
+  westernmost corner. If two corners are equally far west, the corner
+  that you clicked first is the first.
+- The trigger or the encounter itself stands at the first corner that
+  you clicked.
 - Each corner is 0.025 m above the ground under it.
 
 This is important for area transitions. The game shows an area
@@ -1774,8 +1837,9 @@ transition under the pointer, and lets a player click it, only when its
 corners run that way and lie on the ground. A trigger that you draw, draw
 as a rectangle in any way, or redraw is always saved so.
 
-**Redraw Polygon** also puts the trigger itself at height 0, with every
-corner on the ground, as the Redraw Polygon of Aurora does. This is the
+**Redraw Polygon** also puts the trigger or the encounter itself at
+height 0, with every corner on the ground, as the Redraw Polygon of
+Aurora does. This is the
 cure for a transition that was raised or left off the ground. Verify's
 `transition-hidden` check finds the transitions saved clockwise. It also
 finds those left at another level, a meter or more off the ground (see
@@ -1793,6 +1857,55 @@ brush, a tile's height, Change Tileset), Moonglow leaves the trigger as
 it was, as Aurora does. For an area transition, run Verify then. Verify
 says which transitions are left at another level, where the game can
 hide them.
+
+### Reshaping a trigger or an encounter
+
+Select a trigger or an encounter to change its shape. A small square
+handle shows at each corner of its outline. The handles do not show on a
+locked object or in a read-only area.
+
+- **Move a corner:** drag its handle. The corner moves over the ground
+  and stays 0.025 m above the ground under it. The drag snaps to the grid
+  of **Snap**, as other drags do. Hold V to flip the snapping for the
+  drag.
+- **Add a corner:** double-click an edge. The new corner goes on the
+  edge, at the point nearest the pointer. When the pointer is on an
+  edge, a small hollow ring shows where the corner goes. Where an object
+  stands on the edge, such as a door or a waypoint, a click or a
+  double-click goes to that object.
+- **Remove a corner:** right-click its handle and choose **Remove
+  Corner**. Or put the pointer on the handle and press Delete. A trigger
+  or an encounter keeps at least three corners. At three corners, **Remove
+  Corner** is off, and Delete does nothing. The Status Bar tells you why.
+
+The Status Bar tells you what you can do where the pointer is: on a
+corner, **Drag: Move corner** and **Delete or Right Click: Remove
+corner**; on an edge, **Double Click: Add corner**.
+
+Each change is one step of Undo. Moonglow saves a trigger or an
+encounter after each change as **Redraw Polygon** saves it:
+
+- Its corners run counterclockwise, seen from above, from the
+  westernmost corner. If a moved corner becomes the westernmost, it
+  becomes the first. If two corners are equally far west, the corner
+  that was first before the change stays first.
+- The trigger or the encounter itself moves to its first corner. Its
+  corners are relative to that position, as Aurora writes them.
+- Every corner is put on the ground under it, and the trigger or the
+  encounter itself is put at height 0.
+
+Thus an area transition stays visible and clickable in the game, and
+Verify's `transition-hidden` check stays clean.
+
+Moonglow does not accept a change that makes the outline cross itself.
+The game cannot tell the inside of such an outline, and it does not show
+or click an area transition correctly. While you drag a corner to such
+a place, a red chip beside it says **Crosses itself**. When you release
+the corner, it goes back, and the Status Bar says why. The same applies
+when the removal of a corner would make the outline cross itself, and
+when a corner would be less than 5 cm from the next corner. An outline
+that already crosses itself accepts every change, so that you can
+untangle it.
 
 **Edit › Find Instance…** opens the Bottom Dock on **Search Results**.
 The search form is the header of the panel. It has these fields:
@@ -1858,7 +1971,8 @@ a group of placeables around.
   put it down. Each copy keeps its height above the floor that the
   original stands on. An original 0.25 m or less above that floor
   stands on it, so its copy goes on the ground under it, also up and
-  down steps. Some tiles have a higher face above the center of
+  down steps. A height that you set by hand is kept (see Alt + drag in
+  the table of keys). Some tiles have a higher face above the center of
   the original, for example the block of a building behind a planter at
   the foot of its wall. Then the copy goes on the ground where you put it
   down. Copying leaves a line of text on the clipboard of the
