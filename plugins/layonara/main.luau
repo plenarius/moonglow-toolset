@@ -6,6 +6,7 @@ local res = require("res")
 local forge = require("forge")
 local tiles = require("tiles")
 local newmodule = require("newmodule")
+local haks = require("haks")
 
 local KEEP_LIVE, TAKE_MINE = "Keep live's", "Take mine"
 local UPDATE, ANYWAY, CANCEL =
@@ -136,6 +137,7 @@ end
 
 mg.command("fetch", api.command(function(ctx)
   api.signed_in(ctx)
+  haks.check(ctx)
   local kind = "area"
   local chosen = res.chosen(ctx)
   local a = ctx.ui:form({
@@ -211,6 +213,8 @@ end))
 mg.command("forge", api.command(forge.fetch))
 
 mg.command("new-module", api.command(newmodule.run))
+
+mg.command("haks", api.command(haks.command))
 
 -- The items to send: each with its docs, the revision its copy came from, and (for review) its Forge export.
 local function items_of(ctx, chosen, with_forge: boolean)
@@ -379,6 +383,7 @@ end
 mg.command("try", api.command(function(ctx)
   local chosen = chosen_or_fail(ctx)
   api.signed_in(ctx)
+  haks.check(ctx)
   local items = items_of(ctx, chosen, false)
   folders_for(ctx, items)
   tiles.send(ctx, chosen)

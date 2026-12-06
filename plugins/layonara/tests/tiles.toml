@@ -16,6 +16,9 @@ log = [
   "crypt: on dev as revision 1000000007",
 ]
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/tiles/plan"
 json = { name = "glenvd", present = false, needed = 3, missing = [{ file = "glenvd.set", group = "files" }, { file = "glenvd_a01.mdl", group = "files" }, { file = "ls_sky33_up.tga", group = "skies" }], warnings = ["uses the game's own: 1 texture"], limits = { batch_bytes = 50331648, file_bytes = 33554432, staged_bytes = 0, staged_cap = 1073741824, uploads_left_today = 2147483648 } }
@@ -31,6 +34,8 @@ json = { user = "mg-alice", name = "glenvd", hash = "3a1e", gen = 12, reconnect 
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
 file = "replies/tried.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
 [[test.request]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/tiles/plan"
@@ -66,6 +71,9 @@ hak_folder = "hak-own"
 yes = true
 log = ["glenvd: dev has these tiles already", "crypt: on dev"]
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/tiles/plan"
 json = { name = "glenvd", present = true, needed = 0, missing = [], warnings = [] }
@@ -73,6 +81,8 @@ json = { name = "glenvd", present = true, needed = 0, missing = [], warnings = [
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
 file = "replies/tried.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
 [[test.request]]
 url = "https://builders.layonara.com/api/v1/builder/tiles/plan"
 [[test.request]]
@@ -85,10 +95,15 @@ select = ["crypt.are"]
 signed_in = "alice"
 log = ["crypt: its glenvd tiles aren't on dev, and its tile hak glenvd.hak isn't in your hak folder: export the area from the Landscaper (it writes the hak there), or bring your Forge export with Plugins › Layonara › From the Forge…, then Try on Dev again"]
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/trial"
 status = 400
 json = { detail = "crypt: Not publishable.", items = [{ kind = "area", key = "crypt", status = 400, detail = "Not publishable.", problems = ["The live haks have no tileset glenvd (a new tileset waits for its hak release)."] }] }
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
 [[test.request]]
 url = "https://builders.layonara.com/api/v1/builder/trial"
 
@@ -101,6 +116,9 @@ hak_folder = "hak-own"
 yes = true
 log = ["Try on Dev couldn't send the tiles of glenvd.hak: the files were refused: Too many tile uploads today (at most 2048 MB a day); wait 3600 s. (try again in 3600 s)"]
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/tiles/plan"
 json = { name = "glenvd", present = false, needed = 1, missing = [{ file = "glenvd.set", group = "files" }], warnings = [] }
@@ -110,6 +128,8 @@ url = "https://builders.layonara.com/api/v1/builder/tiles/blobs"
 status = 429
 headers = { Retry-After = "3600" }
 json = { detail = "Too many tile uploads today (at most 2048 MB a day); wait 3600 s." }
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
 [[test.request]]
 url = "https://builders.layonara.com/api/v1/builder/tiles/plan"
 [[test.request]]
@@ -124,6 +144,9 @@ hak_folder = "hak-own"
 yes = true
 log = ["the commit was refused: glenvd.set is held by another trial on dev"]
 [[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
+json = { commit = "c0ffee0", haks = [] }
+[[test.reply]]
 method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/tiles/plan"
 json = { name = "glenvd", present = false, needed = 0, missing = [], warnings = [] }
@@ -132,6 +155,8 @@ method = "POST"
 url = "https://builders.layonara.com/api/v1/builder/tiles/commit"
 status = 409
 json = { detail = "glenvd.set is held by another trial on dev" }
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/module-haks"
 [[test.request]]
 url = "https://builders.layonara.com/api/v1/builder/tiles/plan"
 [[test.request]]

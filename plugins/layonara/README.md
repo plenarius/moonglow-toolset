@@ -12,6 +12,7 @@ page, with no module open.
 | **New Layonara Module…** | Downloads Layonara's module for builders (nwn-module's nasher target `bare`: its blueprints, palettes and bare areas, `module.ifo`, `nasher.cfg` and `moonglow.toml`, which names the NWSync server) into a folder you choose, and opens it as target `bare`. A folder with files in it is asked about first. Areas then come with Fetch Area…. |
 | **Fetch Area…** | Brings an area from Layonara's database into the open module (by its resref, tag or part of its name). An area you have already is merged with live's changes since your copy; where both changed the same thing, you choose. |
 | **From the Forge…** | Lists your own exports in the Forge (the area each becomes, when exported, the tile hak's size, and whether it was sent for review or its tiles published), and brings the one you pick into the open module: its area files, the new blueprints it uses, its tile hak and your Forge texture library (`ls_textures.hak`) into your hak folder (skipped where yours is the Forge's already), listed in the module's haks. Moonglow shows those haks over the server's NWSync content. If the module has the area already, it asks first and names what you would lose, then replaces the whole area. |
+| **Update Hak List…** | Brings the module's Layonara haks (those named `l64_…`) to live's hak list: a hak live dropped or renamed is taken off, one live added is put in at live's place among them, and they follow live's order. Your own haks (a tile hak, `ls_textures`, `ls_skies`, any other) stay where they are. It lists the changes and asks first; Undo takes them back. |
 | **Try on Dev** | Puts the selected (or open) areas on the dev server, unsaved edits included, then says how to get there (`;forge`). An area on your own tileset (its tile hak, `<tileset>.hak`, in your hak folder) has its tile files sent first, only those dev lacks (with your Forge texture library `ls_textures.hak`, and the Landscaper skies `ls_skies.hak` for a Landscaper sky, where they are in the hak folder); if dev's files changed, it says to reconnect from the main menu. If live's copy changed since yours, it asks: update first (the merge), try anyway on dev, or cancel. |
 | **Send for Review…** | Sends the selected (or open) areas to the staff's review queue with a note of what you changed. |
 | **Trial Status** | What of yours is on the dev server, and when the trial ends (1 hour without activity, 4 in all). |
@@ -37,6 +38,15 @@ tile hak isn't in your hak folder goes alone, as before: if dev has no
 tiles for it, the refusal says to export it from the Landscaper or bring
 it with **From the Forge…** (or, for a Forge area, to press **Try on
 dev** in the Forge).
+
+Your module's `module.ifo` was copied once, so when live drops or
+renames a hak your module still names the old one, and testing it says
+the hak is missing. **Fetch Area…** and **Try on Dev** compare the hak
+list with live's first and, where it differs, offer **Update Hak
+List…**'s change. A no is kept for that version of live's list (the
+setting *Hak list update declined for*): they ask again when live's
+changes. If the list can't be had (the service doesn't offer it yet, or
+can't be reached), they carry on and say so in the log.
 
 It talks to `builders.layonara.com` only (Moonglow asks you before its
 first request) and to `auth.layonara.com` to sign in. Publishing stays

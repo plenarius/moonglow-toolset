@@ -2,6 +2,7 @@
 
 ## 2026-12-05
 
+* **Update** (Layonara's fork): **The Layonara plugin's Update Hak List… brings a builder's `l64_` haks to live's list** (1.4.0; `plugins/layonara/README.md`). A module made by New Layonara Module… keeps the hak list it was copied with, so a hak live drops (`l64_pm_brownie` and `l64_pf_brownie`, 2026-11-30) stays listed and testing the module fails. Live's list comes from ops-api's `GET /builder/module-haks` (nwn-module's `module.ifo.json` on `ee`). Only `l64_` haks change: those live dropped removed, those it added put in after the one live has before them, the kept ones in live's order in their own places; every other hak stays where it is. One edit of `module.ifo`, asked first. Fetch Area and Try on Dev check first and offer it, once for each live commit (`haks_skipped`, scope `user-project`), and carry on where the list can't be had (the route not deployed: a 404). Tests: the plugin's `haks.toml`.
 * **Update** (Layonara's fork): Upstream Moonglow 5.15.1, 5.15.2 and 5.16.0 merged in, the version `5.16.0-layonara.1` (`Cargo.toml`). The fork's `plugins_bundled` setting sits beside upstream's new `area_traps` in the old-settings test; `Cargo.lock` is upstream's with the fork's crates added and `byteorder` pinned back to the fork's 1.5.0.
 
 ## 2026-12-04
