@@ -590,7 +590,8 @@ fn list_row(ui: &mut Ui, row: &Row, marked: bool, fonts: &RowFonts) -> egui::Res
 /// with it: Find's keys there go to the Name.
 pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, pane: egui::Rect) {
     use crate::palette_view::{Keys, give_keys, keys_are};
-    let Moonglow { browser, game, ws, actions, resources_here, .. } = app;
+    let Moonglow { browser, game, ws, actions, resources_here, viewer, .. } = app;
+    let viewer_found = viewer.found.is_some();
     browser.refresh(game.as_deref());
     let t = mg_uikit::tokens(ui.ctx());
     if game.is_none() {
@@ -779,6 +780,21 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, pane: egui::Rect) {
                             None => Tab::Model(*k),
                         };
                         actions.push(Action::OpenTab(tab));
+                    }
+                    // (A copy's as its layer has it.)
+                    if crate::open_in_viewer::menu_row(
+                        ui,
+                        viewer_found,
+                        crate::open_in_viewer::reads(k.restype),
+                    ) {
+                        let source = match copy_arc {
+                            Some(layer) => crate::model_view::Source::Copy {
+                                key: *k,
+                                layer: layer.to_string(),
+                            },
+                            None => crate::model_view::Source::Resource(*k),
+                        };
+                        actions.push(Action::OpenInViewer(source));
                     }
                     if !game_talk
                         && ui.button("Save As…").on_hover_text("As a file, as it is").clicked()
@@ -2502,7 +2518,8 @@ pub(crate) fn resource_ui(app: &mut Moonglow, ui: &mut Ui, key: ResKey, layer: O
     }
     match &viewed.content {
         Content::Gff(g) => {
-            let names = crate::ro_gff::Names { game: app.game.as_deref(), factions: &[] };
+            let fields = app.ws.as_ref().map(|ws| &*ws.module.project_file.fields);
+            let names = crate::ro_gff::Names { game: app.game.as_deref(), factions: &[], fields };
             crate::ro_gff::ui(ui, g, names, ("resource", key, layer));
         }
         Content::Error(e) => {

@@ -76,7 +76,10 @@ fn door_at(view: &AreaView, pos: Pos2, off: bool) -> Option<DoorAt> {
     let hook = view.picked_hook(model, near);
     match hook {
         Some(h) if !off => Some(DoorAt::Hook(h)),
-        _ => Some(DoorAt::Free { at: view.placed_at(pos)?, held_off: hook.is_some() }),
+        _ => {
+            let at = view.placed_at(pos, ObjectKind::Door)?;
+            Some(DoorAt::Free { at, held_off: hook.is_some() })
+        }
     }
 }
 
@@ -2022,13 +2025,34 @@ impl AreaView {
     /// menu opened. `None` on the void around the area, as Aurora places
     /// nothing there.
     pub(crate) fn area_point(&self, pos: Pos2) -> Option<Vec3> {
-        self.ground_at(pos, 0.0).filter(|p| self.in_area(*p))
+        self.floor_at(pos).filter(|p| self.in_area(*p))
+    }
+
+    /// The ground point under the pointer: on the walkmesh, else on the
+    /// floor of the tile the ray meets (at the tile's height: a tile with
+    /// no walkmesh, where the game keeps a placeable as it is put), else
+    /// on the plane at height 0.
+    pub(crate) fn floor_at(&self, pos: Pos2) -> Option<Vec3> {
+        self.focus_at(pos).or_else(|| self.ground_at(pos, 0.0))
+    }
+
+    /// `p`, a point of the walkmesh under the pointer at `pos`, raised to
+    /// the drawn water over it where there is water there (a lake's
+    /// surface, its walkmesh its bed): where the ray meets that surface,
+    /// as Aurora puts a placeable on what it draws.
+    pub(crate) fn afloat_at(&self, pos: Pos2, p: Vec3) -> Vec3 {
+        let Some(g) = &self.ground else { return p };
+        let Some(w) = g.water_over(p.truncate(), p.z) else { return p };
+        match self.ray(pos).and_then(|r| r.at_height(w)) {
+            Some(q) if g.water_over(q.truncate(), w - 0.01).is_some() => q,
+            _ => p.truncate().extend(w),
+        }
     }
 
     /// Whether `p` is over the area's tiles (anywhere, before it is
     /// read): to a centimeter, a point on the very edge being a rounding
     /// error either side of it.
-    fn in_area(&self, p: Vec3) -> bool {
+    pub(crate) fn in_area(&self, p: Vec3) -> bool {
         const EDGE: f32 = 0.01;
         self.model.as_ref().is_none_or(|m| {
             let (east, north) = m.size();
@@ -2203,12 +2227,17 @@ impl AreaView {
                 }
             }
         };
+        let afloat = o.kind == ObjectKind::Placeable;
         let Some(lift) = lift else {
-            let z = g.floor_under(to, o.position.z, SUNK).unwrap_or(o.position.z);
-            return to.extend(z);
+            let floor = match afloat {
+                true => g.floor_under_afloat(to, o.position.z, SUNK),
+                false => g.floor_under(to, o.position.z, SUNK),
+            };
+            return to.extend(floor.unwrap_or(o.position.z));
         };
         let near = o.position.z - lift;
-        g.height(to, near).map_or(to.extend(o.position.z), |z| to.extend(z + lift))
+        let ground = g.height(to, near).map(|z| if afloat { g.afloat(to, z) } else { z });
+        ground.map_or(to.extend(o.position.z), |z| to.extend(z + lift))
     }
 
     /// Where an object put down with the pointer at `pos` stands (before
@@ -2217,8 +2246,11 @@ impl AreaView {
     /// (its model, not its box) where that is up to [`ONTO_REACH`] above
     /// the ground below it, as Drop onto Object sets it. (Higher, a
     /// tree's canopy: on the ground, as off.)
-    pub(crate) fn put_down_at(&self, pos: Pos2) -> Option<Vec3> {
+    pub(crate) fn put_down_at(&self, pos: Pos2, kind: ObjectKind) -> Option<Vec3> {
         let ground = self.area_point(pos)?;
+        // (A placeable on a lake's drawn water, not on its walkmesh's bed.)
+        let ground =
+            if kind == ObjectKind::Placeable { self.afloat_at(pos, ground) } else { ground };
         if !self.onto_objects {
             return Some(self.snapped(ground));
         }
@@ -2251,8 +2283,8 @@ impl AreaView {
     /// Where the blueprint about to be placed goes with the pointer at
     /// `pos` (before its own lift): where [`AreaView::put_down_at`] puts
     /// it, moved up or down by Page Up and Page Down's steps.
-    pub(crate) fn placed_at(&self, pos: Pos2) -> Option<Vec3> {
-        let at = self.put_down_at(pos)?;
+    pub(crate) fn placed_at(&self, pos: Pos2, kind: ObjectKind) -> Option<Vec3> {
+        let at = self.put_down_at(pos, kind)?;
         Some(self.stepped(at, self.ghost_step).0)
     }
 
@@ -4604,7 +4636,7 @@ fn viewport(
     let mut ghost_instances = ghost_instances;
     let pasted: Vec<mg_area::AreaObject> = match (&app.object_clip, view.pasting) {
         (Some(clip), true) => {
-            let at = view.pointer_over(ui).and_then(|p| view.area_point(p));
+            let at = view.pointer_over(ui).and_then(|p| paste_point(view, clip, p));
             let at = at.map(|at| view.snapped(at));
             at.map_or_else(Vec::new, |at| {
                 let places = pasted_places(view, clip, at);
@@ -4991,8 +5023,21 @@ fn viewport(
     sound_range_overlay(ui, view, shown, &sound_ranges);
     view.posed = copy;
     view.guides = guides;
-    // Where the pointer is, to the centimeter (Aurora shows whole meters).
-    view.pointer = view.pointer_over(ui).and_then(|p| view.ground_at(p, 0.0));
+    // Where the pointer is, to the centimeter (Aurora shows whole meters):
+    // the ground under it, or, with a placeable about to be placed, the
+    // height it would be placed at (a lake's drawn water).
+    let placing = readout_afloat(
+        view.ghost_shown.as_ref().map(|o| o.kind),
+        app.object_clip
+            .as_ref()
+            .filter(|_| view.pasting)
+            .and_then(|c| Some(c.objects.first()?.0.kind)),
+        crate::paint_mode::active(app).is_some(),
+    );
+    view.pointer = view.pointer_over(ui).and_then(|p| {
+        let at = view.ground_at(p, 0.0)?;
+        Some(if placing { view.afloat_at(p, at) } else { at })
+    });
     view.readout_rect = None;
     if let Some(p) = view.pointer {
         let painter = ui.painter_at(view.rect);
@@ -5774,7 +5819,10 @@ fn held_menu<'r>(ui: &egui::Ui, r: &'r egui::Response) -> (bool, egui::Popup<'r>
     } else {
         egui::PopupCloseBehavior::CloseOnClickOutside
     };
+    // (Laid out as `Popup::menu` lays out a menu, its rows justified: each
+    // as wide as the menu, their fills from edge to edge.)
     let menu = egui::Popup::from_response(r)
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
         .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
         .close_behavior(close);
     (clicked, menu)
@@ -6311,7 +6359,7 @@ fn overlays(
         && clip.is_some_and(|c| c.objects.iter().any(|(o, _, _)| o.kind == ObjectKind::Door));
     if view.pasting
         && let Some(clip) = clip
-        && let Some(at) = hover.and_then(|p| view.area_point(p))
+        && let Some(at) = hover.and_then(|p| paste_point(view, clip, p))
     {
         let stroke = Stroke::new(1.5, Color32::from_rgb(120, 230, 255));
         let places = pasted_places(view, clip, view.snapped(at));
@@ -6657,8 +6705,8 @@ fn input(app: &mut Moonglow, ui: &egui::Ui, view: &mut AreaView, response: &egui
         let down = ui.input(|i| app.keymap.pressed(i, Cmd::SurfaceBelow));
         let pointer = response.hover_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()));
         if (up || down)
-            && view.ghost_shown.is_some()
-            && let Some(at) = pointer.and_then(|pos| view.put_down_at(pos))
+            && let Some(kind) = view.ghost_shown.as_ref().map(|o| o.kind)
+            && let Some(at) = pointer.and_then(|pos| view.put_down_at(pos, kind))
         {
             step_ghost(app, view, at, up);
         }
@@ -6797,7 +6845,7 @@ fn input(app: &mut Moonglow, ui: &egui::Ui, view: &mut AreaView, response: &egui
             view.pasting = false;
         } else if response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
-            && let Some(at) = view.area_point(pos)
+            && let Some(at) = app.object_clip.as_ref().and_then(|clip| paste_point(view, clip, pos))
         {
             paste_at(app, view, at);
             view.pasting = false;
@@ -6976,7 +7024,7 @@ fn input(app: &mut Moonglow, ui: &egui::Ui, view: &mut AreaView, response: &egui
                         app.palette.selected = None;
                     }
                 }
-            } else if let Some(at) = view.placed_at(pos) {
+            } else if let Some(at) = view.placed_at(pos, kind) {
                 place(app, view, key, at, view.ghost_turn, &[]);
                 if !shift {
                     app.palette.selected = None;
@@ -7778,7 +7826,7 @@ fn drop_blueprint(app: &mut Moonglow, view: &mut AreaView, response: &egui::Resp
         if let Some(door) = pointer.and_then(|pos| door_at(view, pos, off)) {
             place_door(app, view, key, door);
         }
-    } else if let Some(at) = pointer.and_then(|pos| view.placed_at(pos)) {
+    } else if let Some(at) = pointer.and_then(|pos| view.placed_at(pos, kind)) {
         place(app, view, key, at, view.ghost_turn, &[]);
     }
     // Placed, as a click places it: the palette's choice is let go (with
@@ -7826,7 +7874,9 @@ fn drop_appearance(
     use mg_module::instances::Placement;
     let pointer = response.ctx.input(|i| i.pointer.latest_pos());
     // (Where its ghost showed it: onto objects, stepped by Page Up and Down.)
-    let Some(at) = pointer.and_then(|pos| view.placed_at(pos)) else { return };
+    let Some(at) = pointer.and_then(|pos| view.placed_at(pos, ObjectKind::Placeable)) else {
+        return;
+    };
     let placement = Placement { position: at.to_array(), rotation: view.ghost_turn };
     let Some(item) = appearance_item(app, dragged, placement) else { return };
     let what = format!("Place {}", dragged.name);
@@ -8157,7 +8207,7 @@ fn ghost(app: &mut Moonglow, ui: &egui::Ui, view: &mut AreaView) -> Option<mg_ar
             DoorAt::Free { at, .. } => (at, None),
         }
     } else {
-        (view.placed_at(pos)?, None)
+        (view.placed_at(pos, kind)?, None)
     };
     // (Read again after the module changes too: the blueprint edited while
     // it is the brush looks as it does now.)
@@ -8597,6 +8647,26 @@ fn copy_selection(app: &mut Moonglow, view: &AreaView) -> Option<ObjectClip> {
     Some(ObjectClip { objects, anchor })
 }
 
+/// Whether the position line shows the height a placeable would be
+/// placed at (on a lake, its drawn water) rather than the ground under
+/// the pointer: while a placeable is about to be placed where the
+/// pointer is, from the palette (`ghost`, the kind of its ghost), by a
+/// paste (`paste`, the kind of the clip's first object), or by Paint
+/// (`paint`, placeables chosen). With nothing to place, it reports the
+/// ground (the walkmesh) the pointer is over.
+fn readout_afloat(ghost: Option<ObjectKind>, paste: Option<ObjectKind>, paint: bool) -> bool {
+    ghost == Some(ObjectKind::Placeable) || paste == Some(ObjectKind::Placeable) || paint
+}
+
+/// Where a paste with the pointer at `pos` puts its first object: the
+/// area's point there, on a lake's drawn water where that object is a
+/// placeable ([`AreaView::afloat_at`]).
+fn paste_point(view: &AreaView, clip: &ObjectClip, pos: Pos2) -> Option<Vec3> {
+    let at = view.area_point(pos)?;
+    let placeable = clip.objects.first().is_some_and(|(o, _, _)| o.kind == ObjectKind::Placeable);
+    Some(if placeable { view.afloat_at(pos, at) } else { at })
+}
+
 /// Where each copied object would stand with the first at `at` (the ground
 /// under the pointer), and how it would be turned: the same places around
 /// it, the same heights above the ground (outlines at their own), all
@@ -8622,7 +8692,11 @@ fn pasted_places(view: &AreaView, clip: &ObjectClip, at: Vec3) -> Vec<(Vec3, f32
             if o.kind.has_outline() {
                 return (xy.extend(o.position.z), r);
             }
-            let ground = view.ground.as_ref().and_then(|g| g.height(xy, at.z));
+            let ground = view.ground.as_ref().and_then(|g| {
+                let z = g.height(xy, at.z)?;
+                // (A placeable on a lake's drawn water, not its bed.)
+                Some(if o.kind == ObjectKind::Placeable { g.afloat(xy, z) } else { z })
+            });
             let p = xy.extend(ground.unwrap_or(at.z) + lift);
             let hook = hooks.filter(|_| o.kind == ObjectKind::Door).and_then(|m| {
                 let free = |h: &&mg_area::DoorHook| !taken.contains(&h.position);
@@ -9043,11 +9117,17 @@ fn drop_to_ground(app: &mut Moonglow, view: &AreaView) {
                 let by = z - low.z;
                 return (by.abs() > 1e-4).then_some((i, o.position + Vec3::Z * by, o.rotation));
             }
-            // The ground below it, else the nearest.
+            // The ground below it, else the nearest; for a placeable, a
+            // lake's drawn water below it too.
             let xy = o.position.truncate();
-            let z = ground
-                .height(xy, o.position.z - 0.01)
-                .or_else(|| ground.height(xy, o.position.z))?;
+            let z = match o.kind {
+                ObjectKind::Placeable => ground
+                    .floor_under_afloat(xy, o.position.z, 0.01)
+                    .or_else(|| Some(ground.afloat(xy, ground.height(xy, o.position.z)?)))?,
+                _ => ground
+                    .height(xy, o.position.z - 0.01)
+                    .or_else(|| ground.height(xy, o.position.z))?,
+            };
             ((z - o.position.z).abs() > 1e-4).then_some((i, xy.extend(z), o.rotation))
         })
         .collect();
@@ -9225,6 +9305,7 @@ fn context_menu(app: &mut Moonglow, view: &mut AreaView, ui: &mut egui::Ui) {
             mg_uikit::menu_note(ui, format!("{why}: read-only here"));
             preview_item(app, view, ui, single);
             find_item(app, view, ui, single);
+            destination_items(app, view, ui, single);
             if let Some(t) = view.menu_tile {
                 crate::swaps::menu_items(view, ui, t);
             }
@@ -9301,6 +9382,26 @@ fn find_item(
     }
 }
 
+/// Go to Destination and Go to What Leads Here, for one placed door,
+/// trigger or waypoint (`destination`): they only look, so a read-only
+/// area's menu has them too.
+fn destination_items(
+    app: &mut Moonglow,
+    view: &AreaView,
+    ui: &mut egui::Ui,
+    single: Option<(ObjectKind, usize)>,
+) {
+    let Some((kind, index)) = single else { return };
+    if !matches!(kind, ObjectKind::Door | ObjectKind::Trigger | ObjectKind::Waypoint) {
+        return;
+    }
+    let Some(links) = crate::destination::links(app) else { return };
+    let object = mg_edit::transition::Placed::new(view.area, kind, index);
+    if let Some(to) = crate::destination::menu_items(ui, &links, object) {
+        crate::destination::go(app, to);
+    }
+}
+
 /// The context menu's items of an area that may be changed, Properties
 /// aside: the tile's, the selection's, where it was opened, the plugins'.
 fn editing_items(
@@ -9330,6 +9431,7 @@ fn editing_items(
     }
     preview_item(app, view, ui, single);
     find_item(app, view, ui, single);
+    destination_items(app, view, ui, single);
     let any = !view.selection.is_empty();
     let start = view.start_is_selected().then(|| start_location(app, view.area)).flatten();
     // (Adjust Location…, the start location's too, at the top as in
@@ -9716,6 +9818,17 @@ fn editing_items(
         app.blueprint_pages.insert((view.git(), path.clone()), "Inventory");
         app.actions.push(Action::OpenTab(crate::Tab::Instance { area: view.area, path }));
         ui.close();
+    }
+    // (As it is placed: its own colors and parts, as a blueprint of it.)
+    if let Some((kind, index)) = single.filter(|(k, _)| {
+        matches!(
+            k,
+            ObjectKind::Creature | ObjectKind::Item | ObjectKind::Placeable | ObjectKind::Door
+        )
+    }) {
+        let path = mg_edit::GffPath::root().item(kind.list(), index);
+        let source = crate::model_view::Source::Instance { area: view.area, path };
+        crate::open_in_viewer::menu_row_for(app, ui, source);
     }
     // What is selected kept to place again: a blueprint of one (in the
     // palette, or in an archive for another module), a prefab of them.
@@ -10518,7 +10631,12 @@ const SUNK: f32 = 1.0;
 /// was set so by hand ([`mg_area::LIFTED`], [`hand_lift_edit`]): it keeps
 /// it (the owner's ruling on review 5.16's AV4).
 fn lift_over(ground: Option<&Ground>, o: &mg_area::AreaObject) -> Option<f32> {
-    let floor = ground?.floor_under(o.position.truncate(), o.position.z, SUNK)?;
+    let (g, xy) = (ground?, o.position.truncate());
+    // (A placeable stands on a lake's drawn water as on a floor.)
+    let floor = match o.kind {
+        ObjectKind::Placeable => g.floor_under_afloat(xy, o.position.z, SUNK)?,
+        _ => g.floor_under(xy, o.position.z, SUNK)?,
+    };
     let lift = o.position.z - floor;
     Some(match o.kind {
         ObjectKind::Creature => 0.0,
@@ -10846,6 +10964,17 @@ fn clock_of(seconds: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_position_line_is_afloat_only_while_a_placeable_is_to_be_placed() {
+        use super::{ObjectKind as K, readout_afloat};
+        assert!(!readout_afloat(None, None, false), "nothing to place: the ground");
+        assert!(readout_afloat(Some(K::Placeable), None, false), "a palette ghost");
+        assert!(readout_afloat(None, Some(K::Placeable), false), "a paste");
+        assert!(readout_afloat(None, None, true), "Paint");
+        assert!(!readout_afloat(Some(K::Creature), None, false), "a creature: the walkmesh");
+        assert!(!readout_afloat(None, Some(K::Waypoint), false), "a waypoint first");
+    }
+
     use super::*;
 
     /// The grid as 5.18.0 drew it (its \`grid_lines\` copied, the tiles

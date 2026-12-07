@@ -72,6 +72,7 @@ pub mod nui_names {
         BUILD, BUILD_STATE, EXPORT, HOW_TO_OPEN, IMPORT, INTERACT, NUI_HEADER, PAGE, RESET, VIEW,
     };
 }
+pub mod open_in_viewer;
 pub mod open_tabs;
 pub mod pipelines_kept;
 /// NUI windows drawn off the screen: `mg nui render` and `mg nui layout`.
@@ -80,6 +81,7 @@ pub mod nui_render {
         Area, Element, Error, Layout, Look, Options, Picture, Window, layout, render,
     };
 }
+mod destination;
 pub mod layers;
 pub mod nwsync_content_view;
 pub mod nwsync_view;
@@ -93,10 +95,12 @@ pub mod palette_view;
 pub mod param_sets;
 pub mod plugin_events;
 pub mod plugin_kinds;
+mod plugin_pages;
 pub mod plugins;
 pub mod prefabs;
 pub mod problems;
 mod project_commands;
+pub mod project_fields;
 pub mod properties_panel;
 pub mod quick_open;
 pub mod recovery;
@@ -387,6 +391,9 @@ pub enum Action {
         kind: mg_area::ObjectKind,
         index: usize,
     },
+    /// Open in Moonglow Viewer: the item's scratch folder written and the
+    /// Viewer started on it (`open_in_viewer::open`).
+    OpenInViewer(model_view::Source),
     Export(ExportDraft),
     ImportDialog,
     /// File › Import Files…: files picked, into Import Resources.
@@ -442,6 +449,10 @@ pub enum Action {
         /// The values of the fields of the panel it is run from, by field
         /// id (`ctx.values`; API 0.9): empty from anywhere else.
         values: std::collections::BTreeMap<String, serde_json::Value>,
+        /// From a page of Properties (API 0.15): its `ctx.open`, what the
+        /// page shows (the first, and each of several edited together),
+        /// not what is in front. `None` from anywhere else.
+        open: Option<(mg_plugin::Selected, Vec<mg_plugin::Selected>)>,
     },
     /// Runs a plugin's exporter, importer or wizard (API 0.6), or shows
     /// its panel (or, shown, closes it).
@@ -1377,6 +1388,10 @@ pub struct Moonglow {
     /// Where the game's shaders, compiled, are kept from one session to the
     /// next (in the user's cache folder); `None`: compiled each session.
     pub shader_cache_dir: Option<PathBuf>,
+    /// Open in Moonglow Viewer: where the Viewer is looked for, what was
+    /// found, and where the scratch folders go (the window gives it the
+    /// machine's environment and the cache folder; tests their own).
+    pub viewer: open_in_viewer::ViewerLink,
     /// Where each module's pipelines of the game's programs are kept, to
     /// be made again as it opens (a file a module, in the user's cache
     /// folder: [`pipelines_kept`]); `None`: not kept.
@@ -1397,6 +1412,9 @@ pub struct Moonglow {
     /// The module's tags, area by area, for the paste's and Setup Store's
     /// checks ([`tag_clash::view`]).
     pub(crate) tag_cache: mg_module::tags::TagCache,
+    /// The module's doors, triggers and waypoints as transitions see them
+    /// (Go to Destination), kept until the module changes.
+    pub(crate) destination_links: Option<std::sync::Arc<destination::Links>>,
     /// The Builder Code window (Edit › Builder Code…): the code typed.
     pub builder_code: Option<builder_code::Draft>,
     /// The script editor's code navigation and errors as you type.
@@ -2099,12 +2117,14 @@ impl Moonglow {
             open_tabs_dir: None,
             open_tabs: Default::default(),
             shader_cache_dir: None,
+            viewer: Default::default(),
             pipelines_dir: None,
             pipelines_kept: Default::default(),
             rename: None,
             copy_as: None,
             tag_clash: None,
             tag_cache: Default::default(),
+            destination_links: None,
             builder_code: None,
             placeable_gallery: None,
             gallery_textures: Default::default(),
@@ -2383,6 +2403,7 @@ impl Moonglow {
         // (From the start, so that it has a module opened at once.)
         trace::set(trace::wanted(!settings.no_debug_log));
         app.settings = settings;
+        app.find_viewer();
         app
     }
 
@@ -6286,6 +6307,7 @@ impl Moonglow {
             Action::ExportConversations { keys, format } => self.export_conversations(keys, format),
             Action::ExportAreaFiles(area) => model_view::export_area_files(self, area),
             Action::ExportObject { area, kind, index } => self.run_export_object(area, kind, index),
+            Action::OpenInViewer(source) => open_in_viewer::open(self, &source),
             Action::FinishPluginApply => self.finish_plugin_apply(),
             Action::FinishImport => self.finish_import(),
             Action::ApplySaveFix { plugin, label, cmd, then } => {
@@ -6342,7 +6364,11 @@ impl Moonglow {
                 draft.project_commands = project_commands::key_rows(self);
                 self.options = Some(draft);
             }
-            Action::ApplyOptions(draft) => self.apply_options(*draft),
+            Action::ApplyOptions(draft) => {
+                self.apply_options(*draft);
+                // (The Viewer looked for again, with the path OK set.)
+                self.find_viewer();
+            }
             Action::Save => {
                 if !self.refuse_save_under_hak()
                     && !claims::hold_save(self, Action::Save)
@@ -6677,8 +6703,8 @@ impl Moonglow {
                 _ => self.export_minimaps(areas, notes),
             },
             Action::StaticPlaceables(areas) => self.static_placeables(&areas),
-            Action::RunPluginCommand { plugin, command, selected, values } => {
-                self.run_plugin_command_with(&plugin, &command, selected, values);
+            Action::RunPluginCommand { plugin, command, selected, values, open } => {
+                self.run_plugin_command_open(&plugin, &command, selected, values, open);
             }
             Action::RunPluginEntry { kind, plugin, id } => {
                 self.run_plugin_entry(kind, &plugin, &id);
@@ -8494,6 +8520,7 @@ impl Moonglow {
                 command: asks.command.clone(),
                 selected,
                 values: Default::default(),
+                open: None,
             });
             return;
         }
