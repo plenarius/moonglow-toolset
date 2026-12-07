@@ -30,6 +30,9 @@ struct Ctx<'a> {
     factions: Vec<String>,
     actions: &'a mut Vec<Action>,
     buffers: &'a mut HashMap<egui::Id, String>,
+    /// The project's names for door, placeable, and creature fields
+    /// (`[fields.<type>]`), shown beside their GFF labels.
+    fields: std::sync::Arc<mg_module::project_file::FieldRules>,
 }
 
 /// The labels of the fields and lists a path goes through.
@@ -145,6 +148,7 @@ fn fields(app: &mut Moonglow, ui: &mut Ui, key: ResKey) {
     let Moonglow { ws, actions, buffers, game, .. } = app;
     let Some(ws) = ws else { return };
     let factions = faction_names(ws);
+    let project_fields = ws.module.project_file.fields.clone();
     let doc = match ws.doc(&key) {
         Ok(d) => d,
         Err(e) => {
@@ -158,7 +162,8 @@ fn fields(app: &mut Moonglow, ui: &mut Ui, key: ResKey) {
     });
     ui.separator();
     let file_type = doc.file_type_str();
-    let mut ctx = Ctx { key, file_type, game: game.as_deref(), factions, actions, buffers };
+    let game = game.as_deref();
+    let mut ctx = Ctx { key, file_type, game, factions, actions, buffers, fields: project_fields };
     egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
         // (A table of fields: rows 22 apart, a line between.)
         mg_uikit::table_rows(ui);
@@ -182,15 +187,25 @@ fn struct_ui(ctx: &mut Ctx<'_>, ui: &mut Ui, s: &Struct, path: &GffPath) {
     // it (`pc-faction`): said beside it.
     let pc_faction =
         object_at(&ctx.file_type, path).and_then(|k| mg_rules::objects::pc_faction(k, s));
+    // (The project's names for the fields of a door, placeable or
+    // creature: a blueprint's, an object's of an area's GIT, at their top
+    // level, in a struct, or a list's column.)
+    let path_labels = labels(path);
     egui::Grid::new(("gff", ctx.key, path.to_string())).num_columns(3).striped(true).show(
         ui,
         |ui| {
             for f in &s.fields {
                 let label = f.label.to_string_lossy();
                 let id = egui::Id::unique(("gff", ctx.key, path.to_string(), &label));
+                let project = crate::project_fields::gff_beside(
+                    &ctx.fields,
+                    &ctx.file_type,
+                    &path_labels,
+                    &label,
+                );
                 match &f.value {
                     Value::Struct(child) => {
-                        ui.label(&label);
+                        label_cell(ui, &label, project.as_deref());
                         ui.weak(format!("struct {}", child.id));
                         let child_path = path.field(&label);
                         egui::CollapsingHeader::new(format!("{} fields", child.fields.len()))
@@ -199,7 +214,7 @@ fn struct_ui(ctx: &mut Ctx<'_>, ui: &mut Ui, s: &Struct, path: &GffPath) {
                             .show(ui, |ui| struct_ui(ctx, ui, child, &child_path));
                     }
                     Value::List(items) => {
-                        ui.label(&label);
+                        label_cell(ui, &label, project.as_deref());
                         ui.weak("list");
                         egui::CollapsingHeader::new(format!("{} items", items.len()))
                             .icon(mg_uikit::collapsing_icon)
@@ -236,7 +251,7 @@ fn struct_ui(ctx: &mut Ctx<'_>, ui: &mut Ui, s: &Struct, path: &GffPath) {
                             });
                     }
                     v => {
-                        ui.label(&label);
+                        label_cell(ui, &label, project.as_deref());
                         ui.weak(v.field_type().json_name());
                         // What the number stands for: a row of a table
                         // (with the game's data), a faction, an animation,
@@ -276,6 +291,22 @@ fn struct_ui(ctx: &mut Ctx<'_>, ui: &mut Ui, s: &Struct, path: &GffPath) {
             }
         },
     );
+}
+
+/// A field's GFF label, and the project's name for it beside it, quieter
+/// (`project_fields::beside_label`).
+fn label_cell(ui: &mut Ui, label: &str, project: Option<&str>) {
+    match project {
+        Some(project) => {
+            ui.horizontal(|ui| {
+                ui.label(label);
+                ui.weak(project);
+            });
+        }
+        None => {
+            ui.label(label);
+        }
+    }
 }
 
 /// Beside an object's faction field of 0 (what Verify's `pc-faction`
@@ -383,6 +414,9 @@ fn value_ui(ctx: &mut Ctx<'_>, ui: &mut Ui, id: egui::Id, path: &GffPath, label:
                 if let Some(t) = ctx.loc_text(ui, id, &current) {
                     ctx.set(path, label, Value::LocString(with_edited_text(ls.clone(), &t)));
                 }
+                // (Named by the label: after a long talk-table string the
+                // box stands too far from it to be named by it.)
+                crate::widgets::name_node(ui, id, label);
             });
         }
         Value::Void(b) => {

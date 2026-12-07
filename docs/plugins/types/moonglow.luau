@@ -1,5 +1,5 @@
 --!strict
--- The types of Moonglow's plugin API, version 0.14, for editors that check
+-- The types of Moonglow's plugin API, version 0.15, for editors that check
 -- Luau (luau-lsp): point the alias "moonglow" at this file in a `.luaurc`
 -- in or above your plugin's folder, and `require("@moonglow")` is typed
 -- and completed:
@@ -517,7 +517,7 @@ export type LayerEntry = {
 
 local mg = {}
 
-mg.api = "0.14"
+mg.api = "0.15"
 -- The Layonara build's own API (nil elsewhere).
 mg.layonara_api = "2"
 
@@ -622,6 +622,15 @@ export type VarDescription = {
     min: number?,
     max: number?,
     runtime: boolean,
+    requires: { string },
+    default: string?,
+    -- Its field on Properties › Project Variables (API 0.15): shown
+    -- there, the kind of object whose tag it is, the resource type it
+    -- names, and the field's name.
+    form: boolean,
+    tag: string?,
+    resref: string?,
+    label: string?,
 }
 
 -- The project's described variables: a variable's description (of its

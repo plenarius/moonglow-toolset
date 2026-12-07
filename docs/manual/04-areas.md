@@ -3,7 +3,7 @@ type: Manual Page
 title: Areas
 description: Areas - the viewer's header and its popovers, minimaps and camera, selecting, arranging and placing objects, Setup Store, duplicate tags, claimed and protected areas, painting placeables, painting terrain, tiles, Area Properties, area sounds and making tilesets.
 tags: [manual, areas, terrain, tiles]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-06T05:14:52Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-07T03:55:57Z }
 ---
 
 # Areas
@@ -60,26 +60,46 @@ is in its tip) or in More:
 - Under 490 points, **Together** and **Onto Objects** move into More.
 - On a wide screen (a window from 2560 points wide), the popovers unfold
   into the row where it has room. They unfold from the left, and only
-  those that fit unfold. An area editor about 1700 points wide has room for all three popovers.
-  In the unfolded row:
+  those that fit unfold. An area editor about 1410 points wide has room
+  for all three popovers. Thus in a window 2560 points wide, all three
+  unfold. They stay unfolded when you select an object and the Right
+  Dock shows two columns. In the unfolded row:
   - **Day** and **Night** are side by side.
-  - **Lighting**, **Shadows**, **Fog**, **Player's light**, **Grid**,
-    **Minimap**, **Alignment guides**, **Traps**, **Walkmesh**, and
-    **Sound ranges** show with their words.
-  - **Fade Geometry** is a list.
+  - **Lighting**, **Shadows**, and **Fog** show with their words.
+  - An arrow is attached to the right side of **Lighting**. Click the
+    arrow to open the Lighting controls that are not on the row: the
+    kinds of shadows and their quality, **Player's light**, and **Fade
+    Geometry**.
   - Animations, Grass, Tile border, Sky, Shaders, and the three Audio
     switches are icon toggles.
+  - The Overlays switch is an icon, with an arrow attached to its right
+    side. Click the arrow to open **Subdivide**, **Ground walkmesh**, and
+    **Object walkmeshes**.
+  - After the arrow, the six overlays are one group of icons, in this
+    order: **Grid**, **Minimap**, **Alignment guides**, **Traps**,
+    **Walkmesh**, and **Sound ranges**. Put the pointer on an icon to
+    see its name and what it does.
+  - Hold or right-click **Grid** to choose its squares. Hold or
+    right-click **Walkmesh** to choose its walkmeshes.
+  - If the row becomes too short (for example, when you make a dock
+    wider), the popovers fold back into their buttons from the right end
+    of the row: first Audio, then Overlays, then Lighting.
+  - If you hide the Lighting switch, the arrow is an icon with a
+    chevron. If you hide all the controls that an arrow holds, the arrow
+    does not show.
 
 A popover opens under its button. It stays open while you check its
 rows. To close it, click outside it, click its button again, or press
 **Escape**. That Escape does nothing else: what you hold in the view
 stays in hand, and Moonglow does not press the Cancel of a window. The
-header yields to its width: first it gives up its words, then its
-controls, into its More.
+two arrows of the wide row open and close in the same way. To open an
+arrow with the keyboard, move the focus to it with **Tab** and press
+**Enter**. The header yields to its width: first it gives up its words,
+then its controls, into its More.
 
 To get the list of the header's controls, **Right-click** the header
-anywhere on it. The exceptions are the wide row's **Shadows** and
-**Walkmesh**, which open their own lists. The list shows each control
+anywhere on it. The exceptions are the wide row's **Shadows**,
+**Grid**, and **Walkmesh**, which open their own lists. The list shows each control
 with a check mark. Uncheck a control to hide it. Moonglow then hides it
 from the row, from its popover, and from the wide row alike. **Tools ›
 Options › Area › Header** has the same list. **Show All** checks all of
@@ -216,6 +236,8 @@ Under it are the shadows, the fog, and how the scene is drawn.
   and another click turns them on again as they were. Moonglow
   remembers what they were for the areas that you open after. If you hold the
   toggle a moment or right-click it, it shows the kinds to choose from.
+  The arrow at the right side of **Lighting** also holds the kinds and
+  the quality.
   - **Sun and moon shadows**: by day the sun's shadows, and at night the
     moon's.
     - They fall away from the sun, to the south-west. The game's sun
@@ -302,6 +324,8 @@ Under it are the shadows, the fog, and how the scene is drawn.
 - **Player's light**: in a dim area, the light that the game's player
   carries. Moonglow gives it to the module's start location. Thus the
   area looks about the start as it looks to a player who arrives there.
+  - In the wide row, it is not on the row. Click the arrow at the right
+    side of **Lighting** to find it.
   - In the game, every player carries a vision light. In a dim area, it
     is much of the light there is. In a dark area, it is nearly all of
     it.
@@ -332,7 +356,9 @@ Under it are the shadows, the fog, and how the scene is drawn.
   game to show a character behind them: roofs, upper walls, and trees'
   crowns. The black caps and strips under and beside these parts stay,
   as in Aurora. Use it to see and place what is under them. It is
-  Aurora's Environment › Fade Geometry. The choices are:
+  Aurora's Environment › Fade Geometry. In the wide row, it is not on
+  the row: click the arrow at the right side of **Lighting** to find it.
+  The choices are:
   - **Never**;
   - **Object Mode Only**: while you work on objects. This is not while
     Select Tiles is on or a terrain brush is chosen;
@@ -539,8 +565,9 @@ The overlays are:
   - The list shows the side of the squares: **10 m** (no subdivision),
     **5 m**, **2.5 m**, **2 m**, and **1 m**. The default is 10 m.
   - Subdivide is gray while **Grid** is off. It keeps its value.
-  - When the header is wide, **Grid** is a button on the header. Hold
-    it, or right-click it, to choose the squares.
+  - When the header is wide, **Grid** is an icon on the header. Hold
+    it, or right-click it, to choose the squares. The arrow at the right
+    side of the Overlays switch also holds **Subdivide**.
   - When the grid is subdivided, the tile lines are stronger and the
     lines of the squares are fainter. Thus you can still count tiles.
   - The squares lie flat at the ground level of each tile, as the tile
@@ -616,7 +643,9 @@ The overlays are:
     of their faces is. The game goes round a placeable's walkmesh of
     Dirt as it goes round one of Nonwalk.
   - The walkmeshes of the selection are brighter.
-  - In the wide row, they are one **Walkmesh** toggle. A click hides the
+  - In the wide row, the arrow at the right side of the Overlays switch
+    holds the two check boxes. On the row, they are one **Walkmesh**
+    toggle (an icon). A click hides the
     walkmeshes that are shown. If none is shown, a click shows the
     walkmeshes that you chose last (the ground's at first). If you hold
     it or right-click it, it shows the two to choose from. Each time
@@ -1373,6 +1402,50 @@ The menu has these items:
   - The menus of a placed object in the Outliner and in the module tree
     have it too.
   - Aurora has no such command.
+- **Go to Destination**: on one placed door or trigger that has a
+  destination tag (`LinkedTo`). It goes to the object that the
+  transition leads to. Moonglow finds that object as the game finds it:
+  - If **Destination is a** is **Door** (`LinkedToFlags` 1), it is the
+    door with that tag.
+  - If not, it is the waypoint with that tag. Setup Area Transition
+    gives a trigger the waypoint `WP_` and the trigger's tag, so a
+    transition to a trigger goes to that waypoint.
+  - Tags are compared as the game compares them: letter for letter, and
+    `WP_GATE` is not `wp_gate`.
+  - The object itself is never its own destination. Thus, two doors with
+    the same tag that both name that tag lead to each other, as Setup
+    Area Transition sets them up.
+  - The area of the object opens in its view, or comes to the front if
+    its view is open. The object is selected, and the camera frames it,
+    as Find Instance does. If the object is in the same area, the view
+    selects and frames it there.
+  - If more than one object has the tag, the item opens a list. A note
+    above the list says how many objects have the tag. Each line gives
+    the object's kind and area, and where it stands if two are in the
+    same area. The first line is the object that the game takes,
+    marked **(the game's)**. The game takes the object that it loads
+    last: the one placed later, or the one in the area that comes later
+    in the module's list of areas (see [Duplicate tags](#duplicate-tags)).
+    An area that the list does not name is not loaded by the game, so its
+    object is never the game's.
+  - If no object has the tag, the item is gray. Its tooltip says what is
+    missing, for example "No waypoint has the tag WP_GATE".
+- **Go to What Leads Here**: on one placed door, trigger, or waypoint.
+  It goes to the door or trigger whose transition leads to this object,
+  by the same rule.
+  - For a trigger, it finds what leads to the trigger's waypoint
+    (`WP_` and the trigger's tag).
+  - If two objects have the same tag, only the one that the game takes
+    is led to. For the other one, nothing leads here.
+  - If more than one door or trigger leads here, the item opens a list,
+    with a note that counts them.
+  - If nothing leads here, the item is gray.
+- Both items only look, so a read-only area has them too. The menus of
+  a placed object in the Outliner and in the module tree have them, after
+  Find in Palette. The Area Transition page of a placed door or trigger
+  has a **Go To** button beside its destination tag
+  ([Blueprints](05-blueprints.md#placeables-and-doors)). Aurora has no
+  such commands. (The owner's request.)
 - **Adjust Location…**: an exact position and bearing. For creatures,
   doors, items, and placeables that are not Static, it also has the
   visual transform that EE added (the model's scale, rotation, and
@@ -1806,6 +1879,53 @@ tile is changed (painted, replaced, Change Tileset, Resize Area),
 Moonglow removes only the doors that stand on the tile's own door hooks.
 A door that is placed freely stays where it is.
 
+### Water and tiles with no walkmesh
+
+**Water.** On a tile with water, a placeable goes on the surface of the
+water that you see. This applies when you place it from the palette,
+paste it, drag it, paint it, and when you use Drop to Ground (G). Aurora
+also places it there. The walkmesh of the water can be far below the
+surface. In a lake of Rural, the walkmesh is 3.4 m down and the water is
+1 m down. Without this rule, the placeable would stand on the bed of the
+lake, where you cannot see it.
+
+- Moonglow finds the water from the tile's model: a mesh whose texture
+  is shiny water (its TXI has `bumpmaptexture shinywater`). The 3D view
+  draws the same meshes as water. Moonglow uses the height of that
+  mesh. It does not use a fixed height.
+- This applies only to placeables. Creatures stand on the walkmesh,
+  because the game moves a creature onto ground that it can walk on.
+  Aurora does not save an area with a creature in an incorrect location.
+  Other objects (waypoints, items, sounds, and stores) also stay on the
+  walkmesh. The game keeps them where you put them.
+- If you drag a placeable from the water onto the grass, it stands on
+  the grass. If you drag it back, it floats on the water again.
+- The position line at the bottom left of the view shows the position
+  of the pointer (for example, `15.00, 15.00, -1.00`):
+  - When a placeable is ready to be placed (a copy from the palette, a
+    paste, or Paint with placeables chosen), the line shows the height
+    that Moonglow places the placeable at. On a lake, this is the height
+    of the water (-1.00 in Rural).
+  - When nothing is ready to be placed, the line shows the height of the
+    walkmesh under the pointer (-3.40, the bed of the lake in Rural). The
+    line then tells you about the ground itself, and nothing goes to
+    that height.
+
+**A tile with no walkmesh.** Some tiles have no model, or a model with
+no walkmesh (for example, a tile that a hak removes). There, Moonglow
+does this:
+
+- When you place, paste, or paint a placeable, it goes on the floor of
+  the tile, at the height of the tile.
+- When you drag an object there, it goes where you release it. It keeps
+  its height.
+- Aurora places and pastes nothing there. When you drag an object there,
+  or drag an object that stands off the area, Aurora moves it to the
+  corner of the area (0, 0). Moonglow does not move an object to the
+  corner.
+- Moonglow does this because the game keeps a placeable at its position
+  on such a tile. The game reads the ground there as grass.
+
 You draw triggers and encounters point by point. Click each corner, and
 double-click to close the outline. To draw a rectangle, follow these
 steps:
@@ -2220,10 +2340,25 @@ next time.
   take no scale, because the game draws them at their own size.
 - **Height** raises the placeables above the ground. Below 0, it sinks
   them: roots into a slope, rocks half buried.
-- Placeables go only on **walkable ground**. That is the walkable faces
-  of the walkmesh, which **Ground walkmesh** shows green. They go at the
-  level nearest to the level of the pointer. They do not go into water,
-  onto roofs, or inside walls.
+- A dab uses the ground of the same kind as the ground under the
+  center of the brush. **Ground walkmesh** shows the two kinds: walkable
+  faces are green, and the other faces are red.
+  - If the center is on walkable ground, the placeables go only on
+    walkable ground. At the foot of a wall, they stay on the street. They
+    do not go onto the roof or into the wall.
+  - If the center is on ground that is not walkable (rock, deep water),
+    the placeables go only on ground that is not walkable. On a shore,
+    a dab on the water stays on the water, and a dab on the grass stays
+    on the grass.
+  - If there is no walkmesh under the center (a tile with no model),
+    the placeables go on a flat plane at the height of the center.
+  - The placeables go at the level nearest to the level of the pointer.
+    The circle follows the same ground.
+- On water, the placeables go on the surface of the water that you
+  see, not on the walkmesh under it. For example, a lake of Rural has
+  its walkmesh 3.4 m down and its water 1 m down: the placeables float at
+  1 m down. The pointer and the circle are on the water too. See
+  [Water and tiles with no walkmesh](#water-and-tiles-with-no-walkmesh).
 - **Row** lays pieces end to end instead (floor tiles, a fence, a line of
   benches). Drag from where the row begins to where it ends. Each piece
   faces along the row. **Q** and **E** turn the pieces on the row.
@@ -2233,7 +2368,7 @@ next time.
   everything that sticks out of the model, so a small overlap can be what
   makes floors meet. When **Snap** is on, the row begins on the snapping
   grid. When **Turn** is on, its direction snaps to the snapping angle.
-  The row follows the ground, walkable or not, so a walkway can cross water. **Height** raises it. If several
+  The row follows the ground, walkable or not, so a walkway can cross water. On water, it is on the surface of the water. **Height** raises it. If several
   placeables are chosen, each piece is a random pick. The end of a row is
   ringed in green. A drag that begins at it (within a meter) continues
   from there. The first piece of the next leg is against the last piece
