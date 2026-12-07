@@ -18,6 +18,7 @@ use mg_uikit::Controls as _;
 use mg_uikit::scrolling::NestedScroll as _;
 
 use super::{Form, creature_lists, situated};
+use crate::project_fields::FieldShown;
 use crate::widgets::{commit_number, spin_number};
 use crate::{Action, Moonglow, Tab};
 
@@ -70,7 +71,11 @@ pub(super) fn page(f: &mut Form<'_>, ui: &mut Ui, page: &str) {
         ),
         "Advanced" => advanced(f, ui),
         "Visuals" => super::visuals::page(f, ui, true),
-        _ => f.memo(ui, "Comments", "Comment"),
+        _ => {
+            if let Some(shown) = f.field("Comments", "Comment") {
+                f.memo(ui, &shown.name, "Comment");
+            }
+        }
     }
 }
 
@@ -219,6 +224,21 @@ fn calculated_label(f: &Form<'_>, ui: &mut Ui) {
 const BASIC_SECTIONS: [&str; 5] =
     ["Identity", "Race and Appearance", "Palette", "Portrait", "Conversation"];
 
+/// The fields of each of [`BASIC_SECTIONS`] (Moonglow's name, GFF label).
+const BASIC_FIELDS: [&[(&str, &str)]; 5] = [
+    &[("First name", "FirstName"), ("Last name", "LastName"), ("Tag", "Tag")],
+    &[
+        ("Race", "Race"),
+        ("Appearance", "Appearance_Type"),
+        ("Phenotype", "Phenotype"),
+        ("Gender", "Gender"),
+        ("Sound set", "SoundSetFile"),
+    ],
+    &[("Challenge rating", "ChallengeRating"), ("Category", "PaletteID"), ("Faction", "FactionID")],
+    &[("Portrait", "PortraitId")],
+    &[("Conversation", "Conversation"), ("No interrupt", "Interruptable")],
+];
+
 fn basic(f: &mut Form<'_>, ui: &mut Ui) {
     // (Those with a name, as Aurora and the Creature Wizard list them: a
     // row without one is `DELETED`, `INVALID_RACE`, CEP's `CEP_RESERVED`.)
@@ -228,97 +248,95 @@ fn basic(f: &mut Form<'_>, ui: &mut Ui) {
     let phenotypes = f.choices("phenotype", Some("Name"), Some("Label"));
     let genders = f.choices("gender", Some("NAME"), Some("GENDER"));
     let key = f.key;
-    mg_uikit::form::FormColumns::new(f.id("utc-basic")).show(ui, BASIC_SECTIONS.len(), |ui, s| {
+    // (A section whose fields the project hides is left out, its heading
+    // too; Race and Appearance keeps Preview.)
+    let sections: Vec<usize> =
+        (0..BASIC_SECTIONS.len()).filter(|s| *s == 1 || f.any_shown(BASIC_FIELDS[*s])).collect();
+    mg_uikit::form::FormColumns::new(f.id("utc-basic")).show(ui, sections.len(), |ui, i| {
+        let s = sections[i];
         super::section(ui, BASIC_SECTIONS[s], ("utc-basic", key, s), |ui| match s {
             0 => {
-                for (text, what, label, last) in [
-                    ("First name", "First name", "FirstName", false),
-                    ("Last name", "Last name", "LastName", true),
-                ] {
-                    crate::widgets::field_label(ui, text);
-                    f.locstring_then(ui, what, label, |f, ui| {
-                        random_name_button(f, ui, what, label, last);
+                for (text, label, last) in
+                    [("First name", "FirstName", false), ("Last name", "LastName", true)]
+                {
+                    f.row(ui, text, label, |f, ui, name| {
+                        f.locstring_then(ui, name, label, |f, ui| {
+                            random_name_button(f, ui, name, label, last);
+                        });
                     });
-                    ui.end_row();
                 }
-                crate::widgets::field_label(ui, "Tag");
-                f.tag(ui, "Tag", "Tag");
-                ui.end_row();
+                f.row(ui, "Tag", "Tag", |f, ui, name| f.tag(ui, name, "Tag"));
             }
             1 => {
-                crate::widgets::field_label(ui, "Race");
-                f.choice(ui, "Race", "Race", &races, FieldType::Byte);
-                ui.end_row();
-                crate::widgets::field_label(ui, "Appearance");
-                super::row(ui, |ui| {
-                    let before = f.app.actions.len();
-                    f.appearance_choice(ui, "Appearance_Type", &appearances, FieldType::Word, true);
-                    if f.app.actions.len() > before
-                        && let Some(Action::Apply(mut set)) = f.app.actions.pop()
-                    {
-                        with_a_body(f.app, &mut set.edits);
-                        with_its_portrait(f.app, &mut set.edits);
-                        f.app.actions.push(Action::Apply(set));
-                    }
-                    f.gallery_button(ui, crate::appearance_gallery::Kind::Creature);
+                f.row(ui, "Race", "Race", |f, ui, name| {
+                    f.choice(ui, name, "Race", &races, FieldType::Byte);
                 });
-                ui.end_row();
+                f.row(ui, "Appearance", "Appearance_Type", |f, ui, _| {
+                    super::row(ui, |ui| {
+                        let before = f.app.actions.len();
+                        let what = "Appearance_Type";
+                        f.appearance_choice(ui, what, &appearances, FieldType::Word, true);
+                        if f.app.actions.len() > before
+                            && let Some(Action::Apply(mut set)) = f.app.actions.pop()
+                        {
+                            with_a_body(f.app, &mut set.edits);
+                            with_its_portrait(f.app, &mut set.edits);
+                            f.app.actions.push(Action::Apply(set));
+                        }
+                        f.gallery_button(ui, crate::appearance_gallery::Kind::Creature);
+                    });
+                });
                 f.model_warning(ui, mg_rules::ObjectKind::Creature);
-                crate::widgets::field_label(ui, "Phenotype");
-                f.choice(ui, "Phenotype", "Phenotype", &phenotypes, FieldType::Int);
-                ui.end_row();
-                crate::widgets::field_label(ui, "Gender");
-                f.choice(ui, "Gender", "Gender", &genders, FieldType::Byte);
-                ui.end_row();
+                f.row(ui, "Phenotype", "Phenotype", |f, ui, name| {
+                    f.choice(ui, name, "Phenotype", &phenotypes, FieldType::Int);
+                });
+                f.row(ui, "Gender", "Gender", |f, ui, name| {
+                    f.choice(ui, name, "Gender", &genders, FieldType::Byte);
+                });
                 // (Aurora has it on Advanced: here with the gender, as
                 // builders asked.)
-                crate::widgets::field_label(ui, "Sound set");
-                sound_set(f, ui);
-                ui.end_row();
+                f.row(ui, "Sound set", "SoundSetFile", |f, ui, _| sound_set(f, ui));
                 crate::widgets::field_label(ui, "");
                 situated::preview_button(f, ui);
                 ui.end_row();
             }
             2 => {
-                crate::widgets::field_label(ui, "Challenge rating");
-                rating_label(f, ui);
-                ui.end_row();
-                crate::widgets::field_label(ui, "Category");
-                f.category(ui, BlueprintKind::Creature);
-                ui.end_row();
-                // (Aurora has it on Advanced: here, as builders asked.)
-                crate::widgets::field_label(ui, "Faction");
-                super::row(ui, |ui| {
-                    situated::faction(f, ui, "Faction", "FactionID");
-                    if ui.small_button("Edit Factions").clicked() {
-                        f.app.actions.push(Action::OpenTab(Tab::Factions));
-                    }
+                f.row(ui, "Challenge rating", "ChallengeRating", |f, ui, _| rating_label(f, ui));
+                f.row(ui, "Category", "PaletteID", |f, ui, _| {
+                    f.category(ui, BlueprintKind::Creature);
                 });
-                ui.end_row();
+                // (Aurora has it on Advanced: here, as builders asked.)
+                f.row(ui, "Faction", "FactionID", |f, ui, name| {
+                    super::row(ui, |ui| {
+                        situated::faction(f, ui, name, "FactionID");
+                        if ui.small_button("Edit Factions").clicked() {
+                            f.app.actions.push(Action::OpenTab(Tab::Factions));
+                        }
+                    });
+                });
             }
-            3 => {
-                crate::widgets::field_label(ui, "Portrait");
-                situated::portrait(f, ui);
-                ui.end_row();
-            }
+            3 => f.row(ui, "Portrait", "PortraitId", |f, ui, _| situated::portrait(f, ui)),
             _ => {
-                crate::widgets::field_label(ui, "Conversation");
-                f.conversation(ui);
-                ui.end_row();
-                crate::widgets::field_label(ui, "");
-                f.mark_mixed(ui, "Interruptable");
-                let mut no_interrupt = f.root.integer("Interruptable").unwrap_or(1) == 0;
-                if ui.check_box(&mut no_interrupt, "No interrupt").changed() {
-                    let v = i64::from(!no_interrupt);
-                    f.set_int("No interrupt", "Interruptable", v, FieldType::Byte);
+                f.row(ui, "Conversation", "Conversation", |f, ui, _| f.conversation(ui));
+                if let Some(shown) = f.field("No interrupt", "Interruptable") {
+                    crate::widgets::field_label(ui, "");
+                    f.mark_mixed(ui, "Interruptable");
+                    let mut no_interrupt = f.root.integer("Interruptable").unwrap_or(1) == 0;
+                    if shown.tipped(ui.check_box(&mut no_interrupt, shown.name.as_str())).changed()
+                    {
+                        let v = i64::from(!no_interrupt);
+                        f.set_int(&shown.name, "Interruptable", v, FieldType::Byte);
+                    }
+                    ui.end_row();
                 }
-                ui.end_row();
             }
         });
     });
     // (The description across the page, under the columns.)
-    ui.add_space(mg_uikit::form::SECTIONS_GAP);
-    f.locstring_memo(ui, "Description", "Description");
+    if let Some(shown) = f.field("Description", "Description") {
+        ui.add_space(mg_uikit::form::SECTIONS_GAP);
+        f.locstring_memo(ui, &shown.name, "Description");
+    }
 }
 
 /// The dice after a name: a random name from the race's letter tables.
@@ -359,6 +377,19 @@ fn statistics(f: &mut Form<'_>, ui: &mut Ui) {
         |ui, s| {
             match order[s] {
                 0 => {
+                    let names = [
+                        "Strength",
+                        "Dexterity",
+                        "Constitution",
+                        "Intelligence",
+                        "Wisdom",
+                        "Charisma",
+                    ];
+                    let fields: Vec<(&str, &str)> = names.into_iter().zip(ABILITIES).collect();
+                    // (Each hidden by the project: the section left out.)
+                    if !f.any_shown(&fields) {
+                        return;
+                    }
                     crate::widgets::section_heading(ui, "Ability Scores");
                     // (In a narrow room, the Properties panel's: the total and its bonus
                     // in one column, "12 (+1)", the racial modifier in its tip.)
@@ -376,29 +407,22 @@ fn statistics(f: &mut Form<'_>, ui: &mut Ui) {
                                 ui.strong(*h);
                             }
                             ui.end_row();
-                            let names = [
-                                "Strength",
-                                "Dexterity",
-                                "Constitution",
-                                "Intelligence",
-                                "Wisdom",
-                                "Charisma",
-                            ];
-                            for (i, (name, label)) in names.iter().zip(ABILITIES).enumerate() {
-                                crate::widgets::field_label(ui, *name);
-                                f.spin(ui, name, label, 3..=100);
-                                let (racial, total) = (signed(stats.racial[i]), stats.totals[i]);
-                                let bonus = signed(modifier(total));
-                                if narrow {
-                                    ui.label(format!("{total} ({bonus})")).on_hover_text(format!(
-                                        "Racial modifier {racial}, bonus {bonus}"
-                                    ));
-                                } else {
-                                    ui.label(racial);
-                                    ui.label(total.to_string());
-                                    ui.label(bonus);
-                                }
-                                ui.end_row();
+                            for (i, (text, label)) in fields.iter().enumerate() {
+                                f.row(ui, text, label, |f, ui, name| {
+                                    f.spin(ui, name, label, 3..=100);
+                                    let (racial, total) =
+                                        (signed(stats.racial[i]), stats.totals[i]);
+                                    let bonus = signed(modifier(total));
+                                    if narrow {
+                                        ui.label(format!("{total} ({bonus})")).on_hover_text(
+                                            format!("Racial modifier {racial}, bonus {bonus}"),
+                                        );
+                                    } else {
+                                        ui.label(racial);
+                                        ui.label(total.to_string());
+                                        ui.label(bonus);
+                                    }
+                                });
                             }
                         });
                 }
@@ -407,11 +431,11 @@ fn statistics(f: &mut Form<'_>, ui: &mut Ui) {
                     super::form_grid(ui, ("utc-ac", f.key)).labels().spacing([16.0, 4.0]).show(
                         ui,
                         |ui| {
-                            crate::widgets::field_label(ui, "Natural AC");
                             // (Aurora takes up to 1000 here, more than the byte the file
                             // keeps; a byte is the most that is kept.)
-                            f.spin(ui, "Natural AC", "NaturalAC", 0..=255);
-                            ui.end_row();
+                            f.row(ui, "Natural AC", "NaturalAC", |f, ui, name| {
+                                f.spin(ui, name, "NaturalAC", 0..=255);
+                            });
                             for (label, v) in [
                                 ("Base", "10".to_string()),
                                 ("Dexterity bonus", signed(stats.ac_dex)),
@@ -430,32 +454,38 @@ fn statistics(f: &mut Form<'_>, ui: &mut Ui) {
                     super::form_grid(ui, ("utc-hp", f.key)).labels().spacing([16.0, 4.0]).show(
                         ui,
                         |ui| {
-                            crate::widgets::field_label(ui, "Base hit points");
-                            // The current hit points follow the base.
-                            f.mark_mixed(ui, "HitPoints");
-                            if let Some(v) = spin_number(ui, f.int("HitPoints"), 1..=10_000) {
-                                f.set_many(
-                                    "Hit points",
-                                    &[
-                                        ("HitPoints", v, FieldType::Short),
-                                        ("CurrentHitPoints", v, FieldType::Short),
-                                    ],
-                                );
-                            }
-                            ui.end_row();
+                            // The current hit points follow the base (and are
+                            // hidden or named with it).
+                            f.row(ui, "Base hit points", "HitPoints", |f, ui, name| {
+                                f.mark_mixed(ui, "HitPoints");
+                                if let Some(v) = spin_number(ui, f.int("HitPoints"), 1..=10_000) {
+                                    f.set_many(
+                                        name,
+                                        &[
+                                            ("HitPoints", v, FieldType::Short),
+                                            ("CurrentHitPoints", v, FieldType::Short),
+                                        ],
+                                    );
+                                }
+                            });
                             crate::widgets::field_label(ui, "Hit point bonuses");
                             ui.label(signed(stats.hp_bonus));
                             ui.end_row();
                             crate::widgets::field_label(ui, "Total hit points");
                             ui.label(stats.max_hit_points.to_string());
                             ui.end_row();
-                            crate::widgets::field_label(ui, "Movement rate");
-                            f.choice(ui, "Movement rate", "WalkRate", &speeds, FieldType::Int);
-                            ui.end_row();
+                            f.row(ui, "Movement rate", "WalkRate", |f, ui, name| {
+                                f.choice(ui, name, "WalkRate", &speeds, FieldType::Int);
+                            });
                         },
                     );
                 }
                 _ => {
+                    let saves =
+                        [("Fortitude", "fortbonus"), ("Reflex", "refbonus"), ("Will", "willbonus")];
+                    if !f.any_shown(&saves) {
+                        return;
+                    }
                     crate::widgets::section_heading(ui, "Saves");
                     // (Narrow: the base and the modifier in the total's tip.)
                     let narrow = super::narrow(ui);
@@ -470,32 +500,27 @@ fn statistics(f: &mut Form<'_>, ui: &mut Ui) {
                             ui.strong(*h);
                         }
                         ui.end_row();
-                        for (i, (name, label)) in [
-                            ("Fortitude", "fortbonus"),
-                            ("Reflex", "refbonus"),
-                            ("Will", "willbonus"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            crate::widgets::field_label(ui, name);
-                            if !narrow {
-                                ui.label(stats.saves_base[i].to_string());
-                                ui.label(signed(stats.saves_modifier[i]));
-                            }
-                            // (To 250, as Aurora; below 0, which Aurora's field doesn't
-                            // go, for the penalties files have.)
-                            f.mark_mixed(ui, label);
-                            if let Some(v) = spin_number(ui, f.int(label), -100..=250) {
-                                f.set_int(name, label, v, FieldType::Short);
-                            }
-                            let base = (stats.saves_base[i], signed(stats.saves_modifier[i]));
-                            let total = ui.label(stats.saves[i].to_string());
-                            if narrow {
-                                total
-                                    .on_hover_text(format!("Base {}, modifier {}", base.0, base.1));
-                            }
-                            ui.end_row();
+                        for (i, (text, label)) in saves.into_iter().enumerate() {
+                            f.row(ui, text, label, |f, ui, name| {
+                                if !narrow {
+                                    ui.label(stats.saves_base[i].to_string());
+                                    ui.label(signed(stats.saves_modifier[i]));
+                                }
+                                // (To 250, as Aurora; below 0, which Aurora's field doesn't
+                                // go, for the penalties files have.)
+                                f.mark_mixed(ui, label);
+                                if let Some(v) = spin_number(ui, f.int(label), -100..=250) {
+                                    f.set_int(name, label, v, FieldType::Short);
+                                }
+                                let base = (stats.saves_base[i], signed(stats.saves_modifier[i]));
+                                let total = ui.label(stats.saves[i].to_string());
+                                if narrow {
+                                    total.on_hover_text(format!(
+                                        "Base {}, modifier {}",
+                                        base.0, base.1
+                                    ));
+                                }
+                            });
                         }
                     });
                 }
@@ -653,29 +678,27 @@ fn appearance_fields(f: &mut Form<'_>, ui: &mut Ui, game: &GameData, prefix: Opt
     let wings = f.choices("wingmodel", None, Some("LABEL"));
     let tails = f.choices("tailmodel", None, Some("LABEL"));
     super::form_grid(ui, ("utc-extras", f.key)).spacing([12.0, 6.0]).show(ui, |ui| {
-        crate::widgets::field_label(ui, "Wings");
-        f.choice(ui, "Wings", "Wings_New", &wings, FieldType::Dword);
-        ui.end_row();
-        crate::widgets::field_label(ui, "Tail");
-        f.choice(ui, "Tail", "Tail_New", &tails, FieldType::Dword);
-        ui.end_row();
+        for (text, label, list) in [("Wings", "Wings_New", &wings), ("Tail", "Tail_New", &tails)] {
+            f.row(ui, text, label, |f, ui, name| f.choice(ui, name, label, list, FieldType::Dword));
+        }
         for (text, label, palette) in [
             ("Skin color", "Color_Skin", "pal_skin01"),
             ("Hair color", "Color_Hair", "pal_hair01"),
             ("Tattoo 1 color", "Color_Tattoo1", "pal_tattoo01"),
             ("Tattoo 2 color", "Color_Tattoo2", "pal_tattoo01"),
         ] {
-            crate::widgets::field_label(ui, text);
-            f.palette_color(ui, game, text, label, palette);
-            ui.end_row();
+            f.row(ui, text, label, |f, ui, name| f.palette_color(ui, game, name, label, palette));
         }
-        if f.is_instance() {
-            super::scale::row(f, ui);
+        if super::scale::row(f, ui) {
             ui.end_row();
         }
     });
     super::scale::note(f, ui);
     let Some(prefix) = prefix else { return };
+    let parts: Vec<(&str, &str)> = BODY_PARTS.iter().map(|(t, l, _)| (*t, *l)).collect();
+    if !f.any_shown(&parts) {
+        return;
+    }
     ui.add_space(crate::widgets::SECTION_GAP);
     crate::widgets::section_heading(ui, "Body Parts");
     let parts_choices: std::sync::Arc<Vec<Vec<mg_rules::Choice>>> = super::kept_for_key(
@@ -706,12 +729,13 @@ fn appearance_fields(f: &mut Form<'_>, ui: &mut Ui, game: &GameData, prefix: Opt
     super::form_grid(ui, ("utc-parts", f.key)).spacing([12.0, 4.0]).show(ui, |ui| {
         for ((text, label, _), choices) in BODY_PARTS.into_iter().zip(parts_choices.iter()) {
             let current = part_number(&f.root, label).unwrap_or(0);
-            crate::widgets::field_label(ui, text);
-            f.mark_mixed(ui, label);
-            if let Some(v) = situated::pick_part(ui, f.picks(), label, choices, current, 220.0) {
-                super::item::set_part(f, text, &[label], v);
-            }
-            ui.end_row();
+            f.row(ui, text, label, |f, ui, name| {
+                f.mark_mixed(ui, label);
+                if let Some(v) = situated::pick_part(ui, f.picks(), label, choices, current, 220.0)
+                {
+                    super::item::set_part(f, name, &[label], v);
+                }
+            });
         }
     });
 }
@@ -746,65 +770,127 @@ fn classes(f: &mut Form<'_>, ui: &mut Ui) {
     // Alignment: a preset, and the two axes (WideCreature's sections:
     // Alignment, Classes, Associates).
     let (ge, lc) = (f.int("GoodEvil"), f.int("LawfulChaotic"));
-    super::section(ui, "Alignment", ("utc-alignment", key), |ui| {
-        crate::widgets::field_label(ui, "Alignment");
-        let shown = ALIGNMENTS
-            .iter()
-            .find(|(_, g, l)| *g == ge && *l == lc)
-            .map_or_else(|| "(custom)".to_string(), |(n, _, _)| (*n).to_string());
-        // (A custom alignment is none of them: the arrows go to the first.)
-        let mut pick = (ge, lc);
-        let presets = ALIGNMENTS.map(|(_, g, l)| (g, l));
-        crate::widgets::dropdown(("utc-align", key)).selected_text(shown).show(
-            ui,
-            &mut pick,
-            &presets,
-            |p| ALIGNMENTS.iter().find(|a| (a.1, a.2) == *p).map_or("", |a| a.0),
-        );
-        if pick != (ge, lc) {
-            let (g, l) = pick;
-            f.set_many(
-                "Alignment",
-                &[("GoodEvil", g, FieldType::Byte), ("LawfulChaotic", l, FieldType::Byte)],
+    let axes = [("Good–Evil", "GoodEvil"), ("Lawful–Chaotic", "LawfulChaotic")];
+    // (The presets set both axes: the section shown while either is.)
+    let axes_shown = f.any_shown(&axes);
+    if axes_shown {
+        super::section(ui, "Alignment", ("utc-alignment", key), |ui| {
+            crate::widgets::field_label(ui, "Alignment");
+            let shown = ALIGNMENTS
+                .iter()
+                .find(|(_, g, l)| *g == ge && *l == lc)
+                .map_or_else(|| "(custom)".to_string(), |(n, _, _)| (*n).to_string());
+            // (A custom alignment is none of them: the arrows go to the first.)
+            let mut pick = (ge, lc);
+            let presets = ALIGNMENTS.map(|(_, g, l)| (g, l));
+            crate::widgets::dropdown(("utc-align", key)).selected_text(shown).show(
+                ui,
+                &mut pick,
+                &presets,
+                |p| ALIGNMENTS.iter().find(|a| (a.1, a.2) == *p).map_or("", |a| a.0),
             );
+            if pick != (ge, lc) {
+                let (g, l) = pick;
+                f.set_many(
+                    "Alignment",
+                    &[("GoodEvil", g, FieldType::Byte), ("LawfulChaotic", l, FieldType::Byte)],
+                );
+            }
+            ui.end_row();
+            for (text, label) in axes {
+                f.row(ui, text, label, |f, ui, name| f.number(ui, name, label, 0..=100));
+            }
+        });
+        ui.add_space(mg_uikit::form::SECTIONS_GAP);
+    }
+    if f.list_heading(ui, "Classes", "ClassList") {
+        let cols = ClassColumns::of(f);
+        if f.several() {
+            classes_together(f, ui, &cols, &all, &domains, &schools, &class_int);
+        } else {
+            class_list(f, ui, &cols, &list, &all, &domains, &schools, &class_int);
         }
-        ui.end_row();
-        crate::widgets::field_label(ui, "Good–Evil");
-        f.number(ui, "Good-evil", "GoodEvil", 0..=100);
-        ui.end_row();
-        crate::widgets::field_label(ui, "Lawful–Chaotic");
-        f.number(ui, "Lawful-chaotic", "LawfulChaotic", 0..=100);
-        ui.end_row();
-    });
-    ui.add_space(mg_uikit::form::SECTIONS_GAP);
-    crate::widgets::section_heading(ui, "Classes");
-    if f.several() {
-        classes_together(f, ui, &all, &domains, &schools, &class_int);
-    } else {
-        class_list(f, ui, &list, &all, &domains, &schools, &class_int);
+        if ui
+            .add_enabled(!f.several(), egui::Button::new("Levelup Wizard…"))
+            .on_hover_text("Level the creature up by its classes' packages")
+            .on_disabled_hover_text("It levels one creature up at a time")
+            .clicked()
+        {
+            crate::levelup_view::open(f.app, key, base);
+        }
+        ui.add_space(mg_uikit::form::SECTIONS_GAP);
     }
-    if ui
-        .add_enabled(!f.several(), egui::Button::new("Levelup Wizard…"))
-        .on_hover_text("Level the creature up by its classes' packages")
-        .on_disabled_hover_text("It levels one creature up at a time")
-        .clicked()
-    {
-        crate::levelup_view::open(f.app, key, base);
-    }
-    ui.add_space(mg_uikit::form::SECTIONS_GAP);
     crate::widgets::section_heading(ui, "Associates");
     associates(f, ui, &list, &class_int);
-    super::row(ui, |ui| {
-        crate::widgets::field_label(ui, "Default package for autolevelup");
-        f.choice(ui, "Package", "StartingPackage", &packages, FieldType::Byte);
-    });
+    if let Some(shown) = f.field("Default package for autolevelup", "StartingPackage") {
+        super::row(ui, |ui| {
+            shown.label(ui);
+            f.choice(ui, &shown.name, "StartingPackage", &packages, FieldType::Byte);
+        });
+    }
+}
+
+/// The Classes list's columns as the project shows them: the class (its
+/// rows' "Class 1", which the project cannot hide), the level, a cleric's
+/// domains (`row:Domains`: Domain1 and Domain2), and a wizard's school.
+struct ClassColumns {
+    class: FieldShown,
+    level: Option<FieldShown>,
+    domains: Option<FieldShown>,
+    school: Option<FieldShown>,
+}
+
+impl ClassColumns {
+    fn of(f: &mut Form<'_>) -> ClassColumns {
+        ClassColumns {
+            class: f.column_kept("Class", "ClassList/Class"),
+            level: f.column("Level", "ClassList/ClassLevel"),
+            domains: f.field("Domains", "row:Domains"),
+            school: f.column("School", "ClassList/School"),
+        }
+    }
+
+    /// Row `i`'s label: "Class 1", with the project's tip.
+    fn row_label(&self, ui: &mut Ui, i: usize) {
+        let r = ui.label(format!("{} {}", self.class.name, i + 1));
+        self.class.tipped(r);
+    }
+
+    /// The name of row `i`'s level: "Class 1 level".
+    fn level_name(&self, i: usize) -> String {
+        let level = self.level.as_ref().map_or("level".into(), |l| l.name.to_lowercase());
+        format!("{} {} {level}", self.class.name, i + 1)
+    }
+
+    /// The name of a change to a column, `own` where the project gives it
+    /// none ("Class level"; Undo's).
+    fn what<'a>(shown: Option<&'a FieldShown>, own: &'a str) -> &'a str {
+        shown.filter(|s| s.renamed).map_or(own, |s| s.name.as_str())
+    }
+
+    /// The header over the level column, in a wide grid of rows: where a
+    /// project renames or explains it, else none (the rows' names say it).
+    fn header(&self, ui: &mut Ui, rows: usize) {
+        let Some(level) = self.level.as_ref().filter(|l| l.renamed || l.tip.is_some()) else {
+            return;
+        };
+        if rows == 0 {
+            return;
+        }
+        ui.label("");
+        ui.label("");
+        level.column(ui);
+        ui.end_row();
+    }
 }
 
 /// One creature's classes: each with its level, a cleric's domains, a
 /// wizard's school; Add Class.
+#[allow(clippy::too_many_arguments)]
 fn class_list(
     f: &mut Form<'_>,
     ui: &mut Ui,
+    cols: &ClassColumns,
     list: &[Struct],
     all: &[Choice],
     domains: &[Choice],
@@ -824,9 +910,12 @@ fn class_list(
     let grid =
         egui::Grid::new(("utc-classes", key, narrow)).num_columns(if narrow { 2 } else { 4 });
     grid.spacing([12.0, 6.0]).show(ui, |ui| {
+        if !narrow {
+            cols.header(ui, list.len());
+        }
         for (i, c) in list.iter().enumerate() {
             let path = base.clone().item("ClassList", i);
-            ui.label(format!("Class {}", i + 1));
+            cols.row_label(ui, i);
             let class = c.integer("Class").unwrap_or(0);
             if let Some(v) = situated::pick(ui, picks, &format!("class{i}"), all, class) {
                 // By the rule several creatures' classes are changed by
@@ -837,7 +926,7 @@ fn class_list(
                         let out = lists::change_class(&this, class, to);
                         refused = out.left.first().map(|why| format!("Class not changed: {why}"));
                         if !out.edits.is_empty() {
-                            edits.push(("Class", out.edits));
+                            edits.push((ClassColumns::what(Some(&cols.class), "Class"), out.edits));
                         }
                     }
                     Err(_) => refused = Some(format!("Class not changed: row {v} is no class")),
@@ -846,12 +935,16 @@ fn class_list(
             let level = c.integer("ClassLevel").unwrap_or(1);
             let mut row_edits: Vec<(&str, Vec<Edit>)> = Vec::new();
             let mut level_and_remove = |ui: &mut Ui| {
-                crate::widgets::name_number_field(ui, &format!("Class {} level", i + 1));
-                if let Some(v) = spin_number(ui, level, 1..=60) {
-                    row_edits.push((
-                        "Class level",
-                        vec![set(key, &path, "ClassLevel", Value::Short(v as i16))],
-                    ));
+                if let Some(shown) = &cols.level {
+                    crate::widgets::name_number_field(ui, &cols.level_name(i));
+                    let r = ui.scope(|ui| spin_number(ui, level, 1..=60));
+                    shown.tipped(r.response);
+                    if let Some(v) = r.inner {
+                        row_edits.push((
+                            ClassColumns::what(Some(shown), "Class level"),
+                            vec![set(key, &path, "ClassLevel", Value::Short(v as i16))],
+                        ));
+                    }
                 }
                 if ui.add_enabled(list.len() > 1, egui::Button::new("Remove").small()).clicked() {
                     row_edits.push((
@@ -873,31 +966,39 @@ fn class_list(
             // PickSchool); the game reads them (engine_ee_fields.rs). On a
             // row of their own, under the class: beside it, the second
             // domain was at a narrow window's edge.
-            if class_int(class, "PickDomains") == Some(1) {
-                ui.label("Domains");
+            if class_int(class, "PickDomains") == Some(1)
+                && let Some(shown) = &cols.domains
+            {
+                shown.label(ui);
                 super::row(ui, |ui| {
                     for (n, label) in ["Domain1", "Domain2"].into_iter().enumerate() {
                         let name = format!("class{i}-domain{n}");
                         if let Some(v) = optional_pick(ui, picks, &name, domains, c.integer(label))
                         {
                             match byte_row(v, "domains.2da") {
-                                Ok(row) => {
-                                    edits.push(("Domain", vec![set(key, &path, label, row)]))
-                                }
+                                Ok(row) => edits.push((
+                                    ClassColumns::what(Some(shown), "Domain"),
+                                    vec![set(key, &path, label, row)],
+                                )),
                                 Err(why) => refused = Some(why),
                             }
                         }
                     }
                 });
                 ui.end_row();
-            } else if class_int(class, "PickSchool") == Some(1) {
-                ui.label("School");
+            } else if class_int(class, "PickSchool") == Some(1)
+                && let Some(shown) = &cols.school
+            {
+                shown.label(ui);
                 let current = c.integer("School");
                 if let Some(v) =
                     optional_pick(ui, picks, &format!("class{i}-school"), schools, current)
                 {
                     match byte_row(v, "spellschools.2da") {
-                        Ok(row) => edits.push(("School", vec![set(key, &path, "School", row)])),
+                        Ok(row) => edits.push((
+                            ClassColumns::what(Some(shown), "School"),
+                            vec![set(key, &path, "School", row)],
+                        )),
                         Err(why) => refused = Some(why),
                     }
                 }
@@ -934,6 +1035,7 @@ fn class_list(
 fn classes_together(
     f: &mut Form<'_>,
     ui: &mut Ui,
+    cols: &ClassColumns,
     all: &[Choice],
     domains: &[Choice],
     schools: &[Choice],
@@ -951,13 +1053,17 @@ fn classes_together(
     let grid =
         egui::Grid::new(("utc-classes", key, narrow)).num_columns(if narrow { 2 } else { 4 });
     grid.spacing([12.0, 6.0]).show(ui, |ui| {
+        if !narrow {
+            cols.header(ui, merged.len());
+        }
         for (i, m) in merged.iter().enumerate() {
             let class = m.key;
             let is = move |e: &Struct| lists::class(e) == Some(class);
             let c = &m.entry;
-            ui.label(format!("Class {}", i + 1));
+            cols.row_label(ui, i);
             if let Some(v) = situated::pick(ui, picks, &format!("class{i}"), all, class) {
-                change = Some(("Class", lists::change_class(&targets, class, v as i32), "Set on"));
+                let what = ClassColumns::what(Some(&cols.class), "Class");
+                change = Some((what, lists::change_class(&targets, class, v as i32), "Set on"));
             }
             let level = c.integer("ClassLevel").unwrap_or(1);
             let level_of = |e: &Struct| e.integer("ClassLevel");
@@ -967,13 +1073,16 @@ fn classes_together(
                 ui.label("");
             }
             super::row(ui, |ui| {
+                let Some(shown) = &cols.level else { return };
                 f.mark_if(ui, &format!("ClassLevel#{class}"), differs);
-                crate::widgets::name_number_field(ui, &format!("Class {} level", i + 1));
-                if let Some(v) = spin_number(ui, level, 1..=60) {
+                crate::widgets::name_number_field(ui, &cols.level_name(i));
+                let r = ui.scope(|ui| spin_number(ui, level, 1..=60));
+                shown.tipped(r.response);
+                if let Some(v) = r.inner {
                     let out = lists::set(&targets, "ClassList", is, &["ClassLevel"], |e, l| {
                         Some(lists::like(e.get(l), v, Value::Short(0)))
                     });
-                    change = Some(("Class level", out, "Set on"));
+                    change = Some((ClassColumns::what(Some(shown), "Class level"), out, "Set on"));
                 }
             });
             if narrow {
@@ -1007,8 +1116,10 @@ fn classes_together(
                 f.mark_if(ui, &format!("{label}#{class}"), differs);
                 if let Some(v) = optional_pick(ui, picks, name, choices, c.integer(label)) {
                     let (what, table) = match label {
-                        "School" => ("School", "spellschools.2da"),
-                        _ => ("Domain", "domains.2da"),
+                        "School" => {
+                            (ClassColumns::what(cols.school.as_ref(), "School"), "spellschools.2da")
+                        }
+                        _ => (ClassColumns::what(cols.domains.as_ref(), "Domain"), "domains.2da"),
                     };
                     match byte_row(v, table) {
                         Ok(row) => {
@@ -1021,16 +1132,20 @@ fn classes_together(
                     }
                 }
             };
-            if class_int(class, "PickDomains") == Some(1) {
-                ui.label("Domains");
+            if class_int(class, "PickDomains") == Some(1)
+                && let Some(shown) = &cols.domains
+            {
+                shown.label(ui);
                 super::row(ui, |ui| {
                     for (n, label) in ["Domain1", "Domain2"].into_iter().enumerate() {
                         picked(ui, &format!("class{i}-domain{n}"), label, domains);
                     }
                 });
                 ui.end_row();
-            } else if class_int(class, "PickSchool") == Some(1) {
-                ui.label("School");
+            } else if class_int(class, "PickSchool") == Some(1)
+                && let Some(shown) = &cols.school
+            {
+                shown.label(ui);
                 picked(ui, &format!("class{i}-school"), "School", schools);
                 ui.end_row();
             }
@@ -1097,12 +1212,12 @@ fn associates(
     let narrow = super::narrow(ui);
     let grid = egui::Grid::new(("utc-associates", f.key, narrow));
     grid.num_columns(if narrow { 2 } else { 4 }).spacing([12.0, 6.0]).show(ui, |ui| {
-        for (title, kinds, type_label, name_label, arcane, who) in [
+        for (title, kinds, type_label, (name_text, name_label), arcane, who) in [
             (
                 "Familiar",
                 &familiars,
                 "FamiliarType",
-                "FamiliarName",
+                ("Familiar name", "FamiliarName"),
                 1,
                 "a familiar only for a creature with an arcane class that has one (Wizard, Sorcerer)",
             ),
@@ -1110,23 +1225,43 @@ fn associates(
                 "Animal companion",
                 &companions,
                 "CompanionType",
-                "CompanionName",
+                ("Animal companion name", "CompanionName"),
                 0,
                 "an animal companion only for a creature with a divine class that has one \
                  (Druid, Ranger)",
             ),
         ] {
-            crate::widgets::field_label(ui, title);
-            f.mark_mixed(ui, type_label);
-            let current = f.root.integer(type_label);
-            if let Some(v) = optional_pick(ui, f.picks(), type_label, kinds, current) {
-                f.set_int(title, type_label, v, FieldType::Int);
+            // (Each of the two the project may hide: the row goes with both.)
+            let (kind, name) = (f.field(title, type_label), f.field(name_text, name_label));
+            if kind.is_none() && name.is_none() {
+                continue;
+            }
+            match &kind {
+                Some(shown) => {
+                    shown.label(ui);
+                    f.mark_mixed(ui, type_label);
+                    let current = f.root.integer(type_label);
+                    if let Some(v) = optional_pick(ui, f.picks(), type_label, kinds, current) {
+                        f.set_int(&shown.name, type_label, v, FieldType::Int);
+                    }
+                }
+                None => {
+                    ui.label("");
+                    ui.label("");
+                }
             }
             if narrow {
                 ui.end_row();
             }
-            crate::widgets::field_label(ui, "Name");
-            f.text(ui, title, name_label, 64);
+            if let Some(shown) = &name {
+                // (Moonglow's own name for it, beside the kind: Name.)
+                let label = match shown.name == name_text {
+                    true => FieldShown { name: "Name".into(), ..shown.clone() },
+                    false => shown.clone(),
+                };
+                label.label(ui);
+                f.text(ui, &shown.name, name_label, 64);
+            }
             ui.end_row();
             if !has(arcane) {
                 notes.push(format!("The game reads {who}."));
@@ -1147,6 +1282,9 @@ fn set(key: ResKey, path: &GffPath, label: &str, value: Value) -> Edit {
 /// and a rank typed is set on each.
 fn skills(f: &mut Form<'_>, ui: &mut Ui) {
     let key = f.key;
+    // (The page is the list, titled by the project's name for it.)
+    f.known("SkillList");
+    let rank_column = f.column_kept("Rank", "SkillList/Rank");
     let skills = f.choices("skills", Some("Name"), Some("Label"));
     let described_by = f.app.game.clone();
     let targets = f.list_targets();
@@ -1174,7 +1312,7 @@ fn skills(f: &mut Form<'_>, ui: &mut Ui) {
                     .spacing([24.0, mg_uikit::metrics::TABLE_RULE])
                     .show(ui, |ui| {
                         ui.strong("Skill");
-                        ui.strong("Rank");
+                        rank_column.column(ui);
                         ui.end_row();
                         for s in skills.iter().skip(half * per).take(per) {
                             let r = ui.label(&s.text);
@@ -1212,7 +1350,8 @@ fn skills(f: &mut Form<'_>, ui: &mut Ui) {
         // (The list is indexed by skill: missing entries up to it are
         // added.)
         let out = lists::set_skill_rank(&targets, row, v as u8);
-        f.apply_each("Skill rank", out, "Set on");
+        let what = if rank_column.renamed { rank_column.name.as_str() } else { "Skill rank" };
+        f.apply_each(what, out, "Set on");
     }
 }
 
@@ -1238,27 +1377,20 @@ fn advanced(f: &mut Form<'_>, ui: &mut Ui) {
     mg_uikit::form::FormColumns::new(f.id("utc-advanced")).show(ui, 2, |ui, col| {
         if col == 0 {
             super::form_grid(ui, ("utc-adv", f.key)).spacing([12.0, 6.0]).show(ui, |ui| {
-                crate::widgets::field_label(ui, "Blueprint ResRef");
-                f.blueprint_resref(ui);
-                ui.end_row();
-                crate::widgets::field_label(ui, "Treasure model");
-                f.choice(ui, "Treasure model", "BodyBag", &bags, FieldType::Byte);
-                ui.end_row();
-                crate::widgets::field_label(ui, "Corpse decay time (s)");
-                f.millis(ui, "Decay time", "DecayTime", 0.0..=32767.0, 1.0);
-                ui.end_row();
-                crate::widgets::field_label(ui, "Perception range");
-                f.choice(ui, "Perception range", "PerceptionRange", &ranges, FieldType::Byte);
-                ui.end_row();
-                crate::widgets::field_label(ui, "Subrace");
-                f.text(ui, "Subrace", "Subrace", 32);
-                ui.end_row();
-                crate::widgets::field_label(ui, "Deity");
-                f.text(ui, "Deity", "Deity", 32);
-                ui.end_row();
-                crate::widgets::field_label(ui, "Variables");
-                f.variables(ui);
-                ui.end_row();
+                f.row(ui, "Blueprint ResRef", "TemplateResRef", |f, ui, _| f.blueprint_resref(ui));
+                f.row(ui, "Treasure model", "BodyBag", |f, ui, name| {
+                    f.choice(ui, name, "BodyBag", &bags, FieldType::Byte);
+                });
+                f.row(ui, "Corpse decay time (s)", "DecayTime", |f, ui, name| {
+                    f.millis(ui, name, "DecayTime", 0.0..=32767.0, 1.0);
+                });
+                f.row(ui, "Perception range", "PerceptionRange", |f, ui, name| {
+                    f.choice(ui, name, "PerceptionRange", &ranges, FieldType::Byte);
+                });
+                for label in ["Subrace", "Deity"] {
+                    f.row(ui, label, label, |f, ui, name| f.text(ui, name, label, 32));
+                }
+                f.row(ui, "Variables", "VarTable", |f, ui, _| f.variables(ui));
                 crate::widgets::field_label(ui, "");
                 f.update_instances(ui);
                 ui.end_row();
@@ -1277,6 +1409,9 @@ fn advanced(f: &mut Form<'_>, ui: &mut Ui) {
             egui::Grid::new(("utc-adv-checks", f.key, per_row)).num_columns(per_row).show(
                 ui,
                 |ui| {
+                    // (Those the project hides left out: the rest close up.)
+                    let checks: Vec<_> =
+                        checks.into_iter().filter(|(t, l)| f.field(t, l).is_some()).collect();
                     for (n, (text, label)) in checks.into_iter().enumerate() {
                         f.check(ui, text, label);
                         if n % per_row == per_row - 1 {
@@ -1293,18 +1428,16 @@ fn advanced(f: &mut Form<'_>, ui: &mut Ui) {
                 crate::widgets::field_label(ui, "Calculated");
                 calculated_label(f, ui);
                 ui.end_row();
-                crate::widgets::field_label(ui, "Adjustment");
                 // The rating is recalculated with it (`refresh_hit_points`).
-                let adjust = f.int("CRAdjust");
-                f.mark_mixed(ui, "CRAdjust");
-                if let Some(v) = spin_number(ui, adjust, -125..=125) {
-                    let adjust_value = super::integer(f.root.get("CRAdjust"), v, FieldType::Int);
-                    f.set_fields("CR adjustment", vec![("CRAdjust", adjust_value)]);
-                }
-                ui.end_row();
-                crate::widgets::field_label(ui, "Challenge rating");
-                rating_label(f, ui);
-                ui.end_row();
+                f.row(ui, "Adjustment", "CRAdjust", |f, ui, name| {
+                    let adjust = f.int("CRAdjust");
+                    f.mark_mixed(ui, "CRAdjust");
+                    if let Some(v) = spin_number(ui, adjust, -125..=125) {
+                        let value = super::integer(f.root.get("CRAdjust"), v, FieldType::Int);
+                        f.set_fields(name, vec![("CRAdjust", value)]);
+                    }
+                });
+                f.row(ui, "Challenge rating", "ChallengeRating", |f, ui, _| rating_label(f, ui));
             });
         }
     });

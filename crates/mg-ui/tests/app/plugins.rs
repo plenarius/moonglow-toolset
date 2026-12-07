@@ -3470,6 +3470,7 @@ fn a_plugin_s_status_line_shows_in_the_status_bar() {
             command: command.into(),
             selected: Vec::new(),
             values: Default::default(),
+            open: None,
         });
         settle(h);
     };
@@ -3594,6 +3595,7 @@ fn run_setter(h: &mut Harness<'_, Moonglow>, command: &str, answer: Option<mg_pl
         command: command.into(),
         selected: Vec::new(),
         values: Default::default(),
+        open: None,
     });
     settle(h);
 }

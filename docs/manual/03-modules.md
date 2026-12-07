@@ -1,9 +1,9 @@
 ---
 type: Manual Page
 title: Modules
-description: Modules - opening and saving, where things are used and renaming, find and replace, advanced search, nasher projects, merging in git (mg merge-gff as the merge driver), the project file (moonglow.toml), your builder code, described variables (variables.toml), claimed and protected areas (the claims table), the project's commands (File › Project, update and submit, one run as the module opens), recovering unsaved work, Module Properties, haks and talk tables, the hak editor, the 2DA editor, import and export.
+description: Modules - opening and saving, where things are used and renaming, find and replace, advanced search, nasher projects, merging in git (mg merge-gff as the merge driver), the project file (moonglow.toml) and its field names ([fields.<type>]), your builder code, described variables (variables.toml, and their fields on the Project Variables page), claimed and protected areas (the claims table), the project's commands (File › Project, update and submit, one run as the module opens), recovering unsaved work, Module Properties, haks and talk tables, the hak editor, the 2DA editor, import and export.
 tags: [manual, modules, haks, nasher]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-06T04:38:32Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-06T16:08:41Z }
 ---
 
 # Modules
@@ -1210,6 +1210,9 @@ folder = "plugins"                  # the project's own plugins (as without it)
 [plugins."tdod.rules"]              # a plugin's settings the team shares
 claims = "data/claims.toml"
 
+[palette]
+stock = "mark"                      # mark the game's blueprints ("show", "mark", "hide")
+
 [palette.kind]                      # a palette grouping (below)
 title = "Kind"
 types = ["utc", "uti", "utp"]
@@ -1220,6 +1223,10 @@ name = "Tables"
 types = ["utp"]
 names = ["table", "desk", "dining table"]
 resrefs = ["dd_*_tbl*"]
+
+[fields.door]                       # the door editor's fields (below)
+Fort = { label = "Armor class", tooltip = "The door's armor class against attacks." }
+Hardness = { hidden = true }
 ```
 
 Moonglow matches names by globs, and case is not important. `*` matches
@@ -1273,7 +1280,9 @@ characters. `{a,b}` matches either alternative.
 | `[nwnx] env` | A file of `NAME=value` lines for the server (NWNX's settings: `NWNX_CORE_SKIP_ALL=y`, `NWNX_UTIL_SKIP=n`…), from the project's root. Moonglow adds `LD_PRELOAD` and `NWNX_CORE_LOAD_PATH` itself. It can also be in `.moonglow/user.toml`, where it has priority. | NWNX's own defaults (every plugin loads). |
 | `[plugins] folder` | The folder of the project's own plugins, from the project's root, inside the project ([A project's own plugins](15-plugins.md#a-projects-own-plugins)). | `plugins` |
 | `[plugins."<plugin id>"]` | The values of a plugin's settings of scope `project`, by setting. The id is in quotes because it has dots in it. The Plugins tab's Settings… and the plugin itself write the values here, and keep the rest of the file as it is written. | The settings' defaults. |
-| `[palette.<id>]` | A [palette grouping](#palette-groupings): another way for the palettes to show their blueprints (Group by). You can have any number of them. | The palettes show their blueprints only by category. |
+| `[palette.<id>]` | A [palette grouping](#palette-groupings): another way for the palettes to show their blueprints (Group by). You can have any number of them. | The palettes show their blueprints only by category and by Source. |
+| `[palette] stock` | What the palettes do with the game's own blueprints: `"show"`, `"mark"` (a **game** mark beside each), or `"hide"` (left out of the palettes and their search). With `"hide"`, Verify warns about objects placed from them (`stock-blueprint`). See [The game's own blueprints](05-blueprints.md#the-games-own-blueprints-stock). | `"show"` |
+| `[fields.<type>]` | The team's [names, tooltips, and hidden fields](#field-names) for the door, placeable, and creature editors (`door`, `placeable`, `creature`), by GFF label. | Moonglow's names. Every field shows. |
 
 See [Make Placeables Static](04-areas.md#static-placeables-many-at-once),
 [Duplicate tags](04-areas.md#duplicate-tags), [Setup
@@ -1442,6 +1451,152 @@ The `from` file holds groups by name. Each group is a list of ResRefs.
 "Animals" = ["dd_cat01.utp", "dd_wolf01.utc"]
 ```
 
+### Field names
+
+A team can give its own names to the fields of the door, placeable, and
+creature editors, give a field a tooltip, or hide a field. For example,
+a team whose doors use Fortitude as their armor class can name that
+field "Armor class". The editors then show the team's words
+([The project's names for fields](05-blueprints.md#the-projects-names-for-fields)).
+
+- Each type has its table: `[fields.door]`, `[fields.placeable]`, and
+  `[fields.creature]`. A table applies to the blueprints of its type and
+  to the objects of that type that are placed in areas.
+- In a table, the key is the field's GFF label, as **Advanced › Edit
+  GFF** shows it (`Fort`, `OpenLockDC`). Case is important.
+- The value is a table with one or more of these keys:
+
+| Key | What it does | Without it |
+| --- | --- | --- |
+| `label` | The name that the editor shows for the field. **Undo** and **Redo** name a change by it. | Moonglow's name. |
+| `tooltip` | A tooltip on the field's name. | No tooltip. |
+| `hidden` | `true`: the editor does not draw the field. The value stays in the file. Copy, paste, and save keep it. Verify does not report a hidden field that has a value. | `false`: the field shows. |
+
+```toml
+[fields.door]
+Fort     = { label = "Armor class", tooltip = "The door's armor class against attacks." }
+Ref      = { label = "Damage class" }
+Hardness = { hidden = true }
+Will     = { hidden = true }
+
+[fields.creature.Subrace]           # a table of its own is the same
+label = "Bloodline"
+```
+
+The fields that a table can name are the fields that the editor draws as
+rows. These include the names, the tag, the appearance, the category, the
+lock, trap, and transition fields, the scripts, the Advanced page's
+fields, the description, and the comment. A creature's also include its
+statistics, its colors and body parts, its alignment, and its
+associates. A table can also name a field in a struct, a list and its
+columns, and a row of several fields (see the next section).
+- Some rows set two fields. The table names the first field, and the
+  row's name, tooltip, and visibility apply to both: `HP` (with
+  `CurrentHP`), a creature's `HitPoints` (with `CurrentHitPoints`), and a
+  door's `GenericType_New` (with the older `GenericType`).
+- A creature's alignment presets show while one of `GoodEvil` or
+  `LawfulChaotic` shows.
+
+#### Fields in a struct, lists, and rows of several fields
+
+A key can also be a path or a row name. Put the key in quotes, because
+it has a slash or a colon.
+
+- **A field in a struct.** Write the struct's label, a slash, and the
+  field's label, as **Edit GFF** shows them: `"MiscVisuals/MouseCursor"`.
+- **A list.** Write the list's label: `ClassList`. The `label` is the
+  title of the list's page or section. `hidden = true` hides that page
+  or section. The entries stay in the file. Copy and paste keep them.
+- **A column of a list.** Write the list's label, a slash, and the
+  column's label: `"ClassList/Class"`. Do not write an entry number.
+  The key applies to the column in every entry. The `label` is the
+  column's heading, and the `tooltip` is on the heading.
+- **A row of several fields.** Some rows set more than one field, and no
+  one field is the row. Such a row has a row name: `row:` and the row's
+  name in Moonglow, as in `"row:Scale"`.
+
+```toml
+[fields.creature]
+ClassList                = { label = "Paths", tooltip = "The paths that the creature walks." }
+"ClassList/Class"        = { label = "Path" }
+"ClassList/ClassLevel"   = { label = "Steps" }
+SpecAbilityList          = { hidden = true }
+
+[fields.placeable]
+"MiscVisuals/MouseCursor" = { label = "Pointer" }
+"row:Tint"                = { hidden = true }
+```
+
+A row is named by a path when it shows one field. A row that shows two
+or more fields gets a row name, because its key cannot be one of its
+fields: the highlight color has a red, a green, and a blue field, and the
+scale has three fields (or the older `VisualTransform`). A row that
+keeps a second field in step (`HP` with `CurrentHP`) keeps the key of
+its first field, as the list above says.
+
+These are the paths, lists, and row names that each type's editor shows.
+Some columns cannot be hidden. Without them, you cannot add an entry
+correctly, or the list has no use. For these columns, `hidden = true`
+gives a note, and the `label` and `tooltip` apply.
+
+| Key | Types | What it names |
+| --- | --- | --- |
+| `ClassList` | creature | The **Classes** section on the Classes page. |
+| `ClassList/Class` | creature | The class in each row ("Class 1"). It cannot be hidden. |
+| `ClassList/ClassLevel` | creature | The class's level. With a project name, the column has a heading. |
+| `row:Domains` | creature | A cleric's two domains (`Domain1` and `Domain2`). |
+| `ClassList/School` | creature | A wizard's school. |
+| `SkillList` | creature | The **Skills** page. |
+| `SkillList/Rank` | creature | The **Rank** column. It cannot be hidden: hide `SkillList`. |
+| `FeatList` | creature | The **Feats** page. |
+| `SpecAbilityList` | creature | The **Special Abilities** page and its table. |
+| `SpecAbilityList/Spell` | creature | The **Ability** column. It cannot be hidden. |
+| `SpecAbilityList/SpellCasterLevel` | creature | The **Caster Level** column. |
+| `SpecAbilityList/SpellFlags` | creature | The **Ready** column. |
+| `Equip_ItemList` | creature | The **Equipment** section on the Inventory page. |
+| `ItemList` | placeable, creature | A placeable's **Inventory** page. A creature's **Backpack** section. |
+| `VarTable` | door, placeable, creature | The **Variables** page, and the **Variables…** row on the Advanced page. |
+| `VarTable/Name` | door, placeable, creature | The **Name** column. It cannot be hidden. |
+| `VarTable/Type` | door, placeable, creature | The **Type** column. It cannot be hidden. |
+| `VarTable/Value` | door, placeable, creature | The **Value** column. It cannot be hidden: hide `VarTable`. |
+| `TextureReplace` | door, placeable, creature | The **Texture Replacements** section on the Visuals page. |
+| `AnimationReplace` | door, placeable, creature | The **Animation Replacements** section. |
+| `Material` | door, placeable, creature | The **Shader Parameters** section. |
+| `row:Highlight color` | door, placeable, creature | The **Highlight color** row (`HiliteColorR`, `G`, and `B`). |
+| `MiscVisuals/MouseCursor` | door, placeable, creature | The **Mouse cursor** row. |
+| `row:Text bubble` | door, placeable, creature | The **Text bubble** row (`TextBubbleType` and `TextBubbleText`). |
+| `MiscVisuals/UiDiscoverMask` | door, placeable, creature | The **Shown** row. |
+| `MiscVisuals/VisibleDistance` | door, placeable, creature | The **Visible distance** row. |
+| `row:Scale` | placeable, creature | The **Scale** row (a creature's only when it is placed). |
+| `row:Tint` | placeable | The **Tint** section on the Visuals page. |
+
+A page is hidden only when the project hides all of its lists. A
+creature's Inventory page goes when the project hides both
+`Equip_ItemList` and `ItemList`. Moonglow always shows one page.
+
+These are not names that a table can give: the spells of a class (their
+lists are in each class's entry), the columns of the Feats page and of
+the inventory, and the columns of the texture, animation, and shader
+tables.
+
+Moonglow reads these tables beside a `.mod` too
+(`krezk.moonglow.toml`), as it reads palette groupings. They are words
+that the team shows, and they run nothing. In `.moonglow/user.toml`
+they are not read, because they are the team's.
+
+Moonglow says what it cannot use, by file and line, in the log and in
+`mg verify`'s notes, and reads the rest:
+- A type that is not `door`, `placeable`, or `creature`.
+- A GFF label, path, or row name that the type's editor does not show.
+  If only the case is wrong, the note gives the correct key.
+- A path with an entry number (`"ClassList/0/Class"`). The note gives
+  the column's path.
+- A path written with dots and without quotes (`MiscVisuals.MouseCursor`).
+  TOML reads it as a table in a table. The note gives the path to write.
+- `hidden = true` on a column that cannot be hidden.
+- A key that is not `label`, `tooltip`, or `hidden`, a value of the wrong
+  kind, or an empty name.
+
 A blueprint goes under every group whose words, patterns, or list take
 it. It goes under **Other** where no group takes it.
 
@@ -1460,6 +1615,26 @@ Verify also notes these:
 `mg find MODULE --palette-group Kind/Tables` lists a group's blueprints
 (`Kind/Other` lists those of no group), with the palette and category
 that each is in.
+
+Every project also has the built-in **Source** grouping (Game, Haks,
+Module, Override). You do not write it. Do not give a grouping the id
+`source` or the title Source, unless you want yours in its place.
+
+The plain `[palette]` table holds one key, `stock`, beside the
+groupings. Its value tells the palettes what to do with the game's own
+blueprints:
+
+```toml
+[palette]
+stock = "hide"      # "show" (the default), "mark", or "hide"
+```
+
+`"mark"` puts a **game** mark beside each of the game's blueprints.
+`"hide"` leaves them out of the palettes, and Verify then warns about
+each object placed from one (`stock-blueprint`). Another value is a note
+of Verify (`palette-rules`), and the palettes show the blueprints. Do not
+use `stock` as the id of a grouping: `[palette.stock]` is a note too.
+See [The game's own blueprints](05-blueprints.md#the-games-own-blueprints-stock).
 
 A module can have no custom palette file (a nasher project's `src` often
 has none). Then Moonglow compares the groupings with what the palette
@@ -1628,12 +1803,31 @@ help = "A test's hook: the next d20 rolled (the tests set it on the module)"
 variable = "tdod_rental_term"
 is = "long"
 require = "tdod_rental_price"
+
+[breakable]
+type = "bool"                   # an Int of 0 or 1: a check box
+on = ["placeable"]
+form = true                     # a field on the Project Variables page
+label = "Breakable"             # the field's name
+default = 1
+
+[return_point]
+type = "string"
+on = ["placeable"]
+form = true
+tag = "waypoint"                # the tag of one of the module's waypoints
+
+[open_dialog]
+type = "string"
+on = ["placeable"]
+form = true
+resref = "dlg"                  # the name of a conversation
 ```
 
 | Key | What it says | Without it |
 | --- | --- | --- |
 | `[name]` | A variable of that name (in its case), up to 1024 characters. That is what Aurora's Variables window takes. The game reads longer names. A glob (`["tdod_rental_*"]`, in quotes, with `*`, `?`, `[abc]`, and `{a,b}` alternatives) describes every variable that it names and that has no description of its own. A glob can be as long as it needs. | |
-| `type` | `"int"`, `"float"`, `"string"`, `"object"`, or `"location"`. | Any type (the log says so). |
+| `type` | `"int"`, `"bool"`, `"float"`, `"string"`, `"object"`, or `"location"`. A bool is an Int of 0 (false) or 1 (true), as the game keeps it. A bool has no `values`, `min`, or `max`, and its `default` is 0 or 1. | Any type (the log says so). |
 | `on` | What the variable goes on: `module`, `area`, `creature`, `door`, `encounter`, `item`, `placeable`, `sound`, `store`, `trigger`, `waypoint`. This applies to blueprints, placed objects, and the items that they hold alike. | Anything. |
 | `values` | The values that it takes: `["herb", "ore"]`, or each value with what it means, `{ forge = "Smithing" }`. | Any. |
 | `constants`, `prefix` | Its values are a script's constants whose names begin with the prefix (`constants = "tdod_kind_inc"`, `prefix = "TDOD_KIND_"`). The script is the project's script of that name (in any folder of the project), else the module's, else the game's. | |
@@ -1641,6 +1835,10 @@ require = "tdod_rental_price"
 | `other = true` | A value that is not listed is correct too. The list is a help. | Only the listed values. |
 | `min`, `max` | An Int's or a Float's range. | Any. |
 | `help` | A line of help, shown with the variable. | |
+| `form = true` | The variable is a field on the **Project Variables** page of Properties (below). It is for one variable with an Int, bool, Float, or String type. A pattern names no single variable, so `form` on a pattern is a note in the log and Moonglow ignores it. `form` on a `runtime` variable, an Object, a Location, or a variable without a type is a note too. | Only on the Variables page. |
+| `label` | The name of the field on the Project Variables page (`label = "Breakable"`). | The variable's name. |
+| `tag = "waypoint"` | A String that is the tag of one of the module's objects of that kind: `area`, `creature`, `door`, `encounter`, `item`, `placeable`, `sound`, `store`, `trigger`, or `waypoint`. Its field lists those tags. | Any text. |
+| `resref = "dlg"` | A String that is the name of a resource of that type, as its file ends (`dlg`, `nss`, `utc`...). Its field has the **…** button that opens the resource picker for that type. A `tag` and a `resref` together, or either one with `values`, `constants`, or `table`, is a note. Moonglow then keeps the first that applies, in this order: the values, `tag`, `resref`. | Any text. |
 | `runtime = true` | The scripts set the variable while the server runs (their state, or a test's hook), and it is never kept in a file. No `undescribed` says it, the Variables window does not offer it, and Verify says where one is kept. | Kept in the module's files. |
 | `requires` | The variables that it needs beside it, on the same object (`requires = ["tdod_rental_door"]`). If it is set without them, it does nothing that the scripts want. | Not needed. |
 | `default` | The value that the scripts take where the variable is not set (for an Int or a Float, a number). A row with that name in the Variables window takes it as its value. | |
@@ -1677,16 +1875,58 @@ list in place. The window is the one that the Advanced page's
 - The window's OK (or, on the page, leaving the field) writes it all the
   same, as you have it.
 
+**On the Project Variables page**: an object, a blueprint, an area, or the
+module has this page when the project describes a variable with
+`form = true` that goes on it. A variable without `on` goes on every
+kind of object, as the Variables window offers it everywhere. The page
+is on the rail after the Variables page. The page is not there when no
+such variable goes on the object.
+- Each variable is one row, in the order of the file. The row's name is
+  the variable's `label`, or else its name. Hold the pointer over the
+  name to read the variable's description and its `help`.
+- The field depends on the description:
+  - A bool has a check box.
+  - A variable with `values`, `constants`, or `table` has a list of its
+    values, as the Variables page offers them.
+  - An Int or a Float has a number box. The range (`1 to 60`) is beside
+    it, and the box keeps the number in that range.
+  - A `tag` variable has a text box and a list of the module's tags of
+    that kind. You can type a tag that is not in the list.
+  - A `resref` variable has a resource box with **…**, which opens the
+    resource picker for its type.
+  - A String without one of these has a text box.
+- A variable that the object does not have is **Not set**. Its field
+  shows the `default` (or nothing) in gray. The scripts take the
+  default where the variable is not set.
+- When you set a value, Moonglow adds the variable with its described
+  type. **Clear** removes the variable from the object.
+- Each change is one step of Undo. Undo names the step after the field
+  ("Undo Breakable", "Undo Clear Breakable").
+- If the object has the name as another type (a String where the file
+  says bool), the row says so, and the field shows Not set. When you set
+  the field, Moonglow replaces that variable with one of the described
+  type.
+- When you edit several objects together, the field shows the first
+  object's value. A "≠" mark before it shows that the objects do not all
+  have the same value there. What you set goes to each object, and each
+  object keeps its other variables.
+- An area's variables are in its GIT, where the game reads them. The
+  page sets them there.
+- The Variables page still lists every variable, also those that the
+  Project Variables page shows.
+
 **Verify Module** (and `mg verify`) compares every variable of the module
 with the descriptions:
 
 | Check | Finds | |
 | --- | --- | --- |
 | `var-type` | A described variable of another type. The scripts read that type's empty value. | An error: Verify fails. |
-| `var-value` | A value that is none of its values, out of its range, or no row of its table. A value in another case is named, because the scripts compare values as written. | A warning. |
+| `var-value` | A value that is none of its values, out of its range, or no row of its table. A bool that is not 0 or 1. A value in another case is named, because the scripts compare values as written. | A warning. |
 | `var-object` | A variable on a kind of object other than what its description says. | A warning. |
 | `var-name` | A described name in another case. Also (with `undescribed`) a variable named as the project's variables are, that is described nowhere. | A warning. |
 | `var-requires` | A variable set without one that it needs beside it on the same object: its `requires`, or a rule's `require` where its value is the rule's `is`. | A warning. |
+| `var-tag` | A `tag` variable whose tag no object of that kind in the module has. `GetObjectByTag` finds nothing. If an object of another kind has the tag, the check names it. An empty value is not set, and the check says nothing about it. | A warning. |
+| `var-resref` | A `resref` variable that names a resource that the module, its haks, and the game do not have. For a script (`nss` or `ncs`), its source or its compiled script is enough. | A warning. |
 | `var-script` | A variable kept in a file as a type other than the type that every one of the module's scripts reads (or sets) it as. The check uses the variable's name written out (`GetLocalInt(oPC, "tdod_lit")`), not a name that a script builds. The script reads that type's empty value. The check names the script and line. A variable described with a type is compared with that type instead (`var-type`). This check runs with no `variables.toml` too. | A warning. |
 | `var-runtime` | A variable described as the scripts' own (`runtime = true`) that is kept in the module. It is there from the start, on every server. (A test's hook set in this way fixes every roll.) A glob of the scripts' can take a variable whose name is near a name of its own entry, or near a name that a builder's glob takes. Then the check gives that name or glob, as `var-name` does. Examples: `tdod_lore_txt`, which `["tdod_lore_*"]` takes: `tdod_lore_text?`; `tdod_rentl_term`: `tdod_rental_*?`. Verify's **Remove the variable** removes it. | An error: Verify fails. |
 
@@ -2123,6 +2363,9 @@ end of the tab's header. The header shows the module's name.
   window.
 - **Variables**: the module's variables. They are listed in place and
   you edit them there, as you do on a blueprint's Variables page
+  ([Described variables](#described-variables)).
+- **Project Variables**: the module's described variables as fields,
+  when the project's `variables.toml` gives the module one
   ([Described variables](#described-variables)).
 - **Description**: the module's description.
 - **Custom Content**: the haks the module uses, with the highest

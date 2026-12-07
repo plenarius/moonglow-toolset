@@ -3,7 +3,7 @@ type: Backlog
 title: 'Deferred: what was left out, for a decision later'
 description: What finished work left undone or unchecked, filed by area of the program (an entry's last words say which report, issue or review it came from), each awaiting a verdict - fix, add or drop; what is settled by decision or design is gathered at the end.
 tags: [backlog, deferred, after-parity]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-05T15:09:23Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-06T16:08:41Z }
 ---
 
 # Deferred: what was left out, for a decision later
@@ -1484,6 +1484,20 @@ left, none of it in the code:
   the release runs; and nothing on Windows or macOS, where the review's
   one Windows-only change (`mg lock`'s exit status) was cross-compiled
   alone. Waiting on those machines. (S)
+
+## The project's names for fields (GitHub issue 63)
+
+- **What `[fields.<type>]` still cannot name:** the spells of a class
+  (lists inside each `ClassList` entry, `KnownList0` to `9` and
+  `MemorizedList0` to `9`), the Feats page's and the inventory's
+  columns (the Feats page shows one list of names, and the inventory
+  shows slots and item rows, not columns of fields), and the columns of
+  the Visuals page's texture, animation, and shader tables (lists two
+  levels down: `TextureReplace/TextureReplaceLi/...`). Issue 63's nested
+  fields named the lists, columns, struct fields, and rows that the
+  deferred entry listed (the owner's ruling NF-1: A, NF-2: A); these
+  were not among them. Deferred as beyond what was asked; waiting on a
+  builder's ask. Size: S to M. (Issue 63, part 1, nested fields.)
 
 ## Questions asked, unanswered
 

@@ -87,6 +87,8 @@ pub enum Check {
     VarName,
     VarRuntime,
     VarRequires,
+    VarTag,
+    VarResref,
     VarScript,
     ClaimsMerged,
     ClaimsTag,
@@ -94,6 +96,7 @@ pub enum Check {
     PaletteRules,
     PaletteGroupEmpty,
     PaletteListMissing,
+    StockBlueprint,
     BakeRules,
     BakeRowPending,
     BakeUnused,
@@ -102,7 +105,7 @@ pub enum Check {
 macro_rules! check_table {
     ($(($variant:ident, $id:expr, $group:ident, $about:expr),)+) => {
         impl Check {
-            pub const ALL: [Check; 58] = [$(Check::$variant),+];
+            pub const ALL: [Check; 61] = [$(Check::$variant),+];
 
             pub fn id(self) -> &'static str {
                 match self {
@@ -400,6 +403,21 @@ check_table! {
          object"
     ),
     (
+        VarTag,
+        "var-tag",
+        Objects,
+        "a variable the project describes as a tag (variables.toml's tag = \"waypoint\") \
+         names the tag of an object of that kind in the module: GetObjectByTag finds \
+         nothing for one no object has"
+    ),
+    (
+        VarResref,
+        "var-resref",
+        Objects,
+        "a variable the project describes as a resource's name (variables.toml's resref = \
+         \"dlg\") names a resource of that type in the module, its haks or the game"
+    ),
+    (
         VarScript,
         "var-script",
         Objects,
@@ -450,6 +468,15 @@ check_table! {
         Module,
         "a blueprint a palette grouping's from file lists is in the module, its haks or \
          the game, of a type the group is offered in"
+    ),
+    (
+        StockBlueprint,
+        "stock-blueprint",
+        Objects,
+        "where the project hides the game's own blueprints from its palettes \
+         (moonglow.toml's [palette] stock = \"hide\"), no object of its areas is placed \
+         from one (its TemplateResRef, a store's ResRef, names a blueprint the game's own \
+         files give, not the module, a hak or the override)"
     ),
     (
         BakeRules,
@@ -1709,6 +1736,65 @@ pub fn talk_range(module: &Module, table: Option<&mg_tlk::Tlk>, skip: &Skip) -> 
     out
 }
 
+/// Objects of the module's areas placed from the game's own blueprints
+/// (`stock-blueprint`), where the project hides those from its palettes
+/// (`[palette] stock = "hide"`): each with its area and its place there.
+/// Where a blueprint comes from is the palette's [`Source`] of it: the
+/// module where it has the file, else the load order's layer that gives
+/// it. Every tool says the same (Verify, `mg verify`).
+///
+/// [`Source`]: crate::palette::Source
+pub fn stock_blueprints(module: &Module, resman: &ResMan, skip: &Skip) -> Vec<Finding> {
+    use crate::palette::Source;
+    use crate::palette_groups::Stock;
+    let mut out = Vec::new();
+    if module.project_file.palette.stock != Stock::Hide
+        || skip.check(Check::StockBlueprint)
+        || skip.source("module")
+    {
+        return out;
+    }
+    let q = crate::query::Query { placed: Some(true), ..Default::default() };
+    // (Each blueprint's source once.)
+    let mut game: HashMap<ResKey, bool> = HashMap::new();
+    for f in crate::query::find(module, &q) {
+        let (Some(resref), Some((area, index))) = (f.resref, f.placed) else { continue };
+        if resref.is_empty() {
+            continue;
+        }
+        let blueprint = ResKey::new(resref, f.restype);
+        let stock = *game
+            .entry(blueprint)
+            .or_insert_with(|| Source::of(&blueprint, Some(module), resman) == Some(Source::Game));
+        let git = ResKey::new(area, ResType::GIT);
+        if !stock || skip.resource(&git) {
+            continue;
+        }
+        let kind = mg_rules::ObjectKind::from_restype(f.restype)
+            .map_or_else(|| "object".to_string(), |k| format!("{k:?}").to_lowercase());
+        let ext = f.restype.extension().unwrap_or_default();
+        let called = match (f.name.trim(), f.tag.trim()) {
+            ("", "") => String::new(),
+            ("", tag) => format!(" ({tag})"),
+            (name, _) => format!(" ({name})"),
+        };
+        out.push(Finding {
+            severity: Severity::Warning,
+            check: Cow::Borrowed(Check::StockBlueprint.id()),
+            source: "module".into(),
+            resource: git,
+            at: format!("{kind} {index} in {area}"),
+            message: format!(
+                "the {kind}{called} is placed from {resref}.{ext}, one of the game's own \
+                 blueprints, which the project hides from its palettes ([palette] stock = \
+                 \"hide\" in moonglow.toml): a blueprint of the module or a hak in its place \
+                 keeps it the project's"
+            ),
+        });
+    }
+    out
+}
+
 /// The project's palette groupings (`[palette.*]`,
 /// [`crate::palette_groups`]), held to the palettes they are offered in:
 /// what of their rules and lists wasn't understood (`palette-rules`), a
@@ -1774,7 +1860,8 @@ pub fn palette_groups(
         let mut filled = vec![false; g.groups.len()];
         for kind in BlueprintKind::ALL.into_iter().filter(|k| empty && g.offered(*k)) {
             let listed = palettes.entry(kind).or_insert_with(|| read(kind));
-            let keyed: Vec<(ResRef, &str)> = listed.iter().map(|(r, n)| (*r, n.as_str())).collect();
+            let keyed: Vec<crate::palette_groups::Keyed> =
+                listed.iter().map(|(r, n)| (*r, n.as_str(), None)).collect();
             for (i, members) in g.sort(kind, &keyed).groups.iter().enumerate() {
                 filled[i] |= !members.is_empty();
             }
@@ -3681,7 +3768,9 @@ impl Once {
             Once::MusicDelay => &[MusicDelay],
             Once::Transitions => &[TransitionHidden],
             Once::Tags => &[TagUnique],
-            Once::Described => &[VarType, VarValue, VarObject, VarName, VarRuntime, VarRequires],
+            Once::Described => {
+                &[VarType, VarValue, VarObject, VarName, VarRuntime, VarRequires, VarTag, VarResref]
+            }
             Once::Read => &[VarScript],
         }
     }
@@ -3814,6 +3903,9 @@ fn resources_once(
     let indexes = TileIndexes::default();
     // (What each sound file holds, read once for every area that names it.)
     let judged = crate::sounds::Judged::default();
+    // (Every area's and placed object's tag, read once a run where a
+    // described variable is a tag: `var-tag`.)
+    let module_tags = std::sync::OnceLock::new();
     let (rm, beside) = (d.rm, &*d);
     let started = Instant::now();
     let found: Vec<Option<OfOne>> = keys
@@ -3871,7 +3963,8 @@ fn resources_once(
                 let lookup = (kept.lookup)
                     .get_or_insert_with(|| var_desc::ModuleLookup::new(module, Some(rm)));
                 let lists = (lookup as &var_desc::ModuleLookup, &mut kept.choices);
-                described_variables(&mut w, module, key, &gff, variables, lists, &mut unlisted);
+                let found = (key, &gff, variables);
+                described_variables(&mut w, module, found, lists, &module_tags, &mut unlisted);
             });
             run(Once::Read, &mut || variables_read(&mut w, module, key, &gff, variables, reads));
             kept.tables = std::mem::take(&mut w.tables);
@@ -4813,10 +4906,9 @@ fn merged_areas(d: &mut Doctor, module: &Module) {
 fn described_variables(
     d: &mut Doctor,
     module: &Module,
-    key: ResKey,
-    gff: &mg_gff::Gff,
-    found: &[crate::var_desc::Found],
+    (key, gff, found): (ResKey, &mg_gff::Gff, &[crate::var_desc::Found]),
     lists: (&crate::var_desc::ModuleLookup, &mut HashMap<String, crate::var_desc::Choices>),
+    tags: &std::sync::OnceLock<crate::tags::TagIndex>,
     unlisted: &mut Vec<Unlisted>,
 ) {
     use crate::var_desc::{self, Unknown, type_label};
@@ -4826,6 +4918,7 @@ fn described_variables(
     }
     let file = vars.file();
     let (lookup, choices) = lists;
+    let tags = || tags.get_or_init(|| tags_of_module(module));
     let mut unread: HashSet<&str> = HashSet::new();
     // What each object (by its path) has without what one of its
     // variables needs beside it. (An object's variables are found
@@ -4925,6 +5018,47 @@ fn described_variables(
             );
             d.push(Severity::Warning, Check::VarObject, "module", key, at.clone(), message);
         }
+        let text = (f.var_type == Some(crate::vars::VarType::String))
+            .then_some(f.value.as_str())
+            .filter(|v| !v.is_empty());
+        if let (Some(kind), Some(tag)) = (desc.tag, text)
+            && !tags().places(tag.as_bytes()).iter().any(|p| kind.is_of(*p))
+        {
+            let any = tags().places(tag.as_bytes()).first().map(|p| p.describe());
+            let other = any.map(|p| format!(" (only {p} has it)")).unwrap_or_default();
+            let message = format!(
+                "{}: no {} in the module has the tag {tag}{other} ({file}:{} says it is the tag \
+                 of {} {}): GetObjectByTag finds nothing",
+                f.name,
+                kind.name(),
+                desc.line,
+                var_desc::article_of(kind.name()),
+                kind.name()
+            );
+            d.push(Severity::Warning, Check::VarTag, "module", key, at.clone(), message);
+        }
+        if let (Some(t), Some(name)) = (desc.resref, text) {
+            let there = |t: ResType| {
+                ResRef::from_str(name).is_ok_and(|r| {
+                    let k = ResKey::new(r, t);
+                    module.contains(&k) || d.rm.contains(&k)
+                })
+            };
+            // (A script is run compiled: its source or what it compiles to.)
+            let found = match t {
+                ResType::NSS | ResType::NCS => there(ResType::NSS) || there(ResType::NCS),
+                t => there(t),
+            };
+            if !found {
+                let ext = t.extension().unwrap_or("?");
+                let message = format!(
+                    "{}: there is no {name}.{ext} in the module, its haks or the game ({file}:{} \
+                     says it names a {ext} resource)",
+                    f.name, desc.line
+                );
+                d.push(Severity::Warning, Check::VarResref, "module", key, at.clone(), message);
+            }
+        }
         let typed = matches!(
             f.var_type,
             Some(
@@ -4933,7 +5067,8 @@ fn described_variables(
                     | crate::vars::VarType::String
             )
         );
-        if !typed || !(desc.has_list() || desc.min.is_some() || desc.max.is_some()) {
+        if !typed || !(desc.has_list() || desc.min.is_some() || desc.max.is_some() || desc.boolean)
+        {
             continue;
         }
         let c = choices.entry(desc.name.clone()).or_insert_with(|| desc.choices(lookup));
@@ -4952,6 +5087,34 @@ fn described_variables(
             d.push(Severity::Warning, Check::VarValue, "module", key, at, message);
         }
     }
+}
+
+/// Every area's and placed object's tag in the module, its areas read on
+/// every core ([`crate::tags::TagIndex::of_module`]'s, in its order).
+fn tags_of_module(module: &Module) -> crate::tags::TagIndex {
+    let mut keys: Vec<ResKey> = (module.keys())
+        .filter(|k| matches!(k.restype, ResType::ARE | ResType::GIT))
+        .copied()
+        .collect();
+    keys.sort();
+    let parts: Vec<crate::tags::TagIndex> = keys
+        .par_iter()
+        .map(|key| {
+            let mut index = crate::tags::TagIndex::default();
+            if let Some(Ok(g)) = module.gff(key) {
+                match key.restype {
+                    ResType::ARE => index.add_area(key.resref, &g.root),
+                    _ => index.add_git(key.resref, &g.root),
+                }
+            }
+            index
+        })
+        .collect();
+    let mut all = crate::tags::TagIndex::default();
+    for part in &parts {
+        all.absorb(part);
+    }
+    all
 }
 
 /// Variables kept in the module's files as another type than every one of
@@ -6623,6 +6786,124 @@ endmodelgeom fx\ndonemodel fx\n";
         assert!(!f.iter().any(|f| f.check == "var-requires"));
     }
 
+    /// Issue 63, part 3: a bool is 0 or 1 (`var-value`), a tag is one an
+    /// object of its kind has in the module (`var-tag`), and a resource's
+    /// name is one the load order has (`var-resref`; a script's source or
+    /// what it compiles to). An empty value is not set, and not said.
+    #[test]
+    fn a_variable_s_bool_tag_and_resref_are_checked() {
+        let dir = mg_testkit::scratch_dir("doctor-typed-variables");
+        let s = |t: &str| Value::String(t.as_bytes().to_vec());
+        let var = |name: &str, value: Value| {
+            let mut v = Struct::new(0);
+            v.set("Name", s(name));
+            v.set("Type", Value::Dword(if matches!(value, Value::Int(_)) { 1 } else { 3 }));
+            v.set("Value", value);
+            v
+        };
+        let object = |id: u32, tag: &str, vars: Vec<Struct>| {
+            let mut o = Struct::new(id);
+            o.set("Tag", s(tag));
+            o.set("VarTable", Value::List(vars));
+            o
+        };
+        let mut m = Module::new();
+        m.set_gff(key("module", ResType::IFO), &Gff::new(*b"IFO ")).unwrap();
+        let mut are = Gff::new(*b"ARE ");
+        are.root.set("Tag", s("INN"));
+        m.set_gff(key("inn", ResType::ARE), &are).unwrap();
+        let mut git = Gff::new(*b"GIT ");
+        let crate_ = object(
+            9,
+            "CRATE",
+            vec![
+                var("breakable", Value::Int(2)),
+                var("sealed", Value::Int(1)),
+                var("return_point", s("WP_HOME")),
+                var("rally_point", s("CRATE")),
+                var("lost_point", s("WP_NOWHERE")),
+                var("empty_point", s("")),
+                var("home_area", s("INN")),
+                var("chat_dialog", s("innkeeper")),
+                var("lost_dialog", s("nobody")),
+                var("on_open", s("crate_open")),
+                var("on_shut", s("crate_shut")),
+            ],
+        );
+        git.root.set("Placeable List", Value::List(vec![crate_]));
+        git.root.set("WaypointList", Value::List(vec![object(5, "WP_HOME", Vec::new())]));
+        m.set_gff(key("inn", ResType::GIT), &git).unwrap();
+        // (A script's source in the module, another compiled only.)
+        m.set(key("crate_open", ResType::NSS), b"void main() {}\n".to_vec());
+        m.save_as(&crate::ModuleLocation::Folder(dir.clone())).unwrap();
+        std::fs::write(
+            dir.join("variables.toml"),
+            "[breakable]\ntype = \"bool\"\nform = true\n\
+             [sealed]\ntype = \"bool\"\n\
+             [return_point]\ntype = \"string\"\ntag = \"waypoint\"\n\
+             [rally_point]\ntype = \"string\"\ntag = \"waypoint\"\n\
+             [lost_point]\ntype = \"string\"\ntag = \"waypoint\"\n\
+             [empty_point]\ntype = \"string\"\ntag = \"waypoint\"\n\
+             [home_area]\ntype = \"string\"\ntag = \"area\"\n\
+             [chat_dialog]\ntype = \"string\"\nresref = \"dlg\"\n\
+             [lost_dialog]\ntype = \"string\"\nresref = \"dlg\"\n\
+             [on_open]\ntype = \"string\"\nresref = \"ncs\"\n\
+             [on_shut]\ntype = \"string\"\nresref = \"nss\"\n",
+        )
+        .unwrap();
+        let rm = resman(&[
+            ("innkeeper", ResType::DLG, b"DLG V3.2"),
+            ("crate_shut", ResType::NCS, b"NCS V1.0"),
+        ]);
+        let m = Module::open(&dir).unwrap();
+        assert_eq!(m.project_file.warnings, Vec::<String>::new());
+        let found: Vec<(String, String, String)> = examine(&m, &rm, TalkTables::default())
+            .iter()
+            .filter(|x| x.check.starts_with("var-"))
+            .map(|x| (x.check.to_string(), x.at.clone(), x.message.clone()))
+            .collect();
+        let at = |name: &str| format!("placeable 0 (CRATE) › {name}");
+        let said: Vec<(&str, &str)> =
+            found.iter().map(|(c, a, _)| (c.as_str(), a.rsplit(" › ").next().unwrap())).collect();
+        assert_eq!(
+            said,
+            [
+                ("var-value", "breakable"),
+                ("var-tag", "rally_point"),
+                ("var-tag", "lost_point"),
+                ("var-resref", "lost_dialog")
+            ],
+            "{found:#?}"
+        );
+        assert!(found[0].1.ends_with("breakable"), "{}", at("breakable"));
+        assert_eq!(
+            found[0].2,
+            "breakable: 2 is neither 0 nor 1: a bool is 0 (false) or 1 (true) (variables.toml:1)"
+        );
+        assert_eq!(
+            found[1].2,
+            "rally_point: no waypoint in the module has the tag CRATE (only placeable 0 in inn \
+             has it) (variables.toml:9 says it is the tag of a waypoint): GetObjectByTag finds \
+             nothing"
+        );
+        assert_eq!(
+            found[2].2,
+            "lost_point: no waypoint in the module has the tag WP_NOWHERE (variables.toml:12 says \
+             it is the tag of a waypoint): GetObjectByTag finds nothing"
+        );
+        assert_eq!(
+            found[3].2,
+            "lost_dialog: there is no nobody.dlg in the module, its haks or the game \
+             (variables.toml:24 says it names a dlg resource)"
+        );
+        // Each left out by its id.
+        let skip = Skip::parse(&["var-tag", "var-resref"]).unwrap();
+        let f =
+            examine_groups(&m, &rm, TalkTables::default(), &skip, &mut Timings::default(), None);
+        assert!(!f.iter().any(|f| f.check == "var-tag" || f.check == "var-resref"));
+        assert!(f.iter().any(|f| f.check == "var-value"));
+    }
+
     #[test]
     fn variables_are_held_to_the_project_s_descriptions() {
         let dir = mg_testkit::scratch_dir("doctor-described-variables");
@@ -7583,6 +7864,68 @@ Top=Road\nBottom=Road\n[GROUPS]\nCount=0\n";
         assert!(other.iter().any(|f| f.message.contains("you (code zz) have none")), "{other:?}");
         let skip = Skip::parse(&["talk-range"]).unwrap();
         assert!(talk_range(&m, Some(&t), &skip).is_empty());
+    }
+
+    /// With `[palette] stock = "hide"`, each object placed from one of
+    /// the game's blueprints is said, with its area and place; not one
+    /// placed from the module's or a hak's (nor the module's copy of a
+    /// game's blueprint), nor anything without "hide", nor when skipped.
+    #[test]
+    fn objects_placed_from_the_game_s_blueprints_are_said_where_the_project_hides_them() {
+        use mg_gff::{Gff, Struct, Value};
+        let mut game = MemContainer::new();
+        for r in ["plc_chest1", "plc_barrel", "nw_guard"] {
+            game.insert(key(r, if r == "nw_guard" { ResType::UTC } else { ResType::UTP }), vec![0]);
+        }
+        let mut hak = MemContainer::new();
+        hak.insert(key("hak_table", ResType::UTP), vec![0]);
+        let mut rm = ResMan::new();
+        rm.add(priority::KEY, "game", LayerClass::Key, game);
+        rm.add(priority::HAK, "hak:a", LayerClass::Erf, hak);
+        let mut m = Module::new();
+        let mut ifo = Gff::new(*b"IFO ");
+        let mut a = Struct::new(6);
+        a.set("Area_Name", Value::ResRef(b"inn".to_vec()));
+        ifo.root.set("Mod_Area_list", Value::List(vec![a]));
+        m.set_info(&ifo).unwrap();
+        // (The module's own copy of the barrel.)
+        m.set(key("plc_barrel", ResType::UTP), vec![0]);
+        let placed = |template: &str, tag: &str| {
+            let mut s = Struct::new(9);
+            s.set("TemplateResRef", Value::resref(ResRef::from_str(template).unwrap()));
+            s.set("Tag", Value::String(tag.as_bytes().to_vec()));
+            s
+        };
+        let mut git = Gff::new(*b"GIT ");
+        git.root.set(
+            "Placeable List",
+            Value::List(vec![
+                placed("hak_table", "TABLE"),
+                placed("plc_chest1", "CHEST"),
+                placed("plc_barrel", "BARREL"),
+            ]),
+        );
+        git.root.set("Creature List", Value::List(vec![placed("nw_guard", "GUARD")]));
+        m.set_gff(key("inn", ResType::GIT), &git).unwrap();
+        assert!(stock_blueprints(&m, &rm, &Skip::default()).is_empty(), "shown: nothing said");
+        m.project_file.apply("moonglow.toml", "[palette]\nstock = \"mark\"\n", false);
+        assert!(stock_blueprints(&m, &rm, &Skip::default()).is_empty(), "marked: nothing said");
+        m.project_file.apply("moonglow.toml", "[palette]\nstock = \"hide\"\n", false);
+        let f = stock_blueprints(&m, &rm, &Skip::default());
+        let said: Vec<(&str, &str)> = f.iter().map(|f| (f.check.as_ref(), f.at.as_str())).collect();
+        assert_eq!(
+            said,
+            [("stock-blueprint", "creature 0 in inn"), ("stock-blueprint", "placeable 1 in inn")]
+        );
+        assert!(
+            f.iter()
+                .all(|f| f.severity == Severity::Warning && f.resource == key("inn", ResType::GIT))
+        );
+        assert!(f[1].message.contains("(CHEST) is placed from plc_chest1.utp"), "{}", f[1].message);
+        assert_eq!(Check::from_id("stock-blueprint").map(Check::group), Some(Group::Objects));
+        for skip in [&["stock-blueprint"][..], &["objects"], &["inn.git"]] {
+            assert!(stock_blueprints(&m, &rm, &Skip::parse(skip).unwrap()).is_empty(), "{skip:?}");
+        }
     }
 
     /// A palette grouping's rules not understood, a group no blueprint of
