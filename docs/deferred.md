@@ -3,7 +3,7 @@ type: Backlog
 title: 'Deferred: what was left out, for a decision later'
 description: What finished work left undone or unchecked, filed by area of the program (an entry's last words say which report, issue or review it came from), each awaiting a verdict - fix, add or drop; what is settled by decision or design is gathered at the end.
 tags: [backlog, deferred, after-parity]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-07T06:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-07T11:22:21Z }
 ---
 
 # Deferred: what was left out, for a decision later
@@ -376,7 +376,24 @@ galleries' pictures made for 2 ms a frame and kept while in sight.
   was. Deferred as going beyond what was asked: it is the save's
   general rule for a category that loses its entries, not Delete
   Category's, and changing it changes what every save writes. (S)
-  (RulesOfOverwatch's Delete Category, 2026-12-05)
+  (RulesOfOverwatch's Delete Category, 2026-12-05) New Palette makes
+  the case common: a palette from nothing starts with every blueprint
+  of the type in its one category, and the builder then moves them out
+  into new, empty categories. Once that category was saved full and is
+  emptied, it keeps an empty `LIST`. The owner ruled to keep the
+  save's rule as it is (T5-3 B, 2026-12-07).
+
+- **Which file the DM's Creator reads for the custom palette.** The
+  owner asked whether the game's DM Creator reads `<type>palcus.itp`
+  alone, or the skeleton `<type>pal.itp` too. Only a DM client joined
+  to a server shows the Creator, and the sandboxed client joins only
+  with a CD key (`MG_CLIENT_CDKEY`), which this machine's runs do not
+  have. Waiting on the owner's key: `client_render`'s
+  `joined_dm_creator_reads_the_custom_palette` (ignored; a skeleton and
+  a custom palette that name category 40 differently, and an item
+  category in the custom palette alone) answers it by its pictures.
+  Moonglow keeps both files in step either way. (S) (The owner's T5,
+  2026-12-07)
 
 ## Custom content data (2DAs and talk tables)
 
@@ -397,6 +414,23 @@ Nothing open.
   (Interface's review of the Outliner's Start Location row, 2026-12-02.)
 
 ## Rendering: creatures, particles, water and shaders
+
+- **A door's, placeable's or item's turn cut to a tenth, on Windows
+  and macOS** (GitHub issue 65, 2026-12-07). The area view draws the
+  turn as the game's server cuts it
+  ([findings](findings.md#a-doors-placeables-or-items-turn-is-cut-to-a-tenth-of-a-degree)),
+  with the arithmetic measured on Linux, where the server and Moonglow
+  both use glibc's `sinf`, `cosf` and `atan2f`. A server on Windows
+  or macOS uses that system's C library, and Moonglow there uses its
+  own: a turn that lies within a few millionths of a degree of a tenth
+  could be cut otherwise. CI shows the two libraries do differ there:
+  Moonglow's arithmetic gives 37.9° for a Bearing of 38° on Windows
+  (38.0° on Linux) and 6.0° for 6° on macOS (5.9° on Linux), so the
+  unit test holds off-glibc turns to within a tenth. Whether the
+  game's own server there cuts as Moonglow does is unmeasured.
+  `orientation_look` run with that system's
+  client (its built-in server) would settle it. (S) (waits on a Windows
+  machine and a Mac)
 
 - **Texture replacements on meshes with materials, unmeasured
   edges** (GitHub issue 59, 2026-12-03; waiting on a client run, which
@@ -786,6 +820,19 @@ Nothing open.
   comparison)
 
 ## Models and textures
+
+- **The lava's DDS alone, with its rippling TXI, is left out by the
+  client; Moonglow draws it gray.** In `procedure_dds_beside_tga`
+  (`client_render/batch6.rs`) the client draws no card of the game's
+  `tde01_lava01.dds` with its TXI and no TGA, where
+  `batch6_procedure_on_dds` drew the zombie's coals and the floor stones
+  under the same procedure flat gray, as Moonglow draws all three. What
+  tells the two apart (the TXI's `channelscale`, `channeltranslate`,
+  `defaultwidth`, or `alphamean`, or the picture) is not known. No builder
+  content is known to hit it: the game's and the Abyss tileset's lava
+  have a TGA, which both now draw. Deferred because it goes beyond
+  BR87's fix and needs a client reading of its own: cards that change one
+  of those lines at a time. (S, builder report BR87, December 2026)
 
 - **A skin's vertex that no bone weighs, in a face.** Moonglow draws the face
   without the vertex's weight (a custom creature's rule). A card of it was

@@ -3,7 +3,7 @@ type: Manual Page
 title: Areas
 description: Areas - the viewer's header and its popovers, minimaps and camera, selecting, arranging and placing objects, Setup Store, duplicate tags, claimed and protected areas, painting placeables, painting terrain, tiles, Area Properties, area sounds and making tilesets.
 tags: [manual, areas, terrain, tiles]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-07T06:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-07T08:19:36Z }
 ---
 
 # Areas
@@ -1088,9 +1088,11 @@ stalk, up and to the right of the selected object.
 - The model grows from its feet, so it stays on the ground. It grows the
   same in every direction, as the game draws it. The game scales a
   model by one number (`ScaleX`), the same in every direction, whatever
-  its file's `ScaleY` and `ScaleZ` say. Adjust Location's Scale is that
-  number. A placed creature's Properties have it too, on their
-  Appearance page.
+  its file's `ScaleY` and `ScaleZ` say. The handle writes the three
+  numbers alike, as Adjust Location's Scale does. A placed creature's
+  Properties have the scale too, on their Appearance page, where each of
+  the three numbers can be set alone ([An object's
+  scale](05-blueprints.md#an-objects-scale)).
 - As with the tilt, the model changes, and what the object blocks does
   not. This applies to the objects that a tilt works on.
 - If several objects are selected, each scales about its own feet.
@@ -1484,8 +1486,10 @@ The menu has these items:
     - **Z rotation** leans it to one side about its own Y axis.
     - The game makes them in that order, with X outermost.
   - **Scale** scales the model the same in every direction. The game
-    reads one number, `ScaleX`. Moonglow writes the three numbers the
-    same, as Aurora does. A file whose `ScaleY` or `ScaleZ` is different
+    draws `ScaleX` on all three axes. It ignores `ScaleY` and `ScaleZ`.
+    This field writes the three numbers the same, as Aurora does. To set
+    each number alone, use the Scale row of Properties ([An object's
+    scale](05-blueprints.md#an-objects-scale)). A file whose `ScaleY` or `ScaleZ` is different
     (set by hand or by another tool) keeps them until Scale is changed,
     and the window says so.
   - The offsets move the model along the object's own axes. The axes are
@@ -1495,6 +1499,15 @@ The menu has these items:
     each object's own rotations and offsets as they were. A new X
     rotation leaves each object's Scale as it was.
   - The area view draws all of this as the game client does.
+  - The game client turns a door, a placeable, or an item only to a
+    tenth of a degree, and it often turns it a tenth less than its
+    Bearing. For example, it draws a Bearing of 90° at 89.9°. The area
+    view draws the same turn. Thus two wide panels placed end to end
+    at a Bearing of 90° show a small step and a thin crack at the
+    seam, in the area view and in the game. The rotations of the
+    visual transform are not cut. To turn a model exactly, give it a
+    Bearing of 0 and turn it with **X rotation**. But the walkmesh does
+    not turn with X rotation: it stays at the Bearing.
   - None of it changes what the object blocks. The game keeps a
     placeable's or a door's walkmesh where the object's position and
     Bearing put it, at its own size, whatever the visual transform is.
@@ -2372,7 +2385,13 @@ next time.
   everything that sticks out of the model, so a small overlap can be what
   makes floors meet. When **Snap** is on, the row begins on the snapping
   grid. When **Turn** is on, its direction snaps to the snapping angle.
-  The row follows the ground, walkable or not, so a walkway can cross water. On water, it is on the surface of the water. **Height** raises it. If several
+  The row uses the ground of the same kind as the ground where you
+  pressed, as a dab does. If you press on the street, the row stays on
+  the street. A piece whose spot is on a building's block (or on other
+  ground of the other kind) is not put down, and the next pieces stay in
+  their places. To lay a walkway across water, press on the water. On
+  water, the row is on the surface of the water. **Height** raises it.
+  If several
   placeables are chosen, each piece is a random pick. The end of a row is
   ringed in green. A drag that begins at it (within a meter) continues
   from there. The first piece of the next leg is against the last piece
@@ -2389,8 +2408,17 @@ next time.
   of the first piece is where you pressed (on the snapping grid, when
   **Snap** is on). Pieces
   continue until they cover the rectangle, so the last row and piece can
-  reach a little past it. Fill follows the ground as Row does. **Height**
-  raises it.
+  reach a little past it. A fill lays at most 2,500 pieces. If small
+  pieces (dice, coins, candles) or a Gap that overlaps them need more
+  than that, the pieces go farther apart, so that they still cover the
+  full rectangle. A drag over a smaller rectangle keeps them closer.
+  A flat piece (a painting, a sign, ivy) is less than a quarter as deep
+  as it is wide. Its rows are as far apart as the piece is wide, so the
+  rows are as far apart as the columns. They do not touch as a solid
+  slab. The same rule applies to Row when you turn its pieces by 90°.
+  Fill uses the ground of the same kind as the ground where you pressed,
+  as Row does. A piece whose spot is on the other kind of ground is not
+  put down. **Height** raises it.
 - **Erase** removes placeables instead. Its circle is red, and you set
   its size as for Scatter. It removes the placeables of the chosen
   blueprints that you drag it over. It marks each one with a red cross
@@ -3076,7 +3104,10 @@ these:
 
   **TXI** says that the texture has one. A DDS beats a TGA of the same
   name within the folders, within the haks, and within the archives of
-  the game, in turn, as in the game.
+  the game, in turn, as in the game. A texture whose TXI has the
+  rippling procedure (`proceduretype arturo`) and is not shiny water is
+  the exception: the game reads its TGA wherever the TGA is, over any
+  DDS. The game's lava, `tde01_lava01`, is one of these.
 - What draws it, one line for each way:
   - As which slot of which mesh nodes: **diffuse**, **normal**,
     **specular**, **roughness**, **height**, **illumination**, or

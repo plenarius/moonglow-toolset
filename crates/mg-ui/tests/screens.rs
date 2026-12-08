@@ -2,7 +2,7 @@
 //! into `target/test-output/screens/` (kept from run to run: each test adds
 //! its pictures). Not checks; run by hand:
 //! `cargo test -p mg-ui --test screens -- --ignored`. With `MG_LIGHT` set,
-//! in the light theme (Options › General › Light theme), into
+//! in the light theme (Options › General › Theme: Light), into
 //! `target/test-output/screens-light/` (a folder of the same name for
 //! each: `screens-light/screens-area/`...); the tests' own files then
 //! belong in another folder, or the dark run's pictures beside them are
@@ -4257,6 +4257,67 @@ fn creature_scale() {
     }
 }
 
+/// A placed placeable's Properties with its Scale: its three axes alike
+/// (`scale-axes-locked-*.png`) and unequal (`scale-axes-unlocked-*.png`),
+/// narrow and wide, at two interface sizes.
+#[test]
+#[ignore]
+fn placeable_scale() {
+    mg_testkit::gpu::hold();
+    let root = mg_testkit::corpus!();
+    let dir = mg_testkit::output_dir("screens");
+    let install = GameInstall::new(&root, None, "en");
+    let game = mg_rules::GameData::open(&install).unwrap();
+    let mut rng = fastrand::Rng::with_seed(5);
+    let mut m = mg_module::new::new_module(&game, "Scale", &mut rng).unwrap();
+    let spec = mg_module::new::AreaSpec {
+        name: "Camp".into(),
+        tileset: mg_core::ResRef::from_str("ttr01").unwrap(),
+        width: 2,
+        height: 2,
+    };
+    let area = mg_module::new::add_area(&mut m, &game, &spec, &mut rng).unwrap();
+    let key = ResKey::parse("plc_chest1", ResType::UTP).unwrap();
+    let data = game.resman.get(&key).unwrap().into_owned();
+    let mut chest = mg_gff::Gff::read(&data).unwrap().root;
+    chest.set("Static", mg_gff::Value::Byte(0));
+    let items = [glam::Vec3::splat(1.5), glam::Vec3::new(1.5, 1.0, 2.25)].map(|scale| {
+        let visual = mg_area::VisualTransform { scale, ..Default::default() };
+        let mut s = chest.clone();
+        s.set("VisTransformList", mg_area::edit::visual_transform_list(visual));
+        s
+    });
+    let git = ResKey::new(area, ResType::GIT);
+    let mut g = m.gff(&git).unwrap().unwrap();
+    g.root.set("Placeable List", mg_gff::Value::List(items.into()));
+    m.set_gff(git, &g).unwrap();
+    let file = mg_testkit::scratch_dir("screens-placeable-scale").join("scale.mod");
+    m.save_as(&mg_module::ModuleLocation::Archive(file.clone())).unwrap();
+    for (i, state) in ["locked", "unlocked"].into_iter().enumerate() {
+        let path = GffPath::root().item("Placeable List", i);
+        let tab = mg_ui::Tab::Instance { area, path: path.clone() };
+        for (zoom, shape, size) in
+            [(100, "narrow", 360.0), (100, "wide", 760.0), (200, "narrow", 360.0)]
+        {
+            let mut app = Moonglow::new(Some(install.clone()), Box::new(NoDialogs::default()));
+            app.open_module(&file);
+            app.palette_dock = false;
+            app.blueprint_pages.insert((git, path.clone()), "Basic");
+            app.actions.push(mg_ui::Action::OpenTab(tab.clone()));
+            let scale = f32::from(zoom) / 100.0;
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(820.0, 800.0) * scale)
+                .wgpu()
+                .build_ui_state(|ui, app: &mut Moonglow| app.ui(ui), app);
+            h.state_mut().settings.ui_scale = Some(zoom);
+            h.run_steps(20);
+            place(&mut h, &tab, (20.0, 60.0), (size, 672.0));
+            h.run_steps(20);
+            shoot(&mut h, &dir, &format!("scale-axes-{state}-{shape}-{zoom}"));
+        }
+    }
+}
+
 /// A cleric's Classes page in windows narrow and wide: its two domain
 /// pickers in reach, not at (or past) the window's edge.
 #[test]
@@ -7305,6 +7366,91 @@ fn palette_categories_window() {
     shoot(&mut h, &dir, "palette-categories");
     h.get_by_label("Remove").click();
     shoot(&mut h, &dir, "palette-categories-remove");
+}
+
+/// Palette Categories' New Palette…: the window from nothing, from the
+/// game's categories and from a skeleton file, each with what moves
+/// (`palette-new-nothing`, `palette-new-game`, `palette-new-file`); and
+/// the Custom palette after a palette from nothing is made
+/// (`palette-new-made`).
+#[test]
+#[ignore]
+fn palette_new_window() {
+    mg_testkit::gpu::hold();
+    let root = mg_testkit::corpus!();
+    let dir = mg_testkit::output_dir("screens");
+    let scratch = mg_testkit::scratch_dir("screens-palette-new");
+    let mut m = mg_module::Module::new();
+    m.set_info(&mg_gff::Gff::new(*b"IFO ")).unwrap();
+    let game = mg_rules::GameData::open(&GameInstall::new(&root, None, "en")).unwrap();
+    for (name, from) in
+        [("mg_chest_a", "plc_chest1"), ("mg_chest_b", "plc_chest1"), ("mg_barrel", "plc_barrel")]
+    {
+        let data = game.resman.get_named(from, ResType::UTP).unwrap().into_owned();
+        let mut g = mg_gff::Gff::read(&data).unwrap();
+        g.root
+            .set("TemplateResRef", mg_gff::Value::resref(mg_core::ResRef::from_str(name).unwrap()));
+        if name == "mg_barrel" {
+            // (Military, which the file lacks.)
+            g.root.set("PaletteID", mg_gff::Value::Byte(8));
+        }
+        m.set_gff(ResKey::parse(name, ResType::UTP).unwrap(), &g).unwrap();
+    }
+    let path = scratch.join("palette.mod");
+    m.save_as(&mg_module::ModuleLocation::Archive(path.clone())).unwrap();
+    // A skeleton file: the game's Containers & Switches (6) and one of its
+    // own, first.
+    let mut file = mg_gff::Gff::new(*b"ITP ");
+    let category = |name: &str, id: u8| {
+        let mut s = mg_gff::Struct::new(1);
+        s.set("NAME", mg_gff::Value::String(name.as_bytes().to_vec()));
+        s.set("ID", mg_gff::Value::Byte(id));
+        s
+    };
+    let main = vec![category("Village Props", 40), category("Containers", 6)];
+    file.root.set("MAIN", mg_gff::Value::List(main));
+    file.root.set("RESTYPE", mg_gff::Value::Word(ResType::UTP.0));
+    let itp = scratch.join("village.itp");
+    std::fs::write(&itp, file.to_bytes().unwrap()).unwrap();
+    let dialogs = NoDialogs { open: vec![itp], ..Default::default() };
+    let mut app = Moonglow::new(Some(GameInstall::new(&root, None, "en")), Box::new(dialogs));
+    app.open_module(&path);
+    show_palette(&mut app);
+    app.palette.kind = mg_module::palette::BlueprintKind::Placeable;
+    app.palette.tiles = false;
+    app.palette.custom = true;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1100.0, 800.0))
+        .wgpu()
+        .build_ui_state(|ui, app: &mut Moonglow| app.ui(ui), app);
+    h.run();
+    h.get_by_label("More").click();
+    h.run();
+    h.get_by_label("Categories…").click();
+    h.run();
+    h.get_by_label("New Palette…").click();
+    h.run();
+    shoot(&mut h, &dir, "palette-new-nothing");
+    h.get_by_label("The game's categories").click();
+    h.run();
+    shoot(&mut h, &dir, "palette-new-game");
+    h.get_by_label("A skeleton file").click();
+    h.run();
+    h.get_by_label("Choose File…").click();
+    h.run();
+    shoot(&mut h, &dir, "palette-new-file");
+    h.get_by_label("Nothing: one category to begin with").click();
+    h.run();
+    h.get_by_label("Make").click();
+    h.run();
+    h.state_mut().palette_categories = None;
+    h.run();
+    // (Its one category opened.)
+    if let Some(n) = h.query_all_by_label_contains("Unsorted").last() {
+        n.click();
+    }
+    h.run();
+    shoot(&mut h, &dir, "palette-new-made");
 }
 
 #[test]
@@ -22217,4 +22363,128 @@ fn open_in_viewer_menus() {
     right_click(&mut h, row.center());
     shoot(&mut h, &dir, "open-in-viewer-palette");
     has_item(&h);
+}
+
+/// The two sample user themes of the manual (`docs/themes`): Deep Sea on
+/// the dark theme, Parchment on the light. In each, the main window with
+/// a module's script and conversation open; Options › Appearance with the
+/// Theme list open; and a theme file chosen whose weak text is under
+/// 4.5:1, its warning under the list (a scratch file, not a sample).
+#[test]
+#[ignore]
+fn user_themes() {
+    mg_testkit::gpu::hold();
+    let dir = mg_testkit::scratch_dir("screens-user-themes");
+    let themes = dir.join("themes");
+    std::fs::create_dir_all(&themes).unwrap();
+    let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/themes");
+    for file in ["deep-sea.toml", "parchment.toml"] {
+        std::fs::copy(samples.join(file), themes.join(file)).unwrap();
+    }
+    std::fs::write(
+        themes.join("faint.toml"),
+        "name = \"Faint\"\nbase = \"dark\"\n[colors]\ntext-3 = \"#40464c\"\ntext-2 = \"#5a6068\"\n",
+    )
+    .unwrap();
+    let path = dir.join("sample.mod");
+    let mut m = mg_module::Module::new();
+    m.set_info(&mg_gff::Gff::new(*b"IFO ")).unwrap();
+    let script = ResKey::parse("greet_on_enter", ResType::NSS).unwrap();
+    m.set(
+        script,
+        b"// Greet the first player who enters.\nvoid main()\n{\n    object oPC = GetEnteringObject();\n    if (!GetIsPC(oPC) || GetLocalInt(OBJECT_SELF, \"greeted\"))\n        return;\n    SetLocalInt(OBJECT_SELF, \"greeted\", 1);\n    SpeakString(\"Well met, traveler.\");\n    int nGold = 25;\n    GiveGoldToCreature(oPC, nGold);\n}\n"
+            .to_vec(),
+    );
+    let talk = ResKey::parse("innkeeper", ResType::DLG).unwrap();
+    {
+        use mg_module::dialog::{Kind, Parent, add_node, new_dialog};
+        let mut g = new_dialog();
+        let hello =
+            add_node(&mut g, Parent::Root, "Welcome to the Moonstone Mask. A room, or a drink?");
+        add_node(&mut g, Parent::Node(Kind::Entry, hello), "A room for the night.");
+        add_node(&mut g, Parent::Node(Kind::Entry, hello), "Only a drink, thank you.");
+        m.set_gff(talk, &g).unwrap();
+    }
+    m.save_as(&mg_module::ModuleLocation::Archive(path.clone())).unwrap();
+    for (file, name) in [("deep-sea.toml", "deep-sea"), ("parchment.toml", "parchment")] {
+        let mut app = Moonglow::new(None, Box::new(NoDialogs::default()));
+        // (Editors as tabs, as a new installation's.)
+        app.settings = mg_ui::Settings::new_installation();
+        app.themes_dir = Some(themes.clone());
+        app.settings.no_last_area = true;
+        app.settings.dialog_no_backup = true;
+        app.settings.theme_file = Some(file.into());
+        app.open_module(&path);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .with_step_dt(1.0 / 60.0)
+            .wgpu()
+            .build_ui_state(|ui, app: &mut Moonglow| app.ui(ui), app);
+        h.run_steps(3);
+        h.state_mut().actions.push(mg_ui::Action::OpenTab(mg_ui::Tab::Dialog(talk)));
+        h.run_steps(5);
+        h.state_mut().actions.push(mg_ui::Action::OpenResource(script));
+        h.run_steps(5);
+        settle(&mut h);
+        shoot_main(&mut h, &dir, &format!("{name}-main"));
+        h.state_mut().actions.push(mg_ui::Action::OpenTab(mg_ui::Tab::Dialog(talk)));
+        settle(&mut h);
+        shoot_main(&mut h, &dir, &format!("{name}-conversation"));
+        if name == "deep-sea" {
+            // The file changed on disk, on the same base: loud bar, accent
+            // and hovered row, taken within a second, with a row hovered.
+            let file = themes.join(file);
+            let loud = std::fs::read_to_string(&file)
+                .unwrap()
+                .replace("bar = \"#15262d\"", "bar = \"#ff00ff\"")
+                .replace("hover-row = \"#183039\"", "hover-row = \"#ffaa00\"")
+                .replace("accent = \"#4fd1c5\"", "accent = \"#00ff00\"");
+            std::fs::write(&file, &loud).unwrap();
+            let now = h.ctx.input(|i| i.time);
+            for _ in 0..2 {
+                h.input_mut().time = Some(now + 1.5);
+                h.run_steps(1);
+            }
+            h.input_mut().time = None;
+            settle(&mut h);
+            h.hover_at(egui::pos2(200.0, 158.0));
+            settle(&mut h);
+            shoot_main(&mut h, &dir, "deep-sea-reloaded");
+            std::fs::copy(samples.join("deep-sea.toml"), &file).unwrap();
+            let now = h.ctx.input(|i| i.time);
+            for _ in 0..2 {
+                h.input_mut().time = Some(now + 1.5);
+                h.run_steps(1);
+            }
+            h.input_mut().time = None;
+            settle(&mut h);
+        }
+        // Options › Appearance: the Theme list open.
+        h.state_mut().actions.push(mg_ui::Action::OptionsDialog);
+        settle(&mut h);
+        h.get_by_label("General").click();
+        settle(&mut h);
+        let combo = egui::accesskit::Role::ComboBox;
+        let is_list = |n: &egui_kittest::Node<'_>| n.accesskit_node().role() == combo;
+        h.query_all_by_label("Theme").find(is_list).unwrap().scroll_to_me();
+        settle(&mut h);
+        h.query_all_by_label("Theme").find(is_list).unwrap().click();
+        settle(&mut h);
+        shoot_main(&mut h, &dir, &format!("{name}-options-theme-list"));
+        // A file whose weak text is under 4.5:1: the warning.
+        h.query_all_by_label("Faint").last().unwrap().click();
+        settle(&mut h);
+        // (The pointer off the words.)
+        h.hover_at(egui::pos2(400.0, 600.0));
+        settle(&mut h);
+        shoot_main(&mut h, &dir, &format!("{name}-options-contrast-warning"));
+    }
+    eprintln!("{}", dir.display());
+}
+
+/// [`shoot`] without setting the theme: the window's own theme file.
+fn shoot_main(h: &mut Harness<'_, Moonglow>, dir: &std::path::Path, name: &str) {
+    h.run_steps(3);
+    let image = h.render().expect("render");
+    image.save(dir.join(format!("{name}.png"))).unwrap();
 }

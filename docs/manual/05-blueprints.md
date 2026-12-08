@@ -3,7 +3,7 @@ type: Manual Page
 title: Blueprints
 description: Blueprints - the palettes in the Right Dock (types, Standard and Custom, search, List and Gallery, Group by, categories, the right-click menu), the Appearance Gallery, the blueprint editors (header with OK and Cancel, the page rail and pages on one scroll, sections in columns, each kind's pages including a creature's Sound set and Faction on Basic, the project's names, tooltips, and hidden fields, the project's variables as fields on the Project Variables page, pages that plugins add), the wizards, Update Instances, and instances in the Properties panel.
 tags: [manual, blueprints, palettes]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-07T06:40:00Z }
+generated: { by: claude-code/claude-sonnet-5-5, at: 2026-12-07T08:19:09Z }
 ---
 
 # Blueprints
@@ -377,6 +377,43 @@ removed category had only when the later numbers are taken.
 - **Use the Game's Categories** drops the module's list.
 - Aurora also reads custom categories from palette files kept in a
   module. Thus the module's categories should show there as they are.
+  Aurora shows each level of the list by name.
+
+**New Palette…** (in the Categories window) starts the list of
+categories again. Choose where it starts from:
+
+- **Nothing**: a list with one category. Its name is "Unsorted", but you
+  can type another name in **First category**.
+- **The game's categories**: the list that the game and the haks give.
+- **A skeleton file**: click **Choose File…** to choose a skeleton
+  (`placeablepal.itp` for placeables, and so on), or a module (`.mod`) or
+  a hak that has one. Click **Choose Module Folder…** for a module that
+  is kept as a folder. Moonglow keeps the file as it is. A file of
+  another type, or a file with blueprints in it (a standard or custom
+  palette), is refused. The window tells you why.
+
+The module's blueprints of the type keep their category numbers. If the
+new list does not have the number of a blueprint, the blueprint moves
+to the first category of the new list. The window tells how many
+blueprints move, and to which category, before you click **Make**. If
+you start from the game's categories, no blueprint moves. In that case,
+the window tells how many blueprints are in categories that the game
+does not have: these blueprints leave the custom palette, as with **Use
+the Game's Categories**. A hidden blueprint (category 255) stays hidden.
+The blueprints of the haks do not move: if the new list does not have
+their category, they are not in the custom palette.
+
+If the module already has its own list for the type, the window tells
+you that New Palette replaces it, and **Make** asks first. Click
+**Replace** to continue. **Cancel** changes nothing. If the Categories
+window has changes, click OK or Cancel there first.
+
+**Make** keeps the new list in the module, and moves the blueprints, as
+one step. Undo puts back the list and the category of each blueprint.
+Then the Categories window shows the new list. When you save, the
+custom palette follows the new list. The Standard palette does not
+change. Aurora reads a list from nothing and a list from a file, with
+the moved blueprints in them, as Moonglow makes them.
 
 ### Choosing, placing and the keys
 
@@ -820,22 +857,45 @@ Properties are also for one object at a time.
 A placeable's and an item's blueprints have Scale too, and the game
 gives it to what it creates from them. A carried item has no Scale. A door has no Scale.
 
-Scale is a slider from 0.25 to 4, and a number field that takes 0.01 to
-100. If the value is past the ends of the slider, the slider shows it at
-its end and does not change it. It is the Scale of **Adjust
-Location…**, and Moonglow writes it in the same way. The area's view
-shows the scale while you drag the slider. When you release the slider,
-that is one undoable step. With several objects, Moonglow sets the
-scale on each. The rest of each object's visual transform (its turn,
+The row has these controls:
+
+- A slider from 0.25 to 4. It sets `ScaleX`. If the value is past the
+  ends of the slider, the slider shows it at its end and does not change
+  it. The area's view shows the scale while you drag the slider.
+- A lock, beside the slider.
+- Three number fields, **ScaleX**, **ScaleY**, and **ScaleZ**. Each
+  takes 0.01 to 100.
+
+The game draws `ScaleX` on all three axes. It ignores `ScaleY` and
+`ScaleZ`. Moonglow draws the same.
+
+- **Lock on:** a change to the slider or to one field sets all three
+  values to the new value.
+- **Lock off:** each field sets only its own value. The slider sets only
+  `ScaleX`.
+
+When the row opens, the lock is on if the three values are equal, and
+off if they are different. With several objects, the lock is on only if
+the three values of each object are equal. The lock is a setting of the
+view. It writes nothing to the file.
+
+Each change is one undoable step. The step has the name of the row
+(**Scale**, or the project's name for it). With the lock off, the name
+also gives the axis, for example **Scale Y**. With several objects,
+Moonglow sets the value on each, and **≠** marks a field in which the
+objects differ. The rest of each object's visual transform (its turn,
 its offset, its head's own scale) stays.
 
-If you set the scale to 1, and the scale was all that the transform
-said, nothing of it is left in the file. A placed object whose
+**Adjust Location…** has one **Scale** field. It shows `ScaleX`, and a
+change to it sets all three values, as in Aurora. The scale handle and
+**Ctrl** + wheel in the area's view do the same.
+
+If you set all three values to 1, and the scale was all that the
+transform said, nothing of it is left in the file. A placed object whose
 blueprint has a transform keeps an entry that says 1, so that Update
 Instances leaves it at 1. A static placeable takes no scale: the game
 draws it at its own size. If the file's `ScaleY` or `ScaleZ` is not the
-same as its `ScaleX`, the page says that the game scales by `ScaleX`
-only.
+same as its `ScaleX`, the page also says so below the form.
 
 The **Preview** and the palette's picture fit the model to their
 window, so the scale does not show there. Look at the area instead.

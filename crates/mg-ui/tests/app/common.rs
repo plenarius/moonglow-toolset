@@ -2671,6 +2671,26 @@ fn wheel_until(h: &mut Harness<'_, Moonglow>, at: egui::Pos2, dy: f32, label: &s
     bring_in_sight(h, label);
 }
 
+/// Options › Appearance › Theme's dropdown (the page shown), brought into
+/// sight.
+pub(crate) fn theme_dropdown<'h>(h: &'h mut Harness<'_, Moonglow>) -> egui_kittest::Node<'h> {
+    let combo = egui::accesskit::Role::ComboBox;
+    let is_list = |n: &egui_kittest::Node<'_>| n.accesskit_node().role() == combo;
+    h.get_all_by_label("Theme").find(is_list).expect("Theme's list").scroll_to_me();
+    settle(h);
+    h.get_all_by_label("Theme").find(is_list).expect("Theme's list")
+}
+
+/// Chooses `name` (Dark, Light, or a theme file's name) in Options ›
+/// Appearance › Theme (the page shown).
+pub(crate) fn choose_theme(h: &mut Harness<'_, Moonglow>, name: &str) {
+    theme_dropdown(h).click();
+    settle(h);
+    // (The list's row: the last of that name, the list drawn over the page.)
+    h.get_all_by_label(name).last().unwrap_or_else(|| panic!("{name} in the list")).click();
+    settle(h);
+}
+
 /// A click on the widget labeled `label`, brought into sight first
 /// ([`bring_in_sight`]).
 pub(crate) fn click_in_sight(h: &mut Harness<'_, Moonglow>, label: &str) {
@@ -3400,4 +3420,29 @@ pub(crate) fn accent_outlines(h: &Harness<'_, Moonglow>, high: f32) -> usize {
             _ => false,
         })
         .count()
+}
+
+/// The area's ground as Moonglow reads it, and surfacemat.2da's `Walk`.
+pub(crate) fn walk_ground(
+    h: &Harness<'_, Moonglow>,
+    area: ResRef,
+) -> (mg_area::walk::Ground, Vec<bool>) {
+    let game = h.state().game.clone().unwrap();
+    let model = h.state().area_views[&area].model.as_ref().unwrap();
+    let table = game.table("surfacemat").unwrap();
+    let walk = (0..table.len()).map(|r| table.get_int(r, "Walk").unwrap_or(0) != 0).collect();
+    (mg_area::walk::Ground::new(&game, model), walk)
+}
+
+/// Whether `p` stands on a face of the kind `walked` (walked on or not)
+/// at its place, or on the drawn water over one.
+pub(crate) fn on_kind(
+    g: &mg_area::walk::Ground,
+    walk: &[bool],
+    p: glam::Vec3,
+    walked: bool,
+) -> bool {
+    let kind = |m: u32| walk.get(m as usize).copied().unwrap_or(false) == walked;
+    let xy = p.truncate();
+    g.height_on(xy, p.z, kind).is_some_and(|z| (g.afloat(xy, z) - p.z).abs() < 0.01)
 }

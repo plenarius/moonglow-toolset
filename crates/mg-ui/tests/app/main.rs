@@ -10,6 +10,7 @@ mod common;
 // (Moonglow's cache folder the tests' own, set before `main`.)
 #[path = "../support/own_cache.rs"]
 mod own_cache;
+mod paint_fill;
 mod paint_off_walkable;
 mod paste_doors;
 mod paste_height;
@@ -79,6 +80,7 @@ mod options_and_keys;
 mod options_window;
 mod outline_color;
 mod outliner;
+mod palette_new;
 mod palette_source;
 mod palettes;
 mod part_emitters;
@@ -132,6 +134,7 @@ mod tree;
 mod trigger_corners;
 mod typed_text;
 mod updates;
+mod user_themes;
 mod view_picture;
 mod welcome;
 mod window_pane_sizes;
