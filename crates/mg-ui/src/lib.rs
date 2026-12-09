@@ -49,6 +49,7 @@ pub mod light_maker;
 pub mod lighting;
 mod list_keys;
 mod manual;
+mod menu;
 mod minimap;
 mod minimap_export;
 mod model_textures;
@@ -72,6 +73,7 @@ pub mod nui_names {
         BUILD, BUILD_STATE, EXPORT, HOW_TO_OPEN, IMPORT, INTERACT, NUI_HEADER, PAGE, RESET, VIEW,
     };
 }
+pub mod open_in_viewer;
 pub mod open_tabs;
 pub mod pipelines_kept;
 /// NUI windows drawn off the screen: `mg nui render` and `mg nui layout`.
@@ -207,7 +209,7 @@ pub use mg_render::dx12;
 /// Carrying on when one model fails (for the application's panic hook).
 pub use mg_render::guard as model_guard;
 pub use options::{OptionsDraft, OptionsPage, UI_SCALES};
-pub use settings::{AreasHeight, GraphicsBackend, OpenEditors, Settings};
+pub use settings::{AreasHeight, BuildChoices, GraphicsBackend, OpenEditors, Settings};
 pub use tabs::Tab;
 pub use text::set_edit_language;
 pub use transfer::{ExportDraft, ImportDraft};
@@ -393,6 +395,9 @@ pub enum Action {
         kind: mg_area::ObjectKind,
         index: usize,
     },
+    /// Open in Moonglow Viewer: the item's scratch folder written and the
+    /// Viewer started on it (`open_in_viewer::open`).
+    OpenInViewer(model_view::Source),
     Export(ExportDraft),
     ImportDialog,
     /// File › Import Files…: files picked, into Import Resources.
@@ -403,6 +408,10 @@ pub enum Action {
     /// Reports the module's haks' conflicts.
     HakReport,
     OptionsDialog,
+    /// The Options window opened at `page`, scrolled to its section
+    /// headed `section` where it has one (the area header's Customize
+    /// Header…: Area › Header).
+    OptionsDialogAt(options::OptionsPage, &'static str),
     /// Uses these folders for the game and the user directory (reloading the
     /// game data; closes the module).
     ApplyOptions(Box<OptionsDraft>),
@@ -840,6 +849,40 @@ pub(crate) struct HakPlacesKept {
 }
 
 /// The application.
+/// [`Moonglow::theme`] of these settings and theme file.
+pub(crate) fn theme_of(
+    settings: &Settings,
+    watch: &mg_uikit::user_theme::Watch,
+) -> mg_uikit::Theme {
+    if settings.theme_file.is_some()
+        && let Some(base) = watch.base()
+    {
+        return base;
+    }
+    match settings.light_theme {
+        true => mg_uikit::Theme::Light,
+        false => mg_uikit::Theme::Dark,
+    }
+}
+
+/// The theme in use as a theme file writes it (Save Theme As): the theme
+/// file's where one is chosen and reads, else the built-in theme.
+pub(crate) fn theme_in_use(
+    settings: &Settings,
+    watch: &mg_uikit::user_theme::Watch,
+) -> mg_uikit::user_theme::UserTheme {
+    match settings.theme_file.as_ref().and(watch.theme()) {
+        Some(t) => t.clone(),
+        None => mg_uikit::user_theme::UserTheme::built_in(theme_of(settings, watch)),
+    }
+}
+
+/// The folder of the user themes: `themes` in Moonglow's data folder
+/// ([`recovery::data_dir`]).
+pub fn themes_dir() -> Option<std::path::PathBuf> {
+    recovery::data_dir().map(|d| d.join("themes"))
+}
+
 pub struct Moonglow {
     pub install: Option<GameInstall>,
     /// The game data, with the open module's haks and module layered in.
@@ -1258,6 +1301,8 @@ pub struct Moonglow {
     /// The palette's Delete Category question (the category holds the
     /// module's blueprints).
     pub palette_category_delete: Option<palette_categories::DeleteCategory>,
+    /// Palette Categories' New Palette window.
+    pub palette_new: Option<palette_categories::NewPaletteWindow>,
     /// The areas' names as last read (Options › General: Show areas by
     /// name).
     pub(crate) area_names: tree::AreaNames,
@@ -1387,6 +1432,10 @@ pub struct Moonglow {
     /// Where the game's shaders, compiled, are kept from one session to the
     /// next (in the user's cache folder); `None`: compiled each session.
     pub shader_cache_dir: Option<PathBuf>,
+    /// Open in Moonglow Viewer: where the Viewer is looked for, what was
+    /// found, and where the scratch folders go (the window gives it the
+    /// machine's environment and the cache folder; tests their own).
+    pub viewer: open_in_viewer::ViewerLink,
     /// Where each module's pipelines of the game's programs are kept, to
     /// be made again as it opens (a file a module, in the user's cache
     /// folder: [`pipelines_kept`]); `None`: not kept.
@@ -1749,6 +1798,14 @@ pub struct Moonglow {
     /// Whether the pointer was over an area's view when one was last
     /// drawn: F10 is Select Tiles there, not the menus'.
     pub(crate) area_hovered: bool,
+    /// The area whose view shows the first-run card now (the toolbar
+    /// rework's TB-8: Help › Area View Tour, or the first area opened),
+    /// until its Got It.
+    pub area_tour: Option<mg_core::ResRef>,
+    /// The first-run card shows by itself the first time an area opens
+    /// (`Settings::area_tour_seen`): the desktop app's (off by default,
+    /// so that tests and tools that make a window see none).
+    pub first_run_cards: bool,
     /// Where each open tool window was seen last (see [`Place`]).
     tab_places: HashMap<Tab, Place>,
     /// Each pane's tabs in their order, as this frame began (the dock is
@@ -1889,6 +1946,12 @@ pub struct Moonglow {
     /// How many times a module was opened or closed: a job on the module
     /// knows the one it began on (`jobs`; M4's U28 review).
     pub(crate) modules_opened: u64,
+    /// The folder of the user themes (Options › Appearance › Theme): `themes`
+    /// in Moonglow's data folder ([`recovery::data_dir`]); the tests' own.
+    pub themes_dir: Option<std::path::PathBuf>,
+    /// The theme file in use (`Settings::theme_file`), read again when it
+    /// changes on disk.
+    pub(crate) theme_watch: mg_uikit::user_theme::Watch,
 }
 
 impl std::fmt::Debug for Moonglow {
@@ -2091,6 +2154,7 @@ impl Moonglow {
             model_views: HashMap::new(),
             palette_categories: None,
             palette_category_delete: None,
+            palette_new: None,
             area_names: Default::default(),
             area_contents: Default::default(),
             area_views: HashMap::new(),
@@ -2112,6 +2176,7 @@ impl Moonglow {
             open_tabs_dir: None,
             open_tabs: Default::default(),
             shader_cache_dir: None,
+            viewer: Default::default(),
             pipelines_dir: None,
             pipelines_kept: Default::default(),
             rename: None,
@@ -2260,6 +2325,8 @@ impl Moonglow {
             menu_open: None,
             menu_alt_spoiled: false,
             area_hovered: false,
+            area_tour: None,
+            first_run_cards: false,
             tab_places: HashMap::new(),
             panes_tabs: Vec::new(),
             window_tabs_maximized: HashMap::new(),
@@ -2309,15 +2376,50 @@ impl Moonglow {
             areas_held: false,
             release_wait: RELEASE_WAIT,
             modules_opened: 0,
+            themes_dir: themes_dir(),
+            theme_watch: Default::default(),
         }
     }
 
-    /// The theme the window wears: Options › General › Light theme's
-    /// choice (dark unless chosen), applied each frame.
+    /// The theme the window wears: Options › Appearance › Theme's choice
+    /// (dark unless chosen), applied each frame. For a theme file, its
+    /// base (its tokens are [`Moonglow::user_theme`]'s); where the file
+    /// does not read, the base it says, else the one kept with the choice.
     pub fn theme(&self) -> mg_uikit::Theme {
-        match self.settings.light_theme {
-            true => mg_uikit::Theme::Light,
-            false => mg_uikit::Theme::Dark,
+        theme_of(&self.settings, &self.theme_watch)
+    }
+
+    /// The theme file in use, where one is chosen and reads.
+    pub fn user_theme(&self) -> Option<&mg_uikit::user_theme::UserTheme> {
+        self.settings.theme_file.as_ref()?;
+        self.theme_watch.theme()
+    }
+
+    /// Follows the theme file chosen (`Settings::theme_file`): read when it
+    /// is chosen, and again when it changes on disk (looked at about once a
+    /// second, only while a file is in use). What a read says wrong goes to
+    /// the log, with its line.
+    fn follow_theme_file(&mut self, ctx: &egui::Context) {
+        let Some(file) = self.settings.theme_file.as_deref() else {
+            self.theme_watch.follow(None, None, 0.0);
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        let read = self.theme_watch.follow(self.themes_dir.as_deref(), Some(file), now);
+        // (Looked at again in a second, also in a window left alone.)
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+            mg_uikit::user_theme::LOOK_EVERY,
+        ));
+        let Some(read) = read else { return };
+        for w in &read.warnings {
+            self.log.warn(format!("The theme file {}, {w}", read.file));
+        }
+        if let Some(e) = read.error {
+            let base = self.theme().name();
+            self.log.error(format!(
+                "The theme file {} does not read ({e}). Moonglow uses the {base} theme.",
+                read.file
+            ));
         }
     }
 
@@ -2397,6 +2499,7 @@ impl Moonglow {
         // (From the start, so that it has a module opened at once.)
         trace::set(trace::wanted(!settings.no_debug_log));
         app.settings = settings;
+        app.find_viewer();
         app
     }
 
@@ -2596,12 +2699,16 @@ impl Moonglow {
         // (The open module's pipelines of the game's programs, made again
         // as it opens, and kept for the next session.)
         self.keep_pipelines();
-        // The suite's look (mg-uikit), in Options › General › Light theme's
-        // choice (dark unless chosen). Cheap once applied; it also gives
+        // The suite's look (mg-uikit), in Options › Appearance › Theme's
+        // choice (dark unless chosen; a theme file's tokens on its base). Cheap once applied; it also gives
         // the scroll bars that are always there, with room of their own
         // (egui's float over the content and show only under the pointer,
         // so a list gave no sign that there was more of it).
-        mg_uikit::apply(ui.ctx(), self.theme());
+        self.follow_theme_file(ui.ctx());
+        match self.user_theme() {
+            Some(user) => mg_uikit::apply_user(ui.ctx(), user),
+            None => mg_uikit::apply(ui.ctx(), self.theme()),
+        }
         // (egui's own resize corner off: the windows and the resizable
         // dialogs paint the boards' grip, `mg_uikit::paint_resize_grip`,
         // where egui's three strokes in the frame's color were.)
@@ -2966,6 +3073,7 @@ impl Moonglow {
         prefabs::save_window(self, ui.ctx());
         palette_categories::window(self, ui.ctx());
         palette_categories::delete_window(self, ui.ctx());
+        palette_categories::new_window(self, ui.ctx());
         bulk::update_window(self, ui.ctx());
         palette_delete::window(self, ui.ctx());
         side_doc::closing_window(self, ui.ctx());
@@ -3438,7 +3546,7 @@ impl Moonglow {
 
     /// Notes where the user put an editor (a tab seen in another place
     /// than the frame before), for the next of its kind: a window of its
-    /// own where that is not where its kind opens anyway (As Tabs: Eject,
+    /// own where that is not where its kind opens anyway (As Tabs: Move to New Window,
     /// or a tab dragged out), a group of the editor area otherwise. In As
     /// Tabs mode, where editors live among the groups, a docked place is
     /// kept only for a tab the user moved by hand (dragged, or by Split
@@ -3989,6 +4097,13 @@ impl Moonglow {
         // did: M4's U29.)
         if *tab == Tab::Plugins {
             self.plugins.install_note = None;
+        }
+        // (Edit Areas Together's tab closed by its close button or menu:
+        // the tool closes, as its Close does, and is not reopened by
+        // Reopen Closed Tab without its state. BR89.)
+        if *tab == Tab::AreasTogether {
+            crate::tool_sections::close(self, crate::shell::Panel::AreasTogether);
+            return;
         }
         if side_doc::is_side(tab) || matches!(tab, Tab::Options) {
             return;
@@ -6320,6 +6435,7 @@ impl Moonglow {
             Action::ExportConversations { keys, format } => self.export_conversations(keys, format),
             Action::ExportAreaFiles(area) => model_view::export_area_files(self, area),
             Action::ExportObject { area, kind, index } => self.run_export_object(area, kind, index),
+            Action::OpenInViewer(source) => open_in_viewer::open(self, &source),
             Action::FinishPluginApply => self.finish_plugin_apply(),
             Action::FinishImport => self.finish_import(),
             Action::ApplySaveFix { plugin, label, cmd, then } => {
@@ -6376,7 +6492,18 @@ impl Moonglow {
                 draft.project_commands = project_commands::key_rows(self);
                 self.options = Some(draft);
             }
-            Action::ApplyOptions(draft) => self.apply_options(*draft),
+            Action::OptionsDialogAt(page, section) => {
+                self.run_matched(Action::OptionsDialog);
+                if let Some(draft) = &mut self.options {
+                    draft.page = page;
+                    draft.scroll_to = Some(section);
+                }
+            }
+            Action::ApplyOptions(draft) => {
+                self.apply_options(*draft);
+                // (The Viewer looked for again, with the path OK set.)
+                self.find_viewer();
+            }
             Action::Save => {
                 if !self.refuse_save_under_hak()
                     && !claims::hold_save(self, Action::Save)
@@ -8702,7 +8829,9 @@ impl Moonglow {
                 // is said.)
                 let mut skip = skip.clone();
                 skip.resolve(&game.resman);
-                let unmatched = skip.unmatched_warnings();
+                // (As is a word of the project's that couldn't be read.)
+                let mut unmatched = job.module.project_file.verify_refused_warnings();
+                unmatched.extend(skip.unmatched_warnings());
                 // (A project's scripts compiled, in a copy, for the
                 // references: its compiled scripts are build output. A
                 // group left out isn't checked.)
@@ -9607,7 +9736,7 @@ mod tests {
             assert_eq!(app.place_for(&Tab::Factions), default, "{mode:?}");
             assert_eq!(app.place_for(&model), Some(Place::Window), "{mode:?} {model:?}");
             // Opened in the main window, then moved to a window of its own
-            // (as Eject does).
+            // (as Move to New Window does).
             app.dock.push_to_first_leaf(Tab::Factions);
             app.remember_window_places(&ctx);
             assert!(app.settings.window_places.is_empty());
