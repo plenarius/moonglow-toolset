@@ -3,7 +3,7 @@ type: Backlog
 title: 'Deferred: what was left out, for a decision later'
 description: What finished work left undone or unchecked, filed by area of the program (an entry's last words say which report, issue or review it came from), each awaiting a verdict - fix, add or drop; what is settled by decision or design is gathered at the end.
 tags: [backlog, deferred, after-parity]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-06T16:08:41Z }
+generated: { by: claude-code/claude-fable-5-2, at: 2026-12-08T23:17:16Z }
 ---
 
 # Deferred: what was left out, for a decision later
@@ -376,7 +376,24 @@ galleries' pictures made for 2 ms a frame and kept while in sight.
   was. Deferred as going beyond what was asked: it is the save's
   general rule for a category that loses its entries, not Delete
   Category's, and changing it changes what every save writes. (S)
-  (RulesOfOverwatch's Delete Category, 2026-12-05)
+  (RulesOfOverwatch's Delete Category, 2026-12-05) New Palette makes
+  the case common: a palette from nothing starts with every blueprint
+  of the type in its one category, and the builder then moves them out
+  into new, empty categories. Once that category was saved full and is
+  emptied, it keeps an empty `LIST`. The owner ruled to keep the
+  save's rule as it is (T5-3 B, 2026-12-07).
+
+- **Which file the DM's Creator reads for the custom palette.** The
+  owner asked whether the game's DM Creator reads `<type>palcus.itp`
+  alone, or the skeleton `<type>pal.itp` too. Only a DM client joined
+  to a server shows the Creator, and the sandboxed client joins only
+  with a CD key (`MG_CLIENT_CDKEY`), which this machine's runs do not
+  have. Waiting on the owner's key: `client_render`'s
+  `joined_dm_creator_reads_the_custom_palette` (ignored; a skeleton and
+  a custom palette that name category 40 differently, and an item
+  category in the custom palette alone) answers it by its pictures.
+  Moonglow keeps both files in step either way. (S) (The owner's T5,
+  2026-12-07)
 
 ## Custom content data (2DAs and talk tables)
 
@@ -395,8 +412,34 @@ Nothing open.
   was asked (the Outliner's Start Location row left it as it was); what
   Aurora does with its start marker hidden is unchecked. Size: S.
   (Interface's review of the Outliner's Start Location row, 2026-12-02.)
+- **Add Light Here over a lake puts the light under the water:** the
+  menu's point is the lake's bed seen through the water, and the light
+  goes 1.5 m above it: on Rural's water tile (bed -3.4, surface -1) at
+  -1.9, 0.9 m under the surface. A light is a placeable, and a
+  placeable placed or pasted there goes on the drawn water. It was so
+  before the context menu rework, which changed the menu's Paste alone
+  to take the water's point. Deferred as going beyond what was asked
+  (what a command does, not its row in the menu). Size: S. (The context
+  menu rework of 2026-12-08.)
 
 ## Rendering: creatures, particles, water and shaders
+
+- **A door's, placeable's or item's turn cut to a tenth, on Windows
+  and macOS** (GitHub issue 65, 2026-12-07). The area view draws the
+  turn as the game's server cuts it
+  ([findings](findings.md#a-doors-placeables-or-items-turn-is-cut-to-a-tenth-of-a-degree)),
+  with the arithmetic measured on Linux, where the server and Moonglow
+  both use glibc's `sinf`, `cosf` and `atan2f`. A server on Windows
+  or macOS uses that system's C library, and Moonglow there uses its
+  own: a turn that lies within a few millionths of a degree of a tenth
+  could be cut otherwise. CI shows the two libraries do differ there:
+  Moonglow's arithmetic gives 37.9° for a Bearing of 38° on Windows
+  (38.0° on Linux) and 6.0° for 6° on macOS (5.9° on Linux), so the
+  unit test holds off-glibc turns to within a tenth. Whether the
+  game's own server there cuts as Moonglow does is unmeasured.
+  `orientation_look` run with that system's
+  client (its built-in server) would settle it. (S) (waits on a Windows
+  machine and a Mac)
 
 - **Texture replacements on meshes with materials, unmeasured
   edges** (GitHub issue 59, 2026-12-03; waiting on a client run, which
@@ -787,6 +830,19 @@ Nothing open.
 
 ## Models and textures
 
+- **The lava's DDS alone, with its rippling TXI, is left out by the
+  client; Moonglow draws it gray.** In `procedure_dds_beside_tga`
+  (`client_render/batch6.rs`) the client draws no card of the game's
+  `tde01_lava01.dds` with its TXI and no TGA, where
+  `batch6_procedure_on_dds` drew the zombie's coals and the floor stones
+  under the same procedure flat gray, as Moonglow draws all three. What
+  tells the two apart (the TXI's `channelscale`, `channeltranslate`,
+  `defaultwidth`, or `alphamean`, or the picture) is not known. No builder
+  content is known to hit it: the game's and the Abyss tileset's lava
+  have a TGA, which both now draw. Deferred because it goes beyond
+  BR87's fix and needs a client reading of its own: cards that change one
+  of those lines at a time. (S, builder report BR87, December 2026)
+
 - **A skin's vertex that no bone weighs, in a face.** Moonglow draws the face
   without the vertex's weight (a custom creature's rule). A card of it was
   drawn in the client on 2026-12-01 and not judged: by calculation its
@@ -829,6 +885,35 @@ Nothing open.
   on a dark card is left to the owner, who ruled on the gallery's rims.
   What else a builder who uses it finds wanting waits on that builder.
   (S) (a senior builder's review, October 2026)
+- **The Menu key and Shift+F10 for every context menu:** the row-copy
+  lists, the inventories, the equipment slots, the text menus, the
+  read-only GFF rows, and the Problems headings open their menu from
+  the keyboard, and the module tree, the palette, the Resources list,
+  the hak editor, the galleries, a table's column heading, Open Script,
+  and a conversation's line do not. One rule for all is
+  a change to each list's focus and keys. (M, beyond what was asked:
+  the context menu rework of 2026-12-08 reworked the menus' rows,
+  [the model](context-menus-proposal.md#7-deferred))
+- **Copy All Names in the menu of a model's textures:** the Appearance
+  panel's texture menu has Copy Name and Copy All Names, and the menu
+  of a model's or a tile's textures has Copy Name alone. (S, beyond
+  what was asked: a new row; the context menu rework of 2026-12-08)
+- **Open in Moonglow Viewer on a placed object's row of the module
+  tree:** the area view's menu of the same object has it, and the
+  tree's row and the Outliner's have not. (S, beyond what was asked: a
+  new row; the context menu rework of 2026-12-08)
+- **A context menu taller than the window:** a menu that is taller
+  than the window is put at the window's top edge and cut off at the
+  bottom, and it does not scroll. In the smallest window (420 by 320)
+  the last rows of the area view's menu of a placed object cannot be
+  reached with the pointer. They could not before the rework either: a
+  creature's menu was 467 points tall and is 551 with Cut, Copy, and
+  Paste and the separators (measured on the menu gallery's pictures).
+  The ground menu with nothing selected is 317 points and fits. A menu
+  that scrolls is a change to the kit's menu for every menu and its
+  submenus. (M, beyond what was asked, and
+  it changes every menu's layout: the context menu rework of
+  2026-12-08, [the model](context-menus-proposal.md#7-deferred))
 - **An editor in a window of the system's own** (GitHub issue 46, open:
   the script editor on a second monitor, beside the toolset). Any editor
   opens as a movable window with Options › General › Open editors › As
@@ -1386,6 +1471,23 @@ File › Project. What is left:
   needs Windows)
 
 ## Release and packaging
+
+- **Open in Moonglow Viewer from the Toolset's Flatpak** (deferred:
+  real unintended consequences). The Toolset's Flatpak cannot start a
+  program outside its sandbox, and its sandbox does not see the PATH or
+  `~/.local/bin` of the host. Thus Moonglow finds no Viewer there, and
+  the item is not on the menus (an Options path inside the sandbox
+  still works). To start the Viewer from there, Moonglow would run
+  `flatpak-spawn --host`, and the manifest would need
+  `--talk-name=org.freedesktop.Flatpak`, which lets the Toolset run any
+  program on the host: a change of the sandbox for the owner to rule
+  on. Size S. The owner's ruling T6 (Toolset 5.21).
+- **Open in Moonglow Viewer, run only here: Windows and macOS**
+  (waiting on a machine). The search order of each platform is unit
+  tested on Linux (`open_in_viewer.rs`), and the stand-in tests run on
+  Unix. Starting the real Viewer from the installer's folder on Windows
+  and from `Moonglow Viewer.app` on macOS is not checked. Size S. The
+  owner's ruling T6 (Toolset 5.21).
 
 - **Run only here: the macOS app, and an update installed from the app
   on macOS** (GitHub issue 28's install, built 2026-11-02:

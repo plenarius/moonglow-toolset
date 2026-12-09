@@ -9,6 +9,7 @@ use mg_script::Compiler;
 use mg_script::lex::{TokenKind, tokenize};
 use mg_uikit::Controls as _;
 
+use crate::menu::MenuGroup;
 use crate::script_tools::{self as tools, Completion, InfoTab, Message, SymbolKind};
 use crate::settings::ScriptStyle;
 use crate::text::{decode_script as decode, encode_script as encode, script_codepage};
@@ -838,6 +839,19 @@ impl ScriptBuffer {
     }
 }
 
+/// The tokens to draw on a ground of the builder's own (Options › Script
+/// Editor's background, or a theme file's) of that lightness: the applied
+/// theme's where it is as dark, else the built-in theme of the ground's
+/// lightness (a dark ground in the light theme keeps its words readable).
+pub(crate) fn tokens_for_ground(ctx: &egui::Context, dark: bool) -> mg_uikit::Tokens {
+    let applied_dark = mg_uikit::applied(ctx).is_none_or(|t| t == mg_uikit::Theme::Dark);
+    match (dark == applied_dark, dark) {
+        (true, _) => mg_uikit::tokens(ctx),
+        (false, true) => mg_uikit::Tokens::DARK,
+        (false, false) => mg_uikit::Tokens::LIGHT,
+    }
+}
+
 /// Whether a ground of the builder's own is dark (its relative luminance
 /// under a fifth: white text reads better on it than black).
 pub(crate) fn ground_is_dark([r, g, b]: [u8; 3]) -> bool {
@@ -863,6 +877,12 @@ impl Palette {
     /// text's, `text`).
     pub(crate) fn defaults(dark: bool, text: Color32) -> [Color32; 8] {
         let t = if dark { mg_uikit::Tokens::DARK } else { mg_uikit::Tokens::LIGHT };
+        Palette::defaults_of(&t, text)
+    }
+
+    /// `t`'s colours for each element (its `syn-*` tokens, but the
+    /// text's, `text`).
+    pub(crate) fn defaults_of(t: &mg_uikit::Tokens, text: Color32) -> [Color32; 8] {
         [
             text,
             t.syn_comment,
@@ -891,15 +911,32 @@ impl Palette {
     /// the builder's own (Options › Script Editor), the colors of the
     /// theme of its lightness, so that a dark ground in the light theme
     /// (or a light one in the dark) keeps its words readable.
+    ///
+    /// Each color is the first of: Options' own, the theme file's
+    /// `[script]` color, the theme's `syn-*` token (a theme file's where
+    /// it sets one), the built-in theme's. The ground likewise: Options',
+    /// the theme file's `[script] background`, the theme's `inset`.
     pub(crate) fn for_ui(style: &ScriptStyle, ui: &Ui) -> Palette {
-        match style.background {
+        let editors = mg_uikit::editor_colors(ui.ctx());
+        let ground =
+            style.background.or_else(|| editors.script_background.map(|c| [c.r(), c.g(), c.b()]));
+        let (t, text) = match ground {
             Some(ground) => {
-                let dark = ground_is_dark(ground);
-                let t = if dark { mg_uikit::Tokens::DARK } else { mg_uikit::Tokens::LIGHT };
-                Palette::new(style, dark, t.syn_text)
+                let t = tokens_for_ground(ui.ctx(), ground_is_dark(ground));
+                (t, t.syn_text)
             }
-            None => Palette::new(style, ui.visuals().dark_mode, ui.visuals().text_color()),
+            None => (mg_uikit::tokens(ui.ctx()), ui.visuals().text_color()),
+        };
+        let mut colors = Palette::defaults_of(&t, text);
+        for ((c, theirs), own) in colors.iter_mut().zip(editors.script).zip(style.colors) {
+            match (own, theirs) {
+                (Some([r, g, b]), _) => *c = Color32::from_rgb(r, g, b),
+                (None, Some(theirs)) => *c = theirs,
+                (None, None) => {}
+            }
         }
+        let background = ground.map(|[r, g, b]| Color32::from_rgb(r, g, b));
+        Palette { colors, size: f32::from(style.font_size.clamp(6, 48)), background }
     }
 
     pub(crate) fn font(&self) -> FontId {
@@ -1892,7 +1929,11 @@ fn editor(app: &mut Moonglow, ui: &mut Ui, key: ResKey) {
                                 convert = Some(tabs);
                             }
                         }
-                        // The plugins' commands for scripts, run on this one.
+                        // The plugins' commands for scripts, run on this one,
+                        // set apart as a menu's Plugins group is.
+                        if commands.iter().any(|c| c.fits(&script_kinds)) {
+                            mg_uikit::menu_separator(ui);
+                        }
                         plugin_chosen = crate::plugins::menu_commands(ui, &commands, &script_kinds);
                     });
                 if let Some(step) = step {
@@ -4023,26 +4064,33 @@ fn open_script_ui(app: &mut Moonglow, ctx: &egui::Context) {
                             w.cursor = at;
                         }
                         mg_uikit::context_menu(&r, |ui| {
-                            let several = w.selected.len() > 1;
-                            let label = match several {
-                                true => format!("Open {} Selected", w.selected.len()),
-                                false => "Open".to_string(),
-                            };
-                            if ui.button(label).clicked() {
-                                chosen = (listed.iter())
-                                    .filter(|(k, _)| w.selected.contains(k) || *k == key)
-                                    .copied()
-                                    .collect();
-                                ui.close();
-                            }
-                            if ui.button("Select All Listed").clicked() {
-                                select_all = true;
-                                ui.close();
-                            }
-                            if ui.button("Copy Name").clicked() {
-                                ui.ctx().copy_text(key.resref.to_string());
-                                ui.close();
-                            }
+                            crate::menu::menu_groups(ui, |ui, group| match group {
+                                MenuGroup::Open => {
+                                    let several = w.selected.len() > 1;
+                                    let label = match several {
+                                        true => format!("Open {} Selected", w.selected.len()),
+                                        false => "Open".to_string(),
+                                    };
+                                    if ui.button(label).clicked() {
+                                        chosen = (listed.iter())
+                                            .filter(|(k, _)| w.selected.contains(k) || *k == key)
+                                            .copied()
+                                            .collect();
+                                        ui.close();
+                                    }
+                                }
+                                MenuGroup::Clipboard => {
+                                    if ui.button("Copy Name").clicked() {
+                                        ui.ctx().copy_text(key.resref.to_string());
+                                        ui.close();
+                                    }
+                                }
+                                MenuGroup::View if ui.button("Select All Listed").clicked() => {
+                                    select_all = true;
+                                    ui.close();
+                                }
+                                _ => {}
+                            });
                         });
                     });
                 }

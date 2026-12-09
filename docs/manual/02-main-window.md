@@ -1,9 +1,9 @@
 ---
 type: Manual Page
 title: The main window
-description: The main window - the Top Bar, the menus, Quick Open (go to a resource or a command by its name; the Command Palette is Quick Open among the commands), keyboard shortcuts, the three docks (what they hold, folding, the Right Dock's sections, the Properties panel and its states, tool sections) and how they yield in narrow and wide windows, the module tree (names, ResRefs, tags and file extensions), the Outliner (an area's start location and placed objects by kind, with the show or hide eyes; folding it to its header), tabs, editor groups, floating windows, dialogs, Escape, undo and redo, the palette and the galleries, the resource browser, the model viewer, the Bottom Dock (Problems and its filter, Search Results, the report tabs, the log), the Status Bar (switches, hints, counts and the running job), updates (the check and installing an update from the app), and screen readers and desktop agents.
+description: The main window - the Top Bar, the menus, Quick Open (go to a resource or a command by its name; the Command Palette is Quick Open among the commands), keyboard shortcuts, the three docks (what they hold, folding, the Right Dock's sections, the Properties panel and its states, tool sections) and how they yield in narrow and wide windows, the module tree (names, ResRefs, tags and file extensions), the Outliner (an area's start location and placed objects by kind, with the show or hide eyes; folding it to its header), tabs, editor groups, floating windows, dialogs, Escape, undo and redo, the palette and the galleries, the resource browser, the model viewer, Open in Moonglow Viewer (the right-click item, the scratch folder, and where the Viewer is found), the Bottom Dock (Problems and its filter, Search Results, the report tabs, the log), the Status Bar (switches, hints, counts and the running job), updates (the check and installing an update from the app), and screen readers and desktop agents.
 tags: [manual, window, shortcuts]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-05T15:09:23Z }
+generated: { by: claude-code/claude-sonnet-5-5, at: 2026-12-08T21:32:32Z }
 ---
 
 # The main window
@@ -343,8 +343,8 @@ the tab in front of the middle. The tab of an area brings the area's
 panels. With no area open, the tab that says so also brings the area's
 panels. While a tab that brings no panels is in front, the Right Dock is
 not drawn at all. Examples are Module Properties and the manual. The
-middle then has the room. Edit Areas Together, while it is open, brings
-the dock beside any tab. When the dock comes back, it is as it was:
+middle then has the room. Edit Areas Together, while it is open in the
+dock, brings the dock beside any tab. When the dock comes back, it is as it was:
 folded or not, and as wide. A tool in a window of its own leaves the dock
 as the area under it has it. Where you work in two panes side by side,
 the dock follows the pane where you clicked last.
@@ -455,7 +455,8 @@ right-click menu of the Right Dock, brings it back. **Hide Properties**
 in that menu also hides it.
 
 **A tool section** is a section of the Right Dock for a tool. The tool
-sections are **Edit Areas Together**, beside any tab, and **Custom
+sections are **Edit Areas Together**, beside any tab, after you move it
+to the dock (see below), and **Custom
 Light** or Change Light and **Bake Walkmesh to Transform**, beside their
 area ([Areas](04-areas.md)). While a tool section is open, it is a
 section of its own under the others. Its actions are in a row at its
@@ -479,6 +480,16 @@ one tab bar. Where the tab bar is narrow, the tab shows its icon alone,
 with its name in its tooltip. The icon of Edit Areas Together is the icon
 of the Together switch on the header of the area. Custom Light and Bake
 have their own icons.
+
+Edit Areas Together opens in a tab of its own. To put the tab in a
+window of its own, right-click the tab and click **Move to New Window**.
+To put the tool in the Right Dock, click **Move to Right Dock** (the icon
+at the right end of its row of actions). In the dock, **Move to Tab**
+puts it back in a tab. The tool keeps its checked areas, its page, and
+its edits when it moves. Moonglow keeps your choice: the command then
+opens the tool where you put it last. If you close the tab, the tool
+closes, as **Close** does. In the tab, the tool keeps the keys as the
+section does.
 
 **Sizes.** What is folded stays folded the next time that Moonglow
 starts, and the sizes of the docks stay too. In a window too small for
@@ -804,24 +815,33 @@ Outliner.
 - Press `.` to focus the camera on the selection. The letters go to the
   rows, so **F** focuses only from the area view.
 
+Every right-click menu has its commands in the same order: what opens or
+shows the thing first, then what changes it, Cut, Copy, and Paste, what
+makes a new thing, Export, the commands of the plugins, Delete, and
+Properties last.
+
 The right-click menu of a placed object has these items:
 
 - **Go To**.
-- **Adjust Location…**. The object, or the objects chosen, are selected
-  in the area view, and [Adjust Location](04-areas.md) opens for
-  them, as in the menu of the view. The camera goes there only if the
-  middle of the object you clicked is out of the picture.
 - **Preview**, for creatures, doors, items, and placeables, as they are
   placed.
 - **Find in Palette**. It shows in the Palette the blueprint that the
   object was made from, as in [the menu of the view](04-areas.md). It
   works on one object at a time.
+- **Go to Destination** and **Go to What Leads Here**, on doors,
+  triggers, and waypoints (see
+  [Areas](04-areas.md#selecting-and-arranging-objects)).
+- **Adjust Location…**. The object is selected in the area view, and
+  [Adjust Location](04-areas.md) opens for it, as in the menu of the
+  view. The camera goes there only if the middle of the object you
+  clicked is out of the picture.
 - **Copy**. You can paste the copy in any area with Ctrl+V, as high above
   the ground as it stood, whether its area view is open or not.
-- **Delete**.
 - **Export as Blueprint…**. It writes the object into an archive as a
   blueprint of its own, as Add to Palette makes one. Another module can
   then import it: see [Modules](03-modules.md#import-and-export).
+- The commands of the plugins.
+- **Delete**.
 - Last, as in Aurora, **Variables…** (the window of its variables, as
   Aurora's list has it) and **Properties**.
 
@@ -829,13 +849,15 @@ Ctrl and a click adds an object to the objects chosen, or takes it away.
 Shift and a click chooses the objects from the one clicked before to this
 one, in the order listed. The area view selects them. Objects
 selected together in the view are also marked in the tree. A right click
-on one of several chosen objects acts on them all:
+on one of several chosen objects acts on them all. The menu starts with a
+line that says how many there are ("3 objects chosen"):
 
 - **Go To** selects each in the view.
+- **Adjust Location…**.
 - **Copy**.
+- The commands of the plugins.
 - **Delete**, in one step to undo.
 - **Properties**, for objects of one kind, which you edit together.
-- The commands of the plugins.
 
 The Filter finds objects by name or by tag in every area, whether the
 area is opened out or not. If an area holds an object that the Filter
@@ -846,7 +868,8 @@ closes them again. They stay closed until what is typed changes.
 
 **Edit** on the right-click menu of any other row (a conversation, a
 script, a blueprint) opens it, as a double click does. The menu of a
-blueprint also has **Preview** (the model viewer). A double click on a
+blueprint also has **Preview** (the model viewer) and **Open in Moonglow
+Viewer** (see [Open in Moonglow Viewer](#open-in-moonglow-viewer)). A double click on a
 script opens its editor. With **Tools › Options › Script Editor › Open
 scripts in the external editor**, it also opens your own editor.
 
@@ -862,36 +885,38 @@ of rows.
 A double click opens a resource in its editor. If you drag a blueprint
 onto an area view, Moonglow places it there, as from the palette.
 
-The right-click menu of an area has **View Area**, **Placeables** (Make
-Placeables Static and Dynamic), **Fields** (the raw fields of its `.are`
-and `.git` files), and last, as in Aurora, **Properties** (Area
-Properties). The menu of a script, an area, a conversation, or a
-blueprint has **Find References** and **Rename…** (see
-[Modules](03-modules.md)). The menu of any resource has **Copy…**,
-**Delete…**, and **Export**. Export has **Export › Export…**, **Export ›
-Export as Files…**, and **Export › Copy to Scratch Folder**. For an area,
-Export adds **Export Model Files…**, **Export Minimap…**, and **Export
-Minimap with Map Notes…** ([Minimaps](04-areas.md#minimaps)). For a
-conversation, Export adds **Export as Ink…**, **Export as Twine…**,
-**Export as Text…**, and **Export as CSV…** (see below).
+The right-click menu of an area starts with **Edit** and **Edit Areas
+Together…**. It also has **Fields** (the raw fields of its `.are` and
+`.git` files), **Placeables** (Make Placeables Static and Dynamic), and
+last, as in Aurora, **Properties** (Area Properties). The menu of a
+script, an area, a conversation, or a blueprint has **Find References**
+and **Rename…** (see [Modules](03-modules.md)). The menu of any resource
+has **Edit Copy…**, **Export**, and **Delete…**. Export has **Export ›
+Export…**, **Export › Export as Files…**, and **Export › Copy to Scratch
+Folder**. For an area, Export adds **Export Model Files…**, **Export
+Minimap…**, and **Export Minimap with Map Notes…**
+([Minimaps](04-areas.md#minimaps)). For a conversation, Export adds
+**Export as Ink…**, **Export as Twine…**, **Export as Text…**, and
+**Export as CSV…** (see below).
 
 **Several resources at once.** Ctrl and a click adds a row to the rows
 chosen, or takes it away. Shift and a click chooses the rows from the row
 clicked before to this one, in the order listed. The chosen rows are
 marked. A right click on one of them offers what Moonglow can do to them
-all:
+all. The menu starts with a line that says how many there are ("3
+resources chosen"):
 
 - **Edit N Together**. For blueprints of one kind, it opens one
   Properties window, and what you change is set on each. For areas, it
   opens the Edit Areas Together section of the Right Dock.
+- For areas, **Placeables › Make Placeables Static** and **Dynamic**.
 - **Export** (**Export…**, **Export as Files…**, **Copy to Scratch
   Folder**). For areas, it also has **Export Minimaps…** and **Export
   Minimaps with Map Notes…**. These write the map of each area into a
   folder as `NAME.png` ([Minimaps](04-areas.md#minimaps)). For
   conversations, it also has the four exports below.
-- **Delete…**. The Delete key on one of the rows does the same.
-- For areas, **Placeables › Make Placeables Static** and **Dynamic**.
 - The commands of the plugins for them, where they are all of one kind.
+- **Delete…**. The Delete key on one of the rows does the same.
 
 Resources of different kinds chosen together also have Export and
 Delete…. A click alone chooses one row again.
@@ -912,9 +937,9 @@ file cannot be written, the log names it and says why, and Moonglow
 writes the rest. `mg dialog-export --to` does the same from the
 [command line](11-command-line.md).
 
-**Copy…** makes a copy in the module under a ResRef that you give.
-Moonglow offers a free ResRef. For a blueprint or an area, Copy… also
-asks for a Tag. For a blueprint, the Tag is the original's Tag. For an
+**Edit Copy…** makes a copy in the module under a ResRef that you give.
+Moonglow offers a free ResRef. For a blueprint or an area, Edit Copy…
+also asks for a Tag. For a blueprint, the Tag is the original's Tag. For an
 area, the Tag is the ResRef, and it follows the ResRef as you type, until
 you change the Tag yourself. An area is copied with everything placed in
 it, and the copy joins the area list of the module. One Undo takes the
@@ -1128,10 +1153,10 @@ you asked to see that object.
 Double-click a row to go to the object in the area, which focuses the
 camera on it. Click a third time to open its Properties, as Properties in
 its menu does. Right-click a row for the menu of a placed object in the
-module tree: Go To, Adjust Location…, Preview, Find in Palette, Go to
-Destination and Go to What Leads Here (on doors, triggers, and
-waypoints, see [Areas](04-areas.md#selecting-and-arranging-objects)),
-Copy, Delete, Export as Blueprint…, the commands of the plugins,
+module tree: Go To, Preview, Find in Palette, Go to Destination and Go
+to What Leads Here (on doors, triggers, and waypoints, see
+[Areas](04-areas.md#selecting-and-arranging-objects)), Adjust Location…,
+Copy, Export as Blueprint…, the commands of the plugins, Delete,
 Variables…, and Properties. If you right-click one of the selected rows, the menu
 acts on all of those selected.
 
@@ -1292,8 +1317,9 @@ If you drop the window on a side of the main pane, it becomes a pane of
 its own, split off the left, right, top, or bottom. The next window of
 that kind then opens in a pane split off that side again, as large as
 the pane was. If you move one to the side of the group of the areas, the
-next opens in the group there. Drag a tab out, or choose **Eject** on its
-menu, to float it. The next of its kind then opens as a window again.
+next opens in the group there. Drag a tab out, or choose **Move to New
+Window** on its menu, to float it. The next of its kind then opens as a
+window again.
 
 This is so in either mode. Moonglow keeps it between runs, until **View ›
 Reset Layout** forgets the place of every kind. With editors as tabs, a
@@ -1533,13 +1559,14 @@ the window open.
 
 ### Closing tabs
 
-Right-click a tab for **Close**, **Close Others**, **Close Tabs to the
-Right**, and **Close All**. These act on the tabs of its group or
-window. The menu also has **Eject**, which moves the tab to a window of
-its own. For an area, a script, a conversation, or a blueprint of the
-module, the menu also has **Rename…**. Rename… renames the resource
-everywhere that the module names it (an area with its instances and its
-entry in the area list of the module), and its tab with it.
+Right-click a tab for its menu. For an area, a script, a conversation,
+or a blueprint of the module, the menu has **Rename…**. Rename… renames
+the resource everywhere that the module names it (an area with its
+instances and its entry in the area list of the module), and its tab with
+it. The menu also has **Move to New Window**, which moves the tab to a
+window of its own. Its last commands are **Close**, **Close Others**,
+**Close Tabs to the Right**, and **Close All**. These act on the tabs of
+its group or window.
 
 You can close a window with **OK** and **Cancel** by the close button of
 its tab, by Close, Close Others, Close Tabs to the Right, or Close All,
@@ -1833,7 +1860,12 @@ sounds as the Preview of the hak editor shows them. Models, and blueprints
 with **Preview**, show in the model viewer. You can also copy the
 resource into the module, or save it to a file (**Save As…**, also on its
 right-click menu in the list). A compiled model shows as the text that it
-compiles from, and **Save As Text…** saves it as that text.
+compiles from, and **Save as Text…** saves it as that text. **Open in
+Moonglow Viewer** on the right-click menu shows a model, a walkmesh, a
+texture, or a blueprint in Moonglow Viewer (see [Open in Moonglow
+Viewer](#open-in-moonglow-viewer)). The right-click menu of a row starts
+with **Edit** for a resource of the module that opens in its editor. For
+everything else, it starts with **View**.
 
 The tab bar of the panel has two buttons:
 
@@ -1974,7 +2006,7 @@ once, for the copy that the game reads. Under it, indented and dimmed, is
 each copy that this copy overrides: "hak:low, overridden by hak:top". You
 can do these things with an overridden copy:
 
-- Open it to view it as its layer has it. A 2DA shows from that copy
+- **View** it as its layer has it. A 2DA shows from that copy
   down, with the layers below it.
 - Copy it into the module.
 - Save it (**Save As…**, also on its right-click menu).
@@ -2106,6 +2138,72 @@ hovered row have no shadow.
 shaders of a material. Leaves that the wind sways move while the viewer
 plays. It is the same switch as the one on the area header (Areas › The
 header).
+
+## Open in Moonglow Viewer
+
+Moonglow Viewer is the model viewer of the Moonglow suite, a separate
+program. If Moonglow finds the Viewer, the right-click menus have
+**Open in Moonglow Viewer** on these items:
+
+- The **Resources** panel: a model, a walkmesh (`.wok`, `.pwk`,
+  `.dwk`), a texture (`.tga`, `.dds`, `.plt`), and a creature, item,
+  placeable, or door blueprint.
+- The list of the **hak editor**: the same kinds of files, as the hak
+  has them now, also before you save it
+  ([Modules](03-modules.md#the-hak-editor)).
+- The **palette** and the **module tree**: a blueprint.
+- The **Appearance Gallery**: an appearance, and a texture in its
+  Textures list ([Blueprints](05-blueprints.md#the-appearance-gallery)).
+- The textures list of a tile ([Areas](04-areas.md#a-tiles-textures)).
+- The **area view**: a placed creature, item, placeable, or door, as it
+  is placed, with its own colors and parts
+  ([Areas](04-areas.md)).
+
+The item is gray on a file that the Viewer cannot open, for example a
+script or a 2DA. Hold the pointer on it to see why. If Moonglow does not
+find the Viewer, the item is not on the menus.
+
+The Viewer opens one file. Thus Moonglow writes a new folder in its cache
+folder, and starts the Viewer on the item in that folder. The folder
+holds:
+
+- The item, as it is in its editor. Changes that you did not save are
+  in it.
+- The files that the item is drawn with, where the module, its haks, the
+  override folder, or the development folder give them: models,
+  walkmeshes, textures, materials, and TXI files.
+- For a creature, the item blueprints that it wears.
+- The 2DA files that the look of an object reads (`appearance`,
+  `placeables`, `genericdoors`, `baseitems`, `capart`, `cloakmodel`,
+  and others), where the module or a hak changes them.
+
+The game's own files are not in the folder. The Viewer reads them from
+the game. The Viewer reads the files in the folder before the game's
+files, so it draws the item as the module has it. An appearance opens
+as a blueprint that Moonglow makes for it: a creature, a placeable, or a
+door, with that row of its 2DA. A placed object opens as a blueprint of
+it, with the items that it holds. These blueprints are not put in the
+module. When Moonglow starts, it deletes the folders that are more than
+one day old. It keeps newer folders, because another Moonglow window
+that is open can use them.
+
+The log says which folder Moonglow wrote, and how many files it wrote. If
+the Viewer does not start, the log says why.
+
+Moonglow looks for the Viewer when it starts, and again when Options
+closes. It looks in this order:
+
+1. The path in **Options › Folders › Moonglow Viewer program**, if you
+   set one ([Options](10-options.md#moonglow-viewer)).
+2. `moonglow-viewer` on the `PATH`.
+3. On Linux: `~/.local/bin`, and then the Flatpak
+   `io.github.moonglow_toolset.MoonglowViewer`.
+4. On Windows: `%LOCALAPPDATA%\Programs\Moonglow Viewer`, and then
+   `Program Files\Moonglow Viewer`.
+5. On macOS: `/Applications/Moonglow Viewer.app`, and then
+   `~/Applications/Moonglow Viewer.app`.
+
+An AppImage can be anywhere. For an AppImage, set its path in Options.
 
 ## The Bottom Dock
 
