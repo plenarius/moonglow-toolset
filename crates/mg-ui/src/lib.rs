@@ -49,6 +49,7 @@ pub mod light_maker;
 pub mod lighting;
 mod list_keys;
 mod manual;
+mod menu;
 mod minimap;
 mod minimap_export;
 mod model_textures;
@@ -208,7 +209,7 @@ pub use mg_render::dx12;
 /// Carrying on when one model fails (for the application's panic hook).
 pub use mg_render::guard as model_guard;
 pub use options::{OptionsDraft, OptionsPage, UI_SCALES};
-pub use settings::{AreasHeight, GraphicsBackend, OpenEditors, Settings};
+pub use settings::{AreasHeight, BuildChoices, GraphicsBackend, OpenEditors, Settings};
 pub use tabs::Tab;
 pub use text::set_edit_language;
 pub use transfer::{ExportDraft, ImportDraft};
@@ -404,6 +405,10 @@ pub enum Action {
     /// Reports the module's haks' conflicts.
     HakReport,
     OptionsDialog,
+    /// The Options window opened at `page`, scrolled to its section
+    /// headed `section` where it has one (the area header's Customize
+    /// Header…: Area › Header).
+    OptionsDialogAt(options::OptionsPage, &'static str),
     /// Uses these folders for the game and the user directory (reloading the
     /// game data; closes the module).
     ApplyOptions(Box<OptionsDraft>),
@@ -1790,6 +1795,14 @@ pub struct Moonglow {
     /// Whether the pointer was over an area's view when one was last
     /// drawn: F10 is Select Tiles there, not the menus'.
     pub(crate) area_hovered: bool,
+    /// The area whose view shows the first-run card now (the toolbar
+    /// rework's TB-8: Help › Area View Tour, or the first area opened),
+    /// until its Got It.
+    pub area_tour: Option<mg_core::ResRef>,
+    /// The first-run card shows by itself the first time an area opens
+    /// (`Settings::area_tour_seen`): the desktop app's (off by default,
+    /// so that tests and tools that make a window see none).
+    pub first_run_cards: bool,
     /// Where each open tool window was seen last (see [`Place`]).
     tab_places: HashMap<Tab, Place>,
     /// Each pane's tabs in their order, as this frame began (the dock is
@@ -2309,6 +2322,8 @@ impl Moonglow {
             menu_open: None,
             menu_alt_spoiled: false,
             area_hovered: false,
+            area_tour: None,
+            first_run_cards: false,
             tab_places: HashMap::new(),
             panes_tabs: Vec::new(),
             window_tabs_maximized: HashMap::new(),
@@ -3528,7 +3543,7 @@ impl Moonglow {
 
     /// Notes where the user put an editor (a tab seen in another place
     /// than the frame before), for the next of its kind: a window of its
-    /// own where that is not where its kind opens anyway (As Tabs: Eject,
+    /// own where that is not where its kind opens anyway (As Tabs: Move to New Window,
     /// or a tab dragged out), a group of the editor area otherwise. In As
     /// Tabs mode, where editors live among the groups, a docked place is
     /// kept only for a tab the user moved by hand (dragged, or by Split
@@ -4079,6 +4094,13 @@ impl Moonglow {
         // did: M4's U29.)
         if *tab == Tab::Plugins {
             self.plugins.install_note = None;
+        }
+        // (Edit Areas Together's tab closed by its close button or menu:
+        // the tool closes, as its Close does, and is not reopened by
+        // Reopen Closed Tab without its state. BR89.)
+        if *tab == Tab::AreasTogether {
+            crate::tool_sections::close(self, crate::shell::Panel::AreasTogether);
+            return;
         }
         if side_doc::is_side(tab) || matches!(tab, Tab::Options) {
             return;
@@ -6446,6 +6468,13 @@ impl Moonglow {
                 project_commands::register_keys(&mut draft.keymap, &project.unwrap_or_default());
                 draft.project_commands = project_commands::key_rows(self);
                 self.options = Some(draft);
+            }
+            Action::OptionsDialogAt(page, section) => {
+                self.run_matched(Action::OptionsDialog);
+                if let Some(draft) = &mut self.options {
+                    draft.page = page;
+                    draft.scroll_to = Some(section);
+                }
             }
             Action::ApplyOptions(draft) => {
                 self.apply_options(*draft);
@@ -9684,7 +9713,7 @@ mod tests {
             assert_eq!(app.place_for(&Tab::Factions), default, "{mode:?}");
             assert_eq!(app.place_for(&model), Some(Place::Window), "{mode:?} {model:?}");
             // Opened in the main window, then moved to a window of its own
-            // (as Eject does).
+            // (as Move to New Window does).
             app.dock.push_to_first_leaf(Tab::Factions);
             app.remember_window_places(&ctx);
             assert!(app.settings.window_places.is_empty());

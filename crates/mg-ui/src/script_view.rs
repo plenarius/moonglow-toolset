@@ -9,6 +9,7 @@ use mg_script::Compiler;
 use mg_script::lex::{TokenKind, tokenize};
 use mg_uikit::Controls as _;
 
+use crate::menu::MenuGroup;
 use crate::script_tools::{self as tools, Completion, InfoTab, Message, SymbolKind};
 use crate::settings::ScriptStyle;
 use crate::text::{decode_script as decode, encode_script as encode, script_codepage};
@@ -1928,7 +1929,11 @@ fn editor(app: &mut Moonglow, ui: &mut Ui, key: ResKey) {
                                 convert = Some(tabs);
                             }
                         }
-                        // The plugins' commands for scripts, run on this one.
+                        // The plugins' commands for scripts, run on this one,
+                        // set apart as a menu's Plugins group is.
+                        if commands.iter().any(|c| c.fits(&script_kinds)) {
+                            mg_uikit::menu_separator(ui);
+                        }
                         plugin_chosen = crate::plugins::menu_commands(ui, &commands, &script_kinds);
                     });
                 if let Some(step) = step {
@@ -4059,26 +4064,33 @@ fn open_script_ui(app: &mut Moonglow, ctx: &egui::Context) {
                             w.cursor = at;
                         }
                         mg_uikit::context_menu(&r, |ui| {
-                            let several = w.selected.len() > 1;
-                            let label = match several {
-                                true => format!("Open {} Selected", w.selected.len()),
-                                false => "Open".to_string(),
-                            };
-                            if ui.button(label).clicked() {
-                                chosen = (listed.iter())
-                                    .filter(|(k, _)| w.selected.contains(k) || *k == key)
-                                    .copied()
-                                    .collect();
-                                ui.close();
-                            }
-                            if ui.button("Select All Listed").clicked() {
-                                select_all = true;
-                                ui.close();
-                            }
-                            if ui.button("Copy Name").clicked() {
-                                ui.ctx().copy_text(key.resref.to_string());
-                                ui.close();
-                            }
+                            crate::menu::menu_groups(ui, |ui, group| match group {
+                                MenuGroup::Open => {
+                                    let several = w.selected.len() > 1;
+                                    let label = match several {
+                                        true => format!("Open {} Selected", w.selected.len()),
+                                        false => "Open".to_string(),
+                                    };
+                                    if ui.button(label).clicked() {
+                                        chosen = (listed.iter())
+                                            .filter(|(k, _)| w.selected.contains(k) || *k == key)
+                                            .copied()
+                                            .collect();
+                                        ui.close();
+                                    }
+                                }
+                                MenuGroup::Clipboard => {
+                                    if ui.button("Copy Name").clicked() {
+                                        ui.ctx().copy_text(key.resref.to_string());
+                                        ui.close();
+                                    }
+                                }
+                                MenuGroup::View if ui.button("Select All Listed").clicked() => {
+                                    select_all = true;
+                                    ui.close();
+                                }
+                                _ => {}
+                            });
                         });
                     });
                 }
