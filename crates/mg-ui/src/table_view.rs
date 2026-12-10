@@ -522,6 +522,45 @@ impl TableDoc {
     }
 }
 
+/// How a tab names the hak a table is edited in, as the load order names a
+/// layer (`hak:alpha`: what a read-only copy's tab says), `None` for a table
+/// that is not a hak's or whose hak is closed.
+pub(crate) fn hak_label(app: &Moonglow, doc: &TableDoc) -> Option<String> {
+    let Home::Hak(id) = &doc.home else { return None };
+    let hak = app.haks.iter().find(|d| d.id == *id)?;
+    let stem = hak.hak.path.as_ref().and_then(|p| p.file_stem());
+    Some(
+        stem.map_or("New hak".to_string(), |s| {
+            format!("hak:{}", s.to_string_lossy().to_lowercase())
+        }),
+    )
+}
+
+/// What a tab's tip says of a table edited in a hak: whose it is, by the
+/// hak's file as the hak editor's tab names it. Where another table open
+/// is of a hak of the same file name (two folders', or two haks not saved
+/// yet), it says which of them: the hak's folder, or that it is not saved.
+pub(crate) fn hak_tip(app: &Moonglow, doc: &TableDoc) -> Option<String> {
+    hak_label(app, doc)?;
+    let Home::Hak(id) = &doc.home else { return None };
+    let name = |hak: &crate::hak_view::HakDoc| hak.title().trim_end_matches(" *").to_string();
+    let hak = app.haks.iter().find(|d| d.id == *id)?;
+    let shared = app.tables.iter().any(|t| match &t.home {
+        Home::Hak(other) if other != id => {
+            app.haks.iter().find(|d| d.id == *other).is_some_and(|d| name(d) == name(hak))
+        }
+        _ => false,
+    });
+    let mut tip = format!("{} {}", doc.key, home_text(app, &doc.home));
+    if shared {
+        match hak.hak.path.as_ref().and_then(|p| p.parent()) {
+            Some(folder) => tip.push_str(&format!(", in the folder {}", folder.display())),
+            None => tip.push_str(", not saved yet"),
+        }
+    }
+    Some(tip)
+}
+
 /// Where a home is, in words.
 fn home_text(app: &Moonglow, home: &Home) -> String {
     match home {
