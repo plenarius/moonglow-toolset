@@ -85,8 +85,9 @@ pub(crate) fn together_harness(
 
 /// Edit › Edit Areas Together….
 pub(crate) fn open_together(h: &mut Harness<'_, Moonglow>) {
+    // (At the least window the row is below the window's foot until the
+    // menu is scrolled: `menu_command` turns the wheel to it.)
     menu_command(h, "Edit", "Edit Areas Together…");
-    settle(h);
 }
 
 /// Whether the Right Dock's tab `name` is in front.

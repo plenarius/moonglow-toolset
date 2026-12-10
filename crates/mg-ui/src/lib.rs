@@ -137,6 +137,8 @@ pub mod terrain_mode;
 mod test_command;
 pub mod test_module;
 mod text;
+pub mod tile_fill;
+pub mod tile_heights;
 pub mod tile_select;
 mod tile_view;
 pub mod tileset_view;
@@ -1381,6 +1383,8 @@ pub struct Moonglow {
     pub rotate_area: Option<area_reshape::RotateDraft>,
     /// The Shift Height window, while it is open.
     pub shift_height: Option<area_reshape::ShiftDraft>,
+    /// The Flatten Tiles window, while it is open.
+    pub flatten: Option<tile_heights::FlattenDraft>,
     /// The Change Tileset window, while it is open.
     pub change_tileset: Option<area_reshape::TilesetDraft>,
     /// What to open after the Area Wizard's area is made: the viewer, its
@@ -1388,6 +1392,8 @@ pub struct Moonglow {
     pub after_new_area: (bool, bool),
     /// Tiles copied in an area viewer.
     pub tile_clip: Option<tile_select::TileClip>,
+    /// Fill Tiles' preview, while its menu item is under the pointer.
+    pub fill_preview: tile_fill::FillPreview,
     /// The area views' placeable brush is on (their tool shelf's Paint): the
     /// placeables chosen in the palette are painted, not placed one a click.
     pub paint: bool,
@@ -2221,6 +2227,7 @@ impl Moonglow {
             object_clip: None,
             item_clip: Vec::new(),
             tile_clip: None,
+            fill_preview: Default::default(),
             after_new_area: (false, false),
             tile_props: None,
             tile_mode_areas: Default::default(),
@@ -2241,6 +2248,7 @@ impl Moonglow {
             resize_area: None,
             rotate_area: None,
             shift_height: None,
+            flatten: None,
             change_tileset: None,
             palette: Default::default(),
             hak_report: None,
@@ -2788,6 +2796,7 @@ impl Moonglow {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
         self.poll_job(ui.ctx());
+        self.gallery_textures.poll();
         self.make_waiting_game_changes(ui.ctx());
         updates::frame(self, ui.ctx());
         self.next_plugin_event();
@@ -5888,6 +5897,7 @@ impl Moonglow {
         self.resize_area = None;
         self.rotate_area = None;
         self.shift_height = None;
+        self.flatten = None;
         self.change_tileset = None;
         self.adjust = None;
         self.light_draft = None;

@@ -386,6 +386,13 @@ pub(crate) fn input(
     {
         delete(app, view);
     }
+    // Select All Tiles (Ctrl+A).
+    if response.hovered()
+        && !typing
+        && ui.input(|i| app.keymap.pressed(i, crate::keys::Cmd::SelectAllTiles))
+    {
+        crate::tile_fill::select_all(view);
+    }
     // Copy, cut and paste (egui's events, or the keys where it sends none).
     let (copy, cut, paste) = crate::widgets::copy_cut_paste(ui);
     if response.hovered() && !typing {
@@ -668,6 +675,18 @@ pub(crate) fn tile_items(
     if ui.button(SHIFT_ITEM).on_hover_text(SHIFT_TIP).clicked() {
         crate::area_reshape::open_shift(app, view.area, cells.to_vec());
         ui.close();
+    }
+    let heights = crate::tile_heights::offered(view);
+    let tip =
+        if heights { crate::tile_heights::FLATTEN_TIP } else { crate::tile_heights::NO_HEIGHTS };
+    let flatten = ui.add_enabled(heights, egui::Button::new(crate::tile_heights::FLATTEN_ITEM));
+    if flatten.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+        crate::tile_heights::open_on(app, view, cells.to_vec());
+        ui.close();
+    }
+    // (Fill Tiles acts on the tiles selected: in Select Tiles.)
+    if view.tile_mode {
+        crate::tile_fill::menu_items(app, view, ui);
     }
 }
 

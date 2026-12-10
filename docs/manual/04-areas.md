@@ -3,7 +3,7 @@ type: Manual Page
 title: Areas
 description: Areas - the viewer's header and its popovers, minimaps and camera, selecting, arranging and placing objects, Setup Store, duplicate tags, claimed and protected areas, painting placeables, painting terrain, tiles, Area Properties, area sounds and making tilesets.
 tags: [manual, areas, terrain, tiles]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-09T01:40:39Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-09T16:16:59Z }
 ---
 
 # Areas
@@ -49,8 +49,8 @@ view holds one kind of control:
     terrain](#painting-terrain)).
 - The right group of the header holds what the view shows and how it
   looks. It starts with **Show**, for every tool. Then come **Day and
-  Night**, the **Lighting**, **Overlays**, and **Audio** popovers,
-  **Area Properties**, and **…** (More).
+  Night**, the **Lighting** and **Overlays** popovers, **Walkmesh**, the
+  **Audio** popover, **Area Properties**, and **…** (More).
 - The compass, at the top right of the view, holds the camera's
   buttons.
 
@@ -67,7 +67,8 @@ is in its tip) or in More:
   - The ten Show toggles become one **Show** popover. Its button says
     how many kinds are shown ("Show 5 of 10"), with the count in gray.
   - **Day and Night** becomes one moon toggle.
-  - Lighting, Overlays, Audio, and Area Properties become icons.
+  - Lighting, Overlays, Walkmesh, Audio, and Area Properties become
+    icons.
 - When a tool other than Select Objects is in hand, **Show** is always
   one popover button, so that the tool's settings have room. Show never
   goes into More.
@@ -78,8 +79,8 @@ is in its tip) or in More:
 - On a wide screen (a window from 2560 points wide), the popovers unfold
   into the row where it has room. They unfold from the left, and only
   those that fit unfold. An area editor about 1410 points wide has room
-  for all three popovers. Thus in a window 2560 points wide, all three
-  unfold. They stay unfolded when you select an object and the Right
+  for all four (Lighting, Overlays, Walkmesh, and Audio). Thus in a
+  window 2560 points wide, all four unfold. They stay unfolded when you select an object and the Right
   Dock shows two columns. In the unfolded row:
   - **Day** and **Night** are side by side.
   - **Use Area Lighting**, **Shadows**, and **Fog** show with their
@@ -87,22 +88,28 @@ is in its tip) or in More:
     popover. Its tip gives its full name.
   - An arrow is attached to the right side of **Use Area Lighting**.
     Click the arrow to open the Lighting controls that are not on the
-    row: the kinds of shadows and their quality, **Player's Light**, and
-    **Fade Geometry**.
+    row: **Player's Light** and **Fade Geometry**.
+  - **Shadows** is the same kind of control as Lighting: a switch with
+    an arrow attached to its right side. Click the switch to turn the
+    shadows off or on. Click the arrow to open the **Shadows** popover:
+    the kinds of shadows and their quality.
   - Animations, Grass, Tile Border, Sky, Shaders, and the three Audio
     switches are icon toggles.
   - The Overlays switch (**Show Overlays**) is an icon, with an arrow
-    attached to its right side. Click the arrow to open **Subdivide**,
-    **Ground Walkmesh**, and **Object Walkmeshes**.
-  - After the arrow, the six overlays are one group of icons, in this
-    order: **Grid**, **Minimap**, **Alignment Guides**, **Traps**,
-    **Walkmesh**, and **Sound Ranges**. Put the pointer on an icon to
-    see its name and what it does.
-  - Hold **Grid** to choose its squares. Hold **Walkmesh** to choose
-    its walkmeshes. Their right-click menus have the same rows.
+    attached to its right side. Click the arrow to open **Subdivide**.
+  - After the arrow, the five overlays are one group of icons, in this
+    order: **Grid**, **Minimap**, **Alignment Guides**, **Traps**, and
+    **Sound Ranges**. Put the pointer on an icon to see its name and
+    what it does.
+  - Hold **Grid** to choose its squares. Its right-click menu has the
+    same rows.
+  - **Walkmesh** is an icon switch with an arrow attached to its right
+    side. Click the switch to show or hide the walkmeshes. Click the
+    arrow to choose them: **Ground Walkmesh** and **Object Walkmeshes**.
   - If the row becomes too short (for example, when you make a dock
     wider), the popovers fold back into their buttons from the right end
-    of the row: first Audio, then Overlays, then Lighting.
+    of the row: first Audio, then Walkmesh, then Overlays, then
+    Lighting.
   - If you hide the Use Area Lighting switch, the arrow is an icon with
     a chevron. If you hide all the controls that an arrow holds, the
     arrow does not show.
@@ -111,7 +118,7 @@ A popover opens under its button. It stays open while you check its
 rows. To close it, click outside it, click its button again, or press
 **Escape**. That Escape does nothing else: what you hold in the view
 stays in hand, and Moonglow does not press the Cancel of a window. The
-two arrows of the wide row open and close in the same way. To open an
+arrows of the wide row open and close in the same way. To open an
 arrow with the keyboard, move the focus to it with **Tab** and press
 **Enter**.
 
@@ -132,7 +139,8 @@ as the other menus of Moonglow:
 - **Hide** and the name of the control (for example, **Hide Grid**).
   Moonglow then hides the control from the row, from its popover, and
   from the wide row alike. If you hide **Walkmesh**, Moonglow hides
-  both walkmeshes.
+  its button with both walkmeshes. If you hide **Shadows**, Moonglow
+  hides its switch, its arrow, and the kinds of shadows.
 - **Customize Header…**: opens **Tools › Options › Area** at its
   **Header** section.
 
@@ -310,12 +318,11 @@ Under it are the shadows, the fog, and how the scene is drawn.
   (Area Properties' **Shadows**, sun and moon, and its **Shadow
   Opacity**). With them, you can set the opacity by eye. The popover has
   a check box for each kind and a choice of quality. In the wide row,
-  they are one **Shadows** toggle. A click on it turns all of them off,
-  and another click turns them on again as they were. Moonglow
-  remembers what they were for the areas that you open after. If you hold the
-  toggle a moment or right-click it, it shows the kinds to choose from.
-  The arrow at the right side of **Lighting** also holds the kinds and
-  the quality.
+  **Shadows** is a switch with an arrow, as Lighting is. A click on the
+  switch turns all of them off, and another click turns them on again
+  as they were. Moonglow remembers what they were for the areas that you
+  open after. A click on the arrow opens the **Shadows** popover, with
+  the kinds to choose from and their quality.
   - **Sun and Moon Shadows**: by day the sun's shadows, and at night the
     moon's.
     - They fall away from the sun, to the south-west. The game's sun
@@ -618,15 +625,13 @@ Under it are the shadows, the fog, and how the scene is drawn.
 
 The **Overlays** popover holds what is drawn over the area.
 
-- Its switch at the top (**Show Overlays**) hides all six at once. Each
+- Its switch at the top (**Show Overlays**) hides all five at once. Each
   overlay keeps its check as you set it, and its row is grayed. When you
   switch it on, it shows them again as they were.
 - The switch stays as you leave it, for the areas that you open after.
 - While the switch is off, the Overlays button stays on the header, even
   if all its rows are hidden (with the header's right-click menu). Thus
   you can turn it on again.
-- **Bake Walkmesh to Transform** turns the switch on, to show the
-  walkmeshes before and after.
 
 The overlays are:
 
@@ -710,30 +715,6 @@ The overlays are:
   - When you set or remove a trap, the box changes immediately.
   - Traps is off when you first use Moonglow. The check stays as you
     leave it, for the areas that you open after.
-- **Ground Walkmesh** and **Object Walkmeshes**:
-  - **Ground Walkmesh** shows the ground's walkmesh over the area
-    (Aurora's Render AABB Nodes). Walkable faces are green, and the
-    others are red.
-  - **Object Walkmeshes** shows where placeables and doors keep
-    creatures out: placeables by their `.pwk`, in orange, and doors by
-    their `.dwk`, in blue. A door's walkmesh is for the state that the
-    door is placed in, closed or open. They show whatever the material
-    of their faces is. The game goes round a placeable's walkmesh of
-    Dirt as it goes round one of Nonwalk.
-  - The walkmeshes of the selection are brighter.
-  - In the wide row, the arrow at the right side of the Overlays switch
-    holds the two check boxes. On the row, they are one **Walkmesh**
-    toggle (an icon). A click hides the
-    walkmeshes that are shown. If none is shown, a click shows the
-    walkmeshes that you chose last (the ground's at first). If you hold
-    it or right-click it, it shows the two to choose from. Each time
-    you leave at least one walkmesh on, that is your choice.
-  - Moonglow remembers which walkmeshes are on and your choice, for the
-    areas that you open after.
-  - An object's walkmesh stands where the object stands, turned by its
-    Bearing. It is not turned by its visual transform. The game does not
-    scale, turn, tilt, or move a walkmesh with its model (see Adjust
-    Location below).
 - **Sound Ranges**: two spheres of dots around each placed sound that is
   heard from where it stands, as Aurora draws them.
   - Inside the inner sphere (its minimum distance), the sound is at full
@@ -750,6 +731,37 @@ The overlays are:
     can play. The rectangle is its random ranges wide and deep, about
     where it stands, as Aurora draws it.
   - Areas that you open later open as you left it.
+
+### Walkmesh
+
+**Walkmesh** is a button of its own after the Overlays popover. It
+shows where creatures can walk. The Overlays switch does not hide it.
+
+- **Show Walkmesh** (the switch): a click hides the walkmeshes that are
+  shown. If none is shown, a click shows the walkmeshes that you chose
+  last (the ground's at first). Each time you leave at least one
+  walkmesh on, that is your choice.
+- Its popover (the button, or in the wide row the arrow at the right
+  side of the switch) has the switch and two check boxes:
+  - **Ground Walkmesh** shows the ground's walkmesh over the area
+    (Aurora's Render AABB Nodes). Walkable faces are green, and the
+    others are red.
+  - **Object Walkmeshes** shows where placeables and doors keep
+    creatures out: placeables by their `.pwk`, in orange, and doors by
+    their `.dwk`, in blue. A door's walkmesh is for the state that the
+    door is placed in, closed or open. They show whatever the material
+    of their faces is. The game goes round a placeable's walkmesh of
+    Dirt as it goes round one of Nonwalk.
+- The walkmeshes of the selection are brighter.
+- **Bake Walkmesh to Transform** turns on **Object Walkmeshes**, to show
+  the walkmeshes before and after. It does not change the Overlays
+  switch.
+- Moonglow remembers which walkmeshes are on and your choice, for the
+  areas that you open after.
+- An object's walkmesh stands where the object stands, turned by its
+  Bearing. It is not turned by its visual transform. The game does not
+  scale, turn, tilt, or move a walkmesh with its model (see Adjust
+  Location below).
 
 ### Audio
 
@@ -2573,7 +2585,13 @@ Right Dock). This works as the Terrain tab of Aurora does:
   you run the drag back, it unmarks the corners. Shift + drag marks the
   whole rectangle from where the drag began. When you let go, Moonglow
   paints all the marked corners, and one undo takes back the whole drag.
+  This fills a rectangle with the terrain. To fill tiles of other
+  shapes, or the whole area, see [Filling tiles](#filling-tiles).
   The cursor shows the four tiles that a stroke changes.
+  Raise/Lower moves no object. What stands on the ground stays at its
+  height (the ruling of the owner, 2026-10-29). Flatten Tiles and Shift
+  Height with Keep connections move objects with the ground (see [Tile
+  Properties](#tile-properties)).
 - **Crossers** (roads, streams, walls, doorways) go on the edges of a
   tile. Click near a side of a tile to put a crosser on that edge, as in
   Aurora. A doorway in a wall is one click on the wall where the doorway
@@ -2682,6 +2700,9 @@ Right Dock). This works as the Terrain tab of Aurora does:
   itself:
   - A click places it.
   - A drag places it in every tile that the pointer passes.
+  - Shift + drag places it in every tile of the rectangle from the tile
+    where the drag began. To fill other shapes, see [Filling
+    tiles](#filling-tiles).
   - A right-click turns it a quarter, as for a group.
 
   Drag a picture into the area to place the tile where you drop it. The
@@ -2917,7 +2938,12 @@ or a tile brush is in hand. It has these items, in this order:
   Tile**. They do what the tools of the Tiles palette with those names
   do. Each is one step to undo. While Select Tiles is on, their keys (N,
   Shift+N, and R) show at the right.
-- **Shift Height…** (see [Tile Properties](#tile-properties)).
+- **Shift Height…** and **Flatten Tiles…** (see [Tile
+  Properties](#tile-properties)).
+- In Select Tiles: **Fill Selected Tiles with** the terrain, tile, or
+  group chosen last in the palette, **Fill Selected Tiles with Copied
+  Tiles**, and **Select All Tiles** (Ctrl+A). See [Filling
+  tiles](#filling-tiles).
 - **Show Another Tile…**
   ([below](#another-tile-shown-as-settile-shows-it)), and **Stop
   Showing** where the tile that you clicked has another tile.
@@ -2959,6 +2985,53 @@ panel of the Right Dock, and turns the header toggle of that panel on.
 
 The Status Bar says why a step was refused. It does so in Select Tiles,
 as it does with a brush: a note at the start of its hints.
+
+### Filling tiles
+
+You can fill the selected tiles with a terrain, a tile, a group, or the
+tiles that you copied. This was requested by a builder. The selected
+tiles can have any shape. To fill the whole area, select all of its
+tiles first.
+
+1. In the palette, choose the terrain, the tile (a picture in the
+   Gallery), or the group to fill with. Turn a tile or a group with a
+   right-click, as you do to place it. Moonglow keeps this choice after
+   you put the brush down.
+2. Choose **Select Tiles**, and select the tiles. **Select All Tiles**
+   (Ctrl+A, or the tile menu) selects every tile of the area.
+3. Choose **Fill Selected Tiles with** and the name of your choice in
+   the tile menu, or **Edit › Fill Selected Tiles**. To fill with the
+   tiles that you copied (Ctrl+C in Select Tiles), choose **Fill Selected
+   Tiles with Copied Tiles**.
+
+When the pointer is on the item in the tile menu, the view shows what
+changes. The tiles that change have an outline. The tiles in the way
+are red. One undo takes back the whole fill.
+
+- **A terrain** fills as the terrain brush paints. Moonglow paints every
+  corner of the selected tiles. The tileset chooses each tile, and the
+  rules of the tileset apply. The tiles around the selection become the
+  transitions, as when you paint with Shift + drag. The heights do not
+  change, unless a rule of the tileset changes them. The corners at the edge of the area are painted too. Where no
+  tile fits there, the corner keeps its terrain.
+- **A tile, a group, or the copied tiles** is a block. Moonglow repeats
+  the block over the selected tiles from their south-west corner. Where
+  the selection ends, the last copies are cut. A group in a copy that is
+  cut is left out, and the ground goes in its place. All the copies
+  stand at one height: the median of the heights of the selected tiles,
+  as Flatten Tiles finds it. The tiles around fit themselves to the
+  block. The copied tiles keep their lights.
+- A block repeats only if its opposite sides match. A tile with a road
+  on its north side alone does not repeat north and south. Moonglow does
+  not fill with it, and the Status Bar and the log say which sides do
+  not match.
+- Moonglow does not change the tiles of a group, unless **Allow editing
+  tiles of groups and features** is on (Tools › Options › Area). It
+  fills the other tiles, and the log says how many were kept and why.
+  The tiles in the way flash red.
+- The objects, the start location, and the lights that you placed stay
+  where they are, as for every brush. To move the ground with what
+  stands on it, use **Flatten Tiles…**.
 
 ### Tile Properties
 
@@ -3098,7 +3171,7 @@ than the tilesets of the game. If you change it, these things happen:
 raises or lowers tiles by a number of height steps, each tile from its
 own height. It is in the tile menu (a right-click on a tile in Select
 Tiles, or with a tile brush) and in the menu of the ground. It is also
-in **Edit › Shift Height…**, for the area shown last. Its window takes these values:
+in **Edit › Tile Heights › Shift Height…**, for the area shown last. Its window takes these values:
 
 - **By**: steps up, or steps down below 0.
 - **Tiles**: **Selected** (the tiles selected in Select Tiles, or the
@@ -3125,6 +3198,75 @@ only with the rest of its group, as for Height. The client of the game
 draws a shifted area as before. Its lights and shadows are the same
 (Rural and an interior, seen 3 steps up). Its tile border goes up or
 down with it, as the **Tile Border** of the area view does.
+
+**Keep connections** (made after a request from a builder) is a check
+box under Tiles. Use it to keep the ground in one piece when you shift
+selected tiles. It is off until you check it, and Moonglow remembers it
+for the next time. You can check it only with **Selected**, and only
+where the palette has Raise/Lower for the tileset. When it is on, these
+things happen:
+
+- Each corner of the selected tiles goes up or down by the steps. The
+  slopes in the selection stay as they are.
+- The corners around follow, as they follow Raise/Lower. No two
+  neighboring corners are more than one step apart. Thus one step up
+  makes the ring of tiles around into slopes, and three steps up change
+  three rings of tiles. There is no limit, and the change stops at the
+  edge of the area. The rules of the tileset apply too.
+- A selected tile that still fits keeps its tile, its lights, and its
+  look. The other tiles that change get tiles that fit, as a brush gives
+  them.
+- Each object on a tile that changes moves by the change of the ground
+  under it. Moonglow reads the ground from the walkmeshes of the old tile
+  and the new tile. Where a tile has no walkmesh, the object moves by the
+  change of the lowest corner of the tile. Objects on the other tiles do
+  not move. The start location of the module moves in the same way.
+- Before OK, the view outlines the tiles that change, and the window
+  gives their number. If a tile cannot change, Moonglow refuses all of
+  the shift. The view shows the tiles in the way in the error color,
+  and the window says why: for example, a corner below height 0, which
+  Raise/Lower does not allow, or a tile of a group. OK is then not
+  available.
+
+OK is one step to undo, with the tiles and the objects. The log says how
+many tiles around changed.
+
+**Flatten Tiles…** (made after a request from a builder) brings the
+selected tiles to one height and keeps them joined to the tiles around.
+It is in the tile menu, under Shift Height…, and in **Edit › Tile
+Heights › Flatten Tiles…**. It is available when tiles are selected in Select Tiles, and
+only where the palette has Raise/Lower for the tileset. It has no key at
+first. You can give it one (Tools › Options › Keyboard).
+
+- **Height** has the median height of the selected tiles at first. The
+  height of a tile is its lowest corner. With an even number of tiles,
+  Moonglow uses the middle height that moves fewer corners. If the two
+  move the same number of corners, it uses the lower one. You can type
+  another height.
+- **Tiles** gives the number of selected tiles, how many Moonglow can
+  flatten, how many it keeps, and how many tiles change in all.
+
+Every corner of the selected tiles goes to the height. No corner outside
+the selection moves. The tiles around can get other tiles (a slope, for
+example), but their outer corners stay. Thus they keep their other
+connections. A tile cannot be flattened if one of these is true:
+
+- A corner of the tiles around is more than one step from the height.
+- A rule of the tileset would change a corner of the tiles around.
+- No tile fits, or a tile of a group would change.
+
+Moonglow then flattens the tiles that it can and keeps the others. Before
+OK, the view outlines the tiles that change and shows the tiles in the
+way in the error color. After OK, the tiles in the way flash red, and
+the log and the Status Bar say how many tiles Moonglow kept and why. For
+example: "Flatten Tiles: 14 of 18 selected tiles at height 2, with what
+stands on them; 4 kept (a corner of the tiles around is 2 steps lower)".
+A group selected whole keeps its tiles. If Moonglow can flatten no tile,
+OK is not available.
+
+What stands on the tiles moves as with Keep connections: each object by
+the change of the ground under it. OK is one step to undo, with the
+tiles and the objects.
 
 **All Tiles (Ignore Fit)** is Moonglow's own. It is off until you check
 it, and it stays on while the same tiles stay selected. It shows every
@@ -3419,12 +3561,21 @@ its header. The header shows the name and ResRef of the area.
     that the pointer rests on. Its **Gallery…** opens **Select Sky Box**.
     This window shows every row of `skyboxes.2da` as its day sky, seen
     from the ground toward the horizon, as the area view draws it.
-    **(None)** is an empty tile. Beside them, the window shows the chosen
-    one at dawn, day, dusk, and night. Click one and then **OK**, or
+    **(None)** is an empty tile, and a row that names no sky (a hak's
+    reserved row) shows "No picture". Beside them, the window shows the
+    chosen one at dawn, day, dusk, and night. Click one and then **OK**, or
     double-click it, or press Enter. This gives the sky to the area, and
     to each area edited with it, as one step that you can undo. **Cancel**
     or Escape leaves the sky as it was. The Sky Box of Aurora is a plain
     list.
+
+    The list and the window show the rows that Aurora lists, sorted by
+    name as Aurora sorts them ((None) among them): each row with a name
+    or a label, with a sky or not. They do not show a row
+    whose label is `****` or empty and that has no name, as the padding
+    rows of a hak's `skyboxes.2da`. If the sky box of the area is such a
+    row, the list shows its number, for example **(7)**, and the area
+    keeps it until you choose another.
 - **Grass**: the grass that the area grows, by surface material (see
   [Grass](#grass)).
 - **Audio**: day and night ambient sounds and their volumes, music,

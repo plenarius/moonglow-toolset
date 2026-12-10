@@ -1245,6 +1245,7 @@ pub(crate) fn runs_from_field(id: Id) -> bool {
         | Id::ViewPalettes
         | Id::ViewProperties
         | Id::ViewReference
+        | Id::WrapLines
         | Id::ViewLog
         | Id::CopyLog
         | Id::CloseReport
@@ -1269,6 +1270,9 @@ pub(crate) fn runs_from_field(id: Id) -> bool {
         | Id::ResizeArea
         | Id::RotateArea
         | Id::ShiftHeight
+        | Id::FlattenTiles
+        | Id::FillTiles
+        | Id::FillWithCopied
         | Id::ChangeTileset
         | Id::EditAreasTogether
         | Id::UpdateAllInstances
