@@ -637,17 +637,22 @@ mod tests {
     #[cfg(feature = "net")]
     #[test]
     fn http_answers_without_following_redirects() {
-        use std::io::{Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
+            // Connection: close and the whole request read, or the agent may reuse
+            // a socket this side closed and be reset.
             for (stream, reply) in listener.incoming().zip([
-                "HTTP/1.1 302 Found\r\nLocation: https://evil.example.org/\r\nContent-Length: 0\r\n\r\n",
-                "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nX-A: 1\r\n\r\nno",
+                "HTTP/1.1 302 Found\r\nLocation: https://evil.example.org/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nX-A: 1\r\nConnection: close\r\n\r\nno",
             ]) {
                 let mut stream = stream.unwrap();
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf);
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                    line.clear();
+                }
                 stream.write_all(reply.as_bytes()).unwrap();
             }
         });
