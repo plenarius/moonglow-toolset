@@ -455,19 +455,25 @@ pub(crate) fn gpu() -> Option<egui_wgpu::RenderState> {
         eprintln!("skipped: no GPU adapter");
         return None;
     }
-    static BASE: std::sync::OnceLock<egui_wgpu::RenderState> = std::sync::OnceLock::new();
-    let base = BASE.get_or_init(|| {
-        egui_kittest::wgpu::create_render_state(
+    static BASE: std::sync::OnceLock<(
+        egui_wgpu::RenderState,
+        std::sync::Arc<mg_render::BuiltinCache>,
+    )> = std::sync::OnceLock::new();
+    let (base, builtins) = BASE.get_or_init(|| {
+        let rs = egui_kittest::wgpu::create_render_state(
             mg_ui::graphics_setup(egui_kittest::wgpu::default_wgpu_setup()),
             egui_wgpu::RendererOptions::PREDICTABLE,
-        )
+        );
+        (rs, std::sync::Arc::new(mg_render::BuiltinCache::default()))
     });
     let mut rs = base.clone();
-    rs.renderer = std::sync::Arc::new(egui::epaint::mutex::RwLock::new(egui_wgpu::Renderer::new(
+    let mut renderer = egui_wgpu::Renderer::new(
         &rs.device,
         rs.target_format,
         egui_wgpu::RendererOptions::PREDICTABLE,
-    )));
+    );
+    renderer.callback_resources.insert(builtins.clone());
+    rs.renderer = std::sync::Arc::new(egui::epaint::mutex::RwLock::new(renderer));
     Some(rs)
 }
 
@@ -673,8 +679,8 @@ pub(crate) const AREA_CONTROLS: [&str; 36] = [
     "Minimap",
     "Alignment Guides",
     "Traps",
-    "Walkmesh",
     "Sound Ranges",
+    "Walkmesh",
     "Play Placed Sounds",
     "Play Ambient Sound",
     "Play Ambient Music",
@@ -759,7 +765,31 @@ pub(crate) fn tool<'t>(h: &'t Harness<'_, Moonglow>, name: &'t str) -> egui_kitt
 pub(crate) fn menu_command(h: &mut Harness<'_, Moonglow>, menu: &str, row: &str) {
     h.get_by_label("Top Bar").get_by_label(menu).click();
     settle(h);
+    assert!(wheel_menu_to(h, row), "{menu} › {row} scrolled into the window");
     let rect = menu_row(h, row).expect("the menu's row").1;
+    click_pos(h, rect.center());
+    settle(h);
+}
+
+/// Opens the submenu `sub` of the Top Bar's menu `menu` ("Edit", "Tile
+/// Heights"): the menu opened by its title, the pointer brought to the
+/// submenu's entry and a frame run, as a builder's would be, then a click.
+pub(crate) fn open_menu_submenu(h: &mut Harness<'_, Moonglow>, menu: &str, sub: &str) {
+    h.get_by_label("Top Bar").get_by_label(menu).click();
+    settle(h);
+    let entry = menu_row(h, sub).expect("the submenu's entry").1;
+    h.hover_at(entry.center());
+    h.run_steps(1);
+    click_pos(h, entry.center());
+    h.run_steps(2);
+}
+
+/// Chooses `row` in the submenu `sub` of the Top Bar's menu `menu`
+/// ([`open_menu_submenu`], then the row clicked).
+#[track_caller]
+pub(crate) fn menu_sub_command(h: &mut Harness<'_, Moonglow>, menu: &str, sub: &str, row: &str) {
+    open_menu_submenu(h, menu, sub);
+    let rect = menu_row(h, row).expect("the submenu's row").1;
     click_pos(h, rect.center());
     settle(h);
 }
@@ -778,6 +808,90 @@ pub(crate) fn menu_row(h: &Harness<'_, Moonglow>, row: &str) -> Option<(String, 
         .filter(|n| !bars.iter().any(|b| in_group(n, b)))
         .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
         .min_by_key(|(l, _)| l.len())
+}
+
+/// Turns the wheel over the open menu (whose row `row` is) until `row`
+/// lies inside the window, as a builder scrolls a menu taller than the
+/// window (EM-2): whether it does. A row in view already takes no turn.
+pub(crate) fn wheel_menu_to(h: &mut Harness<'_, Moonglow>, row: &str) -> bool {
+    let window = h.ctx.content_rect();
+    for _ in 0..60 {
+        let Some((_, rect)) = menu_row(h, row) else { return false };
+        if window.contains_rect(rect) {
+            return true;
+        }
+        // (Over the menu: halfway between the window's middle and the
+        // row, at its column.)
+        let at = egui::pos2(rect.center().x, window.center().y);
+        let down = rect.center().y > window.center().y;
+        menu_wheel(h, at, if down { -40.0 } else { 40.0 });
+    }
+    false
+}
+
+/// The row of the open menu the keys are at, its label and rectangle:
+/// the row with the keyboard's focus (egui's keys, in a menu opened by a
+/// click), or the row marked in a menu of the menu bar (Moonglow's own
+/// keys: [`Moonglow::menu_marked_row`]).
+pub(crate) fn chosen_row(h: &Harness<'_, Moonglow>) -> Option<(String, egui::Rect)> {
+    use egui::accesskit::Role;
+    let in_menu = |n: &egui_kittest::kittest::AccessKitNode<'_>| {
+        let mut up = n.parent();
+        while let Some(p) = up {
+            if p.role() == Role::Menu {
+                return true;
+            }
+            up = p.parent();
+        }
+        false
+    };
+    let label = |n: egui_kittest::Node<'_>| n.accesskit_node().label().unwrap_or_default();
+    if let Some(row) = h.query_all_by(|n| n.is_focused()).next() {
+        let rect = row.rect();
+        return Some((label(row), rect));
+    }
+    let marked = h.state().menu_marked_row()?;
+    let row =
+        h.query_all_by(|n| matches!(n.role(), Role::Button | Role::CheckBox) && in_menu(n)).find(
+            |n| (n.rect().top() - marked.top()).abs() < 0.5 && n.rect().left() >= marked.left(),
+        )?;
+    let rect = row.rect();
+    Some((label(row), rect))
+}
+
+/// A wheel's turn of `delta` points (down where it is less than 0) at `at`.
+pub(crate) fn menu_wheel(h: &mut Harness<'_, Moonglow>, at: egui::Pos2, delta: f32) {
+    h.hover_at(at);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, delta),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(2);
+}
+
+/// The open menu's rows the keys reach (Down, from where the focus is,
+/// round to the row it began with), each checked to lie inside the window
+/// when chosen (EM-2): their labels in order.
+#[track_caller]
+pub(crate) fn walk_menu(h: &mut Harness<'_, Moonglow>) -> Vec<String> {
+    let window = h.ctx.content_rect();
+    let mut seen: Vec<String> = Vec::new();
+    for _ in 0..80 {
+        // (A frame for the key, one for the focus to move and the menu to
+        // scroll to it, one to draw it there.)
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        let (label, rect) = chosen_row(h).expect("a row chosen by the keys");
+        assert!(window.contains_rect(rect), "{label}: {rect:?} past {window:?}");
+        if seen.first() == Some(&label) {
+            return seen;
+        }
+        seen.push(label);
+    }
+    panic!("the keys came back to no row: {seen:?}")
 }
 
 /// The Module panel's header button `name` (today's toolbar's Properties
@@ -1078,11 +1192,15 @@ pub(crate) const AREA_TOOLS: &str = "Area tools";
 /// The area header's popovers and menus by their names, each with the
 /// controls it holds (by their accessible names): the compact header's
 /// Show popover, the full header's All or None menu, Lighting, Overlays,
-/// Audio; and the unfolded row's Shadows and Walkmesh toggles, whose
-/// held menus hold the rows their popovers had. On the wide row, the
-/// arrows named Lighting and Overlays hang the rows that the row does
-/// not show (the owner's ruling on the area toolbar, 2026-12-06).
+/// Walkmesh, Audio; and the wide row's Shadows split button. On the wide
+/// row, the arrows named Lighting, Shadows, Overlays, and Walkmesh hang
+/// the rows that the row does not show (the owner's ruling on the area
+/// toolbar, 2026-12-06, and the request BR91).
 const AREA_HOLDERS: [(&str, &[&str]); 8] = [
+    // (The wide row's Shadows split button, before Lighting, whose arrow
+    // does not hang the kinds of shadows there: elsewhere Shadows is not
+    // on the row, and Lighting's popover holds them.)
+    ("Shadows", &["Sun and Moon Shadows", "Creature Shadows", "Light Shadows", "Fast", "High"]),
     (
         "Show",
         &[
@@ -1131,14 +1249,11 @@ const AREA_HOLDERS: [(&str, &[&str]); 8] = [
             "Minimap",
             "Alignment Guides",
             "Traps",
-            "Ground Walkmesh",
-            "Object Walkmeshes",
             "Sound Ranges",
         ],
     ),
+    ("Walkmesh", &["Show Walkmesh", "Ground Walkmesh", "Object Walkmeshes"]),
     ("Audio", &["Play Placed Sounds", "Play Ambient Sound", "Play Ambient Music"]),
-    ("Shadows", &["Sun and Moon Shadows", "Creature Shadows", "Light Shadows", "Fast", "High"]),
-    ("Walkmesh", &["Ground Walkmesh", "Object Walkmeshes"]),
     // (Paint's, while it is the tool in hand: the header's Snap to Grid
     // and Snap to Angle stand in it then.)
     (
@@ -1209,7 +1324,9 @@ pub(crate) fn area_tool_shown<'t>(
     let holders = [
         "More in Area header",
         "Lighting",
+        "Shadows",
         "Overlays",
+        "Walkmesh",
         "Audio",
         "Show",
         "Brush",
@@ -1224,11 +1341,9 @@ pub(crate) fn area_tool_shown<'t>(
             }
         }
     }
-    // (A held menu's or the arrow's, an egui popup over everything:
-    // Shadows', Walkmesh's, All or None's rows, drawn last.)
-    let held = AREA_HOLDERS
-        .iter()
-        .filter(|(holder, _)| matches!(*holder, "Shadows" | "Walkmesh" | "Show All or None"));
+    // (The arrow's, an egui popup over everything: All or None's rows,
+    // drawn last.)
+    let held = AREA_HOLDERS.iter().filter(|(holder, _)| *holder == "Show All or None");
     if egui::Popup::is_any_open(&h.ctx) && held.into_iter().any(|(_, rows)| rows.contains(&name)) {
         return h.query_all_by_label(name).last();
     }
@@ -1275,11 +1390,10 @@ fn open_area_tool(h: &mut Harness<'_, Moonglow>, name: &str) {
             Some(Place::Row | Place::Icon) => {
                 h.get_by_label(AREA_HEADER).get_by_label(holder).click();
             }
-            Some(Place::Unfolded) if holder == "Shadows" || holder == "Walkmesh" => {
-                h.get_by_label(AREA_HEADER).get_by_label(holder).click_secondary();
-            }
             // (Unfolded, its arrow, named as the popover, where it has one.)
-            Some(Place::Unfolded) if holder == "Lighting" || holder == "Overlays" => {
+            Some(Place::Unfolded)
+                if matches!(holder, "Lighting" | "Shadows" | "Overlays" | "Walkmesh") =>
+            {
                 let Some(arrow) = h.get_by_label(AREA_HEADER).query_by_label(holder) else {
                     continue;
                 };
@@ -3546,4 +3660,81 @@ pub(crate) fn on_kind(
     let kind = |m: u32| walk.get(m as usize).copied().unwrap_or(false) == walked;
     let xy = p.truncate();
     g.height_on(xy, p.z, kind).is_some_and(|z| (g.afloat(xy, z) - p.z).abs() < 0.01)
+}
+
+/// A `prepare` for [`area_ui_harness_with`] and [`area_harness_with`]:
+/// the area's corners `raised` a step each, in turn, as the
+/// palette's Raise/Lower raises them, and waypoints standing on the ground
+/// at `waypoints` (in place of the sample's).
+pub(crate) fn hills(
+    raised: &'static [(u32, u32)],
+    waypoints: &'static [[f32; 2]],
+) -> impl Fn(&mut Module, &mg_rules::GameData, ResRef) {
+    move |m, game, area| {
+        use mg_tiles::TileIndex;
+        use mg_tiles::paint::Rules;
+        let key = ResKey::new(area, ResType::ARE);
+        let mut are = m.gff(&key).unwrap().unwrap();
+        let set = mg_area::tileset(game, are.root.resref("Tileset").unwrap()).unwrap();
+        let index = TileIndex::new(&set);
+        let rules = Rules::new(&index, &set);
+        let mut g = mg_area::terrain::grid(&are.root, &index).unwrap();
+        let mut rng = fastrand::Rng::with_seed(3);
+        for &(x, y) in raised {
+            let s = g.raise(&index, &rules, x, y, true).expect("a raise the tileset takes");
+            g.apply(&index, s, &mut rng);
+        }
+        let list = are.root.list_mut("Tile_List").unwrap();
+        for (i, p) in g.tiles.iter().enumerate() {
+            for (label, value) in mg_area::terrain::tile_fields(&set, *p, [0; 4]) {
+                if ["Tile_ID", "Tile_Orientation", "Tile_Height"].contains(&label) {
+                    list[i].set(label, value);
+                }
+            }
+        }
+        m.set_gff(key, &are).unwrap();
+        let empty = mg_gff::Struct::new(0);
+        let model = mg_area::AreaModel::read(game, &are.root, &empty, Some(&set));
+        let ground = mg_area::walk::Ground::new(game, &model);
+        let git_key = ResKey::new(area, ResType::GIT);
+        let mut git = m.gff(&git_key).unwrap().unwrap();
+        let mut list = git.root.list("WaypointList").unwrap().to_vec();
+        let first = list[0].clone();
+        list.clear();
+        for &[x, y] in waypoints {
+            let z = ground.height(glam::Vec2::new(x, y), 0.0).expect("ground there");
+            let mut w = first.clone();
+            for (label, v) in [("XPosition", x), ("YPosition", y), ("ZPosition", z)] {
+                w.set(label, mg_gff::Value::Float(v));
+            }
+            list.push(w);
+        }
+        git.root.set("WaypointList", mg_gff::Value::List(list));
+        m.set_gff(git_key, &git).unwrap();
+    }
+}
+
+/// The area's waypoints' places, as the GIT has them.
+pub(crate) fn waypoints(h: &mut Harness<'_, Moonglow>, area: ResRef) -> Vec<glam::Vec3> {
+    let ws = h.state_mut().ws.as_mut().unwrap();
+    let git = ws.doc(&ResKey::new(area, ResType::GIT)).unwrap();
+    let list = git.root.list("WaypointList").unwrap();
+    let f = |w: &mg_gff::Struct, l: &str| w.float(l).unwrap();
+    list.iter()
+        .map(|w| glam::Vec3::new(f(w, "XPosition"), f(w, "YPosition"), f(w, "ZPosition")))
+        .collect()
+}
+
+/// The ground's height under `p` as the area's view reads it now.
+pub(crate) fn ground_at(h: &Harness<'_, Moonglow>, area: ResRef, p: glam::Vec3) -> f32 {
+    let (ground, _) = walk_ground(h, area);
+    ground.height(glam::Vec2::new(p.x, p.y), p.z).expect("ground there")
+}
+
+/// The area's tiles' heights (`Tile_Height`), by index.
+pub(crate) fn tile_heights(h: &mut Harness<'_, Moonglow>, area: ResRef) -> Vec<i64> {
+    let ws = h.state_mut().ws.as_mut().unwrap();
+    let are = ws.doc(&ResKey::new(area, ResType::ARE)).unwrap();
+    let list = are.root.list("Tile_List").unwrap();
+    list.iter().map(|t| t.integer("Tile_Height").unwrap_or(0)).collect()
 }
