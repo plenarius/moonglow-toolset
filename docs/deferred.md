@@ -3,7 +3,7 @@ type: Backlog
 title: 'Deferred: what was left out, for a decision later'
 description: What finished work left undone or unchecked, filed by area of the program (an entry's last words say which report, issue or review it came from), each awaiting a verdict - fix, add or drop; what is settled by decision or design is gathered at the end.
 tags: [backlog, deferred, after-parity]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-10T04:26:14Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-12T09:03:37Z }
 ---
 
 # Deferred: what was left out, for a decision later
@@ -685,38 +685,12 @@ Nothing open.
   from renderer to renderer, so of two surfaces in one place the winner did.
   Sorted by content, six renderers of each of three processes draw one picture
   in all 1,848 settings of 40 areas under `nohiz` (the old order: 430 differ,
-  in 27 areas). What stays: the 39 pictures after an area of many lights ("The
-  lights' shadow maps stay small", in this list); the 78 other areas,
+  in 27 areas). The 39 pictures after an area of many lights are mended (the
+  lights' atlas laid out afresh, the [log](log.md), 2026-12-12). What stays: the 78 other areas,
   Moonglow's other draws and the normal mode without `nohiz` were not drawn
   anew. Open for those. Deferred because the fix it was seen beside is another
   fault, and finding its cause is work of its own. (M, the sky's fix, November
   2026)
-- **The lights' shadow maps stay small after an area of many:** their atlas
-  (`LightMaps::hold`, shadow.rs) is made larger where a frame needs more maps
-  and never smaller, whatever is drawn after; past 64 maps its tiles are 256
-  texels, not 512. So a renderer that drew an area of many maps (`m0q1b`, 106)
-  draws a small area's light shadows coarser than a fresh one does. Measured
-  on one machine (Radeon RX 9070 XT, RADV, 2026-11-30, `RADV_DEBUG=nohiz`, the
-  game's shaders, 40 areas of Prelude and Chapter 1, 1,848 settings): 39
-  pictures of `prisonmainfloor`, `prisonsecondflr` and `prisonthirdfloor`
-  differ between a renderer that drew the Prelude first and one made new at
-  Chapter 1, by 4 to 79 pixels and a step of 7 at most; with the atlas laid
-  out for exactly the maps asked (a scratch program) none does. Changing the
-  atlas between frames that differ in their maps (day and night) would make
-  it, and draw every tile, again, so a fix needs slack, and it changes
-  pictures. *Design, not built* (S, about 30 lines in `hold` and a test): the
-  layout grows at once as now, and shrinks to `atlas_layout` of the most maps
-  asked in the last 120 frames of that renderer, where that is a smaller one
-  for all of them. A view that goes between day and night within that time
-  keeps the larger. It costs one new atlas and every tile drawn again in the
-  frame it shrinks, and for those 120 frames the pictures are the coarser ones
-  still (a screenshot taken at once differs from a fresh renderer's, as now);
-  a frame's picture drawn after it must be asked for, or a still view keeps
-  the coarse one. Less memory is held after: 2,048 texels square for 4,096.
-  Deferred because it goes beyond what was asked (the order of draws) and
-  changes pictures, which is the owner's to decide. (S, the draw order,
-  November 2026; meant for 5.11.0)
-
 - **The client tests' reference camera is fitted with too wide a view.**
   `client_render.rs`'s `FIT_*` are `Camera::GAME_FOV` (48 degrees) and
   `GAME_ENTRY` (19 m, 50 degrees from straight down, 1.25 m up), and
@@ -771,14 +745,6 @@ Nothing open.
   Deferred as going beyond what was asked: no view of Moonglow's has a player,
   and it stands with the fitted camera's own entry above. (December 2026)
 
-- **The scene is resolved twice in a frame that copies the framebuffer.** The
-  pass is ended, the copy made and the pass begun again, and both ends pass
-  the resolve target (`renderer.rs`'s `scene_pass`, `copy_framebuffer`). Read
-  in the code; nothing seen reads the resolved picture between. To be checked
-  first (every user of the target), then timed. Deferred as going beyond what
-  was asked (the cost of Moonglow's own shiny water). The work on that water
-  stopped: see "Moonglow's own water, made cheaper: stopped" below. (December 2026)
-
 - **A stock tile's buckets at night: which alpha a keyed mesh takes.**
   - The day is settled. The client keeps Moonglow's order (A1): each tile model's
     meshes of one texture take its first mesh's alpha. Design 5's run read it on
@@ -824,16 +790,6 @@ Nothing open.
   the limits with the limiter at 60 would be needed, and none has been
   run. (S, waits on a client run) (from
   [the dangly rule](animated-objects-proposal.md#moonglows-rule-mg_renderdangly))
-- **With the game's shaders, an area read again is drawn brighter than
-  when it was first opened:** a 4 by 4 area on a hak's cobbled tileset
-  measured a mean of (64, 59, 59) as first drawn and (83, 76, 73) after
-  the haks were closed and opened again (Moonglow's own shaders: the
-  same both times), with or without the views held while a command runs
-  (`view_picture.rs`' `a_command_s_closed_haks_leave_the_view_as_it_was`,
-  which allows for it). Which of the two the client matches is not
-  known. Found while testing the area-view picture; outside that
-  request, so deferred as beyond what was asked. (M, needs a client
-  comparison)
 
 ## Models and textures
 
@@ -901,10 +857,6 @@ Nothing open.
   a change to each list's focus and keys. (M, beyond what was asked:
   the context menu rework of 2026-12-08 reworked the menus' rows,
   [the model](context-menus-proposal.md#7-deferred))
-- **Copy All Names in the menu of a model's textures:** the Appearance
-  panel's texture menu has Copy Name and Copy All Names, and the menu
-  of a model's or a tile's textures has Copy Name alone. (S, beyond
-  what was asked: a new row; the context menu rework of 2026-12-08)
 - **Open in Moonglow Viewer on a placed object's row of the module
   tree:** the area view's menu of the same object has it, and the
   tree's row and the Outliner's have not. (S, beyond what was asked: a
@@ -944,37 +896,6 @@ Nothing open.
   their own inside) keep egui's sizing, which can grow by the scroll
   bar's width once. (S) (Troubletcat's report, October 2026)
 
-- **The forms' Interface nits left after 5.13.0** (Interface's review of
-  the forms work, 2026-12-02; deferred for time: the owner's release that
-  night, by the orchestrator's word):
-  - `mg_uikit::scrolling::keep_wheel` ignores a disabled `Ui` and a
-    scroll area whose `scroll_source` leaves the mouse wheel off. Latent:
-    no such list today.
-  - A store's and a placeable's Inventory side by side have no inner
-    scroll of the column itself: in a view about 330 tall or less, the
-    wrapped tabs, the header and the list's 120 floor exceed the column's
-    200 floor, and the list's foot is cut. Not seen at 1000×600.
-  - The nested-scroll sweep (`form_pages.rs`,
-    `every_scroll_inside_a_form_s_pages_keeps_the_wheel`) pairs a
-    `ScrollArea::` with the next show call by text, and leaves out the
-    wizards, `tile_select.rs` and `script_wizard.rs`.
-  - Before the forms work: the creature's equipment label "Selected
-    Item: none (click an item; Ctrl+click…)" (`creature_lists.rs`) has a
-    semicolon and a title-case "Item" in a label, against the style
-    guide.
-  - Space on a list's cursor row scrolled out of view does nothing: the
-    creature's lists act on it only inside the range `show_rows` draws
-    (`creature_lists.rs`, the classes, skills, special abilities and
-    spells lists; Feats is fine).
-  - Space on several of a store's rows makes one Undo step a row
-    (`store.rs`, the Infinite toggle); Delete is rightly one.
-  - The Tab wrap (`widgets.rs`, the dialog on top) is untested in two
-    cases: with nothing focused in the main window and a tool window
-    open, Tab goes into the tool window; and a focusable widget made
-    after the top dialog in the same frame can take the forward wrap.
-    The item's icon grid (`item.rs`) has no Tab stop where the icon
-    chosen is not among the base item's numbers and cell 0 is out of
-    view.
 - **Aurora raises a creature's hit points to one a level as its
   Creature Properties open** (a wizard 30 with 20 base hit points shows
   30 on Statistics, and its challenge rating counts 30). Moonglow keeps
@@ -1603,6 +1524,19 @@ own entry ("The graphics backend").
 
 Nothing is left to do on these; they are kept so that a report of one
 is not taken for a new gap.
+
+- **The scene is resolved once in a frame that copies the framebuffer, not
+  twice** (the orchestrator's ruling, 2026-12-12; read, not a fault): the
+  multisampled picture is resolved at the end of the last pass alone. In
+  `mg-render`'s `renderer.rs`, `first_resolve` is `None` while copying
+  (line 5316, since bd7e538f9, 27 October 2026), and the scene's first pass
+  (5321) and the pass begun again after the shadows are laid (5431) take it;
+  only the pass after the copy (`copy_and_draw_late`, `copy_framebuffer`,
+  5848) takes the resolve target, once a frame (`copied`). The copier reads
+  the multisampled target itself. The copy never comes before the shadows
+  are laid: it is taken at the first late or additive draw, and no such draw
+  receives shadows, so `lay_shadows!` runs on it first. (Filed 2026-12-01
+  as "The scene is resolved twice".)
 
 - **A row whose STRING_REF no talk table has is left out, not shown as
   `BadStrRef(N)`** (the owner's ruling SB-2 A, 2026-12-09): read on the

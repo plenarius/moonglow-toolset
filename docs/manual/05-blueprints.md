@@ -3,7 +3,7 @@ type: Manual Page
 title: Blueprints
 description: Blueprints - the palettes in the Right Dock (types, Standard and Custom, search, List and Gallery, Group by, categories, the right-click menu), the Appearance Gallery, the blueprint editors (header with OK and Cancel, the page rail and pages on one scroll, sections in columns, each kind's pages including a creature's Sound set and Faction on Basic, the project's names, tooltips, and hidden fields, the project's variables as fields on the Project Variables page, pages that plugins add), the wizards, Update Instances, and instances in the Properties panel.
 tags: [manual, blueprints, palettes]
-generated: { by: claude-code/claude-sonnet-5-5, at: 2026-12-08T21:29:38Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-12T08:08:53Z }
 ---
 
 # Blueprints
@@ -1988,7 +1988,8 @@ If a domain or school is left **Not set**, the game chooses it.
   - the arrows choose a row;
   - **Delete** removes the rows selected, in one step. On the equipment,
     it unequips the slot at the cursor;
-  - **Space** turns a store item's Infinite on or off;
+  - **Space** turns a store item's Infinite on or off. On several rows
+    selected, it sets them all in one step;
   - **Shift+F10** opens the row's menu (Cut, Copy, Properties, and so on)
     under it.
 - **Several items at once:** Ctrl+click adds an item to the selection
@@ -2015,7 +2016,7 @@ If a domain or school is left **Not set**, the game chooses it.
   - If none goes in that slot, nothing changes, and the Log says so.
   - (Aurora selects one item at a time.)
 - **Dropable and Pickpocketable:** under the palette, as in Aurora's
-  inventory, **Options** shows the item selected (**Selected Item**) and
+  inventory, **Options** shows the item selected (**Selected item**) and
   its **Dropable** and **Pickpocketable** boxes.
   - The boxes are grayed until you click an item, equipped or in the
     backpack.
@@ -2365,7 +2366,9 @@ A store's editor has these pages:
 The Inventory has the item palette beside it, as a creature's does
 (see "The editors"). It stands in the store's pages: Armor, Weapons,
 Potions & Scrolls, Rings & Amulets, and Miscellaneous. If the column is
-too narrow for one row of their tabs, the tabs go onto a second row.
+too narrow for one row of their tabs, the tabs go onto more rows. In a
+short window, where the tabs and the list are taller than the column,
+the column scrolls, and the list keeps all of its height.
 
 - Each item can be infinite.
 - Each item is listed with what the store sells it for and buys it for.
