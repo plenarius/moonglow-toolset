@@ -79,6 +79,8 @@ pub enum Id {
     /// Tools › 2DA File…: a table anywhere, in the 2DA editor.
     OpenTable,
     NewScript,
+    /// Aurora's Tools › Script Editor: an untitled script, no name asked.
+    ScriptEditor,
     NewNui,
     Palettes,
     PlaceableGallery,
@@ -318,6 +320,7 @@ pub const MENUS: [(&str, &[Item]); 8] = [
             Do(Id::Journal),
             Do(Id::TalkTable),
             Do(Id::OpenTable),
+            Do(Id::ScriptEditor),
             Do(Id::NewScript),
             Do(Id::NewNui),
             Separator,
@@ -610,6 +613,9 @@ impl Id {
                 "Edit one of the module's or project's 2DAs, or a .2da file anywhere",
             ),
             Id::NewScript => ("new-script", "New Script…", ""),
+            Id::ScriptEditor => {
+                ("script-editor", "Script Editor", "Open the script editor on a new script")
+            }
             Id::NewNui => ("new-nui", "New NUI Window…", "Create a game UI window and its scripts"),
             Id::Palettes => {
                 ("palettes", "Palettes", "The blueprint and tile palettes, in the Right Dock")
@@ -999,6 +1005,7 @@ impl Id {
             | Id::Factions
             | Id::Journal
             | Id::NewScript
+            | Id::ScriptEditor
             | Id::NewNui
             | Id::CompileAll
             | Id::CompileModels
@@ -1071,7 +1078,7 @@ impl Id {
             Id::InstallPlugin => "Moonglow has no plugin folder",
             Id::BuilderCode => "Open a module in a folder or a nasher project first",
             Id::ClaimsTable => "The project keeps no claims table",
-            Id::TakeInLeftOut => "nasher.cfg leaves no files out",
+            Id::TakeInLeftOut => "nasher.cfg's targets leave no files out",
             Id::StopTestServer => "No local test server is running",
             Id::ExportChanged if open && !app.unsaved_module_editors().is_empty() => {
                 "Nothing changed in the module yet: save the editors with unsaved changes first"
@@ -1232,6 +1239,7 @@ impl Id {
                 app.new_script = Some(crate::widgets::code_start(app, mg_core::ResType::NSS));
                 return;
             }
+            Id::ScriptEditor => return app.open_script_editor(),
             Id::NewNui => {
                 app.new_nui = Some(crate::widgets::code_start(app, mg_core::ResType::JUI));
                 return;
@@ -1677,8 +1685,13 @@ pub(crate) fn keys_pressed(app: &mut Moonglow, ui: &Ui) {
             // keyboard leaves it, the keyboard leaves it first and the
             // command is run a frame on: one that closes the field's tab,
             // goes to another or saves would else be done without what
-            // was typed.
-            run_after_text(app, ui, AfterText::Command(id));
+            // was typed. (Wrap Lines only lays the text out again, the
+            // field's own included: it keeps the keyboard there.)
+            if id == Id::WrapLines {
+                run_after(app, ui, AfterText::Command(id));
+            } else {
+                run_after_text(app, ui, AfterText::Command(id));
+            }
         }
     }
     // The plugins' commands, after the window's own: a key both have is

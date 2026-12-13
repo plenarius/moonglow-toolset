@@ -1582,6 +1582,9 @@ pub struct Settings {
     /// model, as Aurora shows them) rather than as Moonglow's arrow.
     /// (Named for Aurora's merchants: kept, so saved settings load.)
     pub merchant_signs: bool,
+    /// Options > Area: ordinary drags of existing placeables can cross the area edge.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub drag_outside_area: bool,
     /// Options > Area: Allow editing tiles of groups and features (off: a
     /// group or feature is one thing, its tiles changed only with it, and
     /// no group goes over another; Jasperre's ask).
@@ -1662,6 +1665,13 @@ pub struct Settings {
     /// Object sets it after; off, on the ground.
     #[serde(default)]
     pub place_onto_objects: bool,
+    /// The area view: a drag sets each placeable, door, item and store it
+    /// moves on the floor under it (the area header's Stick to Ground; with
+    /// Onto Objects on too, on the placeable or door under it), as Drop to
+    /// Ground does; off, each keeps its height above the floor (a builder's
+    /// request of 12 December 2026).
+    #[serde(default)]
+    pub stick_to_ground: bool,
     /// The area view's placeable brush (Paint): its strip's settings.
     #[serde(default)]
     pub paint: PaintSettings,
@@ -3593,7 +3603,7 @@ mod tests {
             // scrolling, W7's Colored icons, 5.5.0's six of Options › Test
             // Module, W5's Show declarations in tips, the script fields'
             // game script warning and the fork's bundled plugins; the
-            // snapping's value and on flag in one,
+            // snapping's value and on flag in one; Stick to Ground;
             // written at their defaults, the rest as it was.)
             let (added, written): (Vec<_>, Vec<_>) = fields_of(&back)
                 .expect("fields")
@@ -3629,6 +3639,7 @@ mod tests {
                 ("no_game_script_warning", "false"),
                 ("moonglow_viewer", "None"),
                 ("snapping", "(grid:100,grid_on:false,angle:15,angle_on:false)"),
+                ("stick_to_ground", "false"),
                 (
                     "build_module",
                     "(advanced:false,unused:false,unused_scripts:true,\

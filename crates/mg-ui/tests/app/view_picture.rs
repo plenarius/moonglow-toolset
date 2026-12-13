@@ -210,16 +210,18 @@ fn a_command_s_closed_haks_leave_the_view_as_it_was() {
 /// shaders (`on`) or Moonglow's.
 #[cfg(unix)]
 fn closed_haks_leave_the_view(on: bool) {
-    let rules = "[commands]\nhold = { run = \"cp \\\"$MOONGLOW_VIEW_PNG\\\" seen.png; while [ ! -f \
-                 go ]; do sleep 0.05; done; rm go\", view_picture = true }\n";
+    let text = hold_text(true);
+    let rules = format!("[commands]\nhold = {{ run = {text:?}, view_picture = true }}\n");
     let Some((mut app, rs, area, dir)) =
-        builder_haks_project(&format!("view-picture-haks-{on}"), rules)
+        builder_haks_project(&format!("view-picture-haks-{on}"), &rules)
     else {
         return;
     };
     let project = std::fs::canonicalize(&dir).unwrap().display().to_string();
-    let text = "cp \"$MOONGLOW_VIEW_PNG\" seen.png; while [ ! -f go ]; do sleep 0.05; done; rm go";
-    app.settings.allowed_commands.push((project, "hold".into(), text.into()));
+    app.settings.allowed_commands.push((project, "hold".into(), text));
+    // (Each run of the command killed, its group, if the test fails while
+    // it waits.)
+    let mut held = Held::default();
     // (The command waits for the test: run beside the window, as it is.)
     app.background_jobs = true;
     let mut h = area_gpu_harness(app, rs, AREA_HARNESS_WIDTH, 800.0);
@@ -229,7 +231,7 @@ fn closed_haks_leave_the_view(on: bool) {
     let before = h.render().expect("render");
     before.save(out.join("haks-before.png")).unwrap();
     h.state_mut().actions.push(mg_ui::Action::ProjectCommand("hold".into()));
-    h.run_steps(2);
+    held.take(&mut h, &dir);
     assert!(h.state().busy(), "{:?}", h.state().log.entries);
     // (Time for the view to draw again, were it to.)
     let started = std::time::Instant::now();
@@ -239,26 +241,37 @@ fn closed_haks_leave_the_view(on: bool) {
     }
     let during = h.render().expect("render");
     during.save(out.join("haks-during.png")).unwrap();
-    // The view as it was: the same color above its middle, clear of the
-    // job's window (the area's tiles, not the black behind the grid), and
-    // no tileset read again.
+    // The view as it was: the same color where the area is drawn above
+    // the view's middle, clear of the job's window and the view's own
+    // buttons at its right (the area's tiles, not the black behind the
+    // grid, wherever the hak's tileset puts them), and no tileset read
+    // again.
     let rect = h.state().area_views[&area].rect;
-    let middle = |img: &image::RgbaImage| {
-        let (cx, cy) = (rect.center().x as u32, (rect.center().y - 150.0) as u32);
+    let mean_at = |img: &image::RgbaImage, (x0, y0): (u32, u32)| {
         let mut sum = [0u64; 3];
-        for y in cy - 40..cy + 40 {
-            for x in cx - 40..cx + 40 {
+        for y in y0..y0 + 80 {
+            for x in x0..x0 + 80 {
                 let p = img.get_pixel(x, y);
                 (0..3).for_each(|c| sum[c] += u64::from(p[c]));
             }
         }
         sum.map(|s| s / 6400)
     };
+    // (The brightest of the squares of that band, in the picture before.)
+    let (left, right) = (rect.left() as u32 + 40, rect.right() as u32 - 200);
+    let (top, foot) = (rect.top() as u32 + 20, rect.center().y as u32 - 120);
+    let corner = (top..=foot)
+        .step_by(20)
+        .flat_map(|y| (left..=right).step_by(20).map(move |x| (x, y)))
+        .max_by_key(|&at| mean_at(&before, at).iter().sum::<u64>())
+        .expect("a square above the view's middle");
+    let middle = |img: &image::RgbaImage| mean_at(img, corner);
     let (was, now) = (middle(&before), middle(&during));
     assert!(was.iter().sum::<u64>() > 60, "the area drawn before: {was:?}");
-    // (Dimmed under the job's window, as the whole window is; drawn without
-    // the haks, the grid alone, it was black.)
-    assert!(now.iter().sum::<u64>() > 60, "{was:?} then {now:?}");
+    // (Dimmed under the job's window, as the whole window is, to about
+    // three fifths; drawn without the haks, the grid alone, it was black.)
+    let sum = |c: &[u64; 3]| c.iter().sum::<u64>();
+    assert!(sum(&now) * 3 > sum(&was), "{was:?} then {now:?}");
     assert!(
         !h.state().log.entries.iter().any(|(_, m)| m.contains("not found")),
         "{:?}",
@@ -272,18 +285,16 @@ fn closed_haks_leave_the_view(on: bool) {
     // Read again with the haks open again: drawn as before.
     assert!(!h.state().areas_held_for_tests());
     let again = middle(&after);
-    // (With the game's shaders, an area read again is drawn brighter than
-    // when it was first opened, the hold or not: in docs/deferred.md.)
     let same = |a: &[u64; 3], b: &[u64; 3], by| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= by);
     assert!(again.iter().sum::<u64>() > 60, "{again:?}");
-    assert!(on || same(&was, &again, 3), "{was:?} then {again:?}");
+    assert!(same(&was, &again, 3), "{was:?} then {again:?}");
     // A second command at once, the views read again since: it is given
     // the area as before (waited for if need be), not its grid alone.
     let first = mg_image::png::read_picture(&std::fs::read(dir.join("seen.png")).unwrap(), 1 << 26);
     let first = first.unwrap();
     std::fs::remove_file(dir.join("seen.png")).unwrap();
     h.state_mut().actions.push(mg_ui::Action::ProjectCommand("hold".into()));
-    h.step();
+    held.take(&mut h, &dir);
     let started = std::time::Instant::now();
     while !dir.join("seen.png").exists() {
         assert!(started.elapsed().as_secs() < 60, "{:?}", h.state().log.entries);
@@ -294,22 +305,138 @@ fn closed_haks_leave_the_view(on: bool) {
     until_idle(&mut h);
     let second =
         mg_image::png::read_picture(&std::fs::read(dir.join("seen.png")).unwrap(), 1 << 26);
-    let mean = |p: &mg_image::Rgba| {
-        let sum: u64 =
-            p.data.as_chunks::<4>().0.iter().map(|q| u64::from(q[0]) + u64::from(q[1])).sum();
-        sum / (p.data.len() as u64 / 4)
+    // (Red and green, over the brightest 80-pixel square of the first
+    // picture, where the area is drawn whatever the tileset, and over the
+    // whole picture.)
+    let mean_in = |p: &mg_image::Rgba, (x0, y0): (u32, u32), (w, h): (u32, u32)| {
+        let mut sum = 0u64;
+        for y in y0..y0 + h {
+            for x in x0..x0 + w {
+                let i = (y * p.width + x) as usize * 4;
+                sum += u64::from(p.data[i]) + u64::from(p.data[i + 1]);
+            }
+        }
+        sum / u64::from(w * h)
     };
+    let mean = |p: &mg_image::Rgba| mean_in(p, (0, 0), (p.width, p.height));
     let second = second.unwrap();
     assert_eq!((first.width, first.height), (second.width, second.height));
-    assert!(mean(&second) > 40, "{}", mean(&second));
-    assert!(
-        on || mean(&first).abs_diff(mean(&second)) <= 4,
-        "{} then {}",
-        mean(&first),
-        mean(&second)
-    );
+    let square = (0..first.height - 80)
+        .step_by(20)
+        .flat_map(|y| (0..first.width - 80).step_by(20).map(move |x| (x, y)))
+        .max_by_key(|&at| mean_in(&first, at, (80, 80)))
+        .expect("a square");
+    let (was, now) = (mean_in(&first, square, (80, 80)), mean_in(&second, square, (80, 80)));
+    assert!(was > 40, "the area in the first picture: {was}");
+    // (Given the grid alone, it was black there.)
+    assert!(now * 2 > was, "{was} then {now}");
+    assert!(mean(&first).abs_diff(mean(&second)) <= 4, "{} then {}", mean(&first), mean(&second));
     let seen = std::fs::read(dir.join("seen.png")).expect("the command was given a picture");
     std::fs::write(out.join("haks-seen.png"), seen).unwrap();
+}
+
+/// The command that holds while the test looks (`hold`): it writes its
+/// shell's id, the leader of its process group as the app starts it, to
+/// `hold.pid`; copies the picture it is given where `copy`; and waits for
+/// the test's `go`, for a minute at most.
+#[cfg(unix)]
+fn hold_text(copy: bool) -> String {
+    let copy = if copy { "cp \"$MOONGLOW_VIEW_PNG\" seen.png; " } else { "" };
+    format!(
+        "echo $$ > hold.pid; {copy}n=0; while [ ! -f go ]; do sleep 0.05; n=$((n+1)); \
+         [ $n -lt 1200 ] || exit 1; done; rm go"
+    )
+}
+
+/// The process groups of the `hold` commands a test started, killed
+/// when it is dropped: a test that fails while one waits leaves none
+/// behind (one held the machine's quiet lock for four hours).
+#[cfg(unix)]
+#[derive(Default)]
+struct Held(Vec<i32>);
+
+#[cfg(unix)]
+impl Held {
+    /// The `hold` command just asked for in `dir`, kept once it has
+    /// started (within a minute).
+    fn take(&mut self, h: &mut Harness<'_, Moonglow>, dir: &std::path::Path) {
+        let file = dir.join("hold.pid");
+        let started = std::time::Instant::now();
+        loop {
+            let pid = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse().ok());
+            if let Some(pid) = pid {
+                std::fs::remove_file(&file).unwrap();
+                self.0.push(pid);
+                return;
+            }
+            assert!(started.elapsed().as_secs() < 60, "{:?}", h.state().log.entries);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            h.step();
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        for pid in &self.0 {
+            let group = format!("-{pid}");
+            let _ = std::process::Command::new("kill").args(["-KILL", "--", &group]).status();
+        }
+    }
+}
+
+/// Whether process group `pid` has a process left.
+#[cfg(unix)]
+fn group_alive(pid: i32) -> bool {
+    let group = format!("-{pid}");
+    let quiet = std::process::Stdio::null();
+    let kill = std::process::Command::new("kill").args(["-0", "--", &group]).stderr(quiet).status();
+    kill.is_ok_and(|s| s.success())
+}
+
+/// A test that fails while its `hold` command waits leaves no command
+/// behind: [`Held`] kills its group as the test unwinds, and the
+/// window's job ends.
+#[cfg(unix)]
+#[test]
+fn a_failing_test_leaves_no_command_waiting() {
+    let Some((app, rs, _)) = area_app("view-picture-held", "ttr01", None, 4, None, &|_, _, _| {})
+    else {
+        return;
+    };
+    let mut m = app.ws.as_ref().unwrap().module.clone();
+    let dir = mg_testkit::scratch_dir("ui-view-picture-held-project");
+    m.save_as(&ModuleLocation::Folder(dir.clone())).unwrap();
+    let text = hold_text(false);
+    std::fs::write(dir.join("moonglow.toml"), format!("[commands]\nhold = {{ run = {text:?} }}\n"))
+        .unwrap();
+    let mut app = app;
+    let project = std::fs::canonicalize(&dir).unwrap().display().to_string();
+    app.settings.allowed_commands.push((project, "hold".into(), text));
+    app.actions.clear();
+    app.settings.no_last_area = true;
+    app.background_jobs = true;
+    app.open_module(&dir);
+    let mut h = area_gpu_harness(app, rs, AREA_HARNESS_WIDTH, 800.0);
+    h.run_steps(2);
+    let mut pid = None;
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut held = Held::default();
+        h.state_mut().actions.push(mg_ui::Action::ProjectCommand("hold".into()));
+        held.take(&mut h, &dir);
+        pid = held.0.first().copied();
+        assert!(group_alive(pid.unwrap()), "the command waits");
+        panic!("failing on purpose, the command waiting");
+    }));
+    assert!(failed.is_err());
+    let pid = pid.expect("the command started");
+    let started = std::time::Instant::now();
+    while group_alive(pid) || h.state().busy() {
+        assert!(started.elapsed().as_secs() < 30, "the command outlived the test");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.step();
+    }
 }
 
 /// The area's module as a project folder with `submit` (allowed, with

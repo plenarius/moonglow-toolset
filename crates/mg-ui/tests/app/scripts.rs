@@ -3544,3 +3544,145 @@ fn next_and_previous_bookmark_go_round_the_script() {
     assert_eq!(went, [1, 3, 4, 1, 4, 3], "next, round, previous");
     assert!(h.state().script_tools.completion.is_none(), "not F2's Complete");
 }
+
+/// In Open Script, no name typed, the context menu's key opens the menu of
+/// the script at the cursor, the rows a right click on it gives, its
+/// first row with the keyboard; Escape closes the menu (the window
+/// stays) and the arrows are the list's again.
+#[test]
+fn open_script_s_menu_opens_by_the_keys() {
+    use crate::menu_groups::{focused_label, press_menu_key, right_click_at};
+    let Some((mut h, _)) = area_ui_harness("open-script-menu-key") else { return };
+    let mut edits = Vec::new();
+    for name in ["hello", "hello_2"] {
+        let key = ResKey::parse(name, ResType::NSS).unwrap();
+        edits.push(mg_edit::Edit::SetResource { key, data: Some(b"void main() { }\n".to_vec()) });
+    }
+    h.state_mut().actions.push(mg_ui::Action::Apply(mg_edit::Command::new("Setup", edits)));
+    let hello = ResKey::parse("hello", ResType::NSS).unwrap();
+    h.state_mut().actions.push(mg_ui::Action::OpenTab(Tab::Script(hello)));
+    h.run_steps(4);
+    script_click(&mut h, "Open…");
+    h.run_steps(3);
+    h.get_by_label("Module only").click();
+    h.run_steps(2);
+    let window = |h: &Harness<'_, Moonglow>| h.state().script_tools.open_script.is_some();
+    let cursor =
+        |h: &Harness<'_, Moonglow>| h.state().script_tools.open_script.as_ref().unwrap().cursor;
+    let first = {
+        let w = h.state().script_tools.open_script.as_ref().unwrap();
+        let ours = w.scripts.iter().filter(|s| s.1 == mg_ui::script_tools::ScriptFrom::Module);
+        let ours: Vec<String> = ours.map(|s| s.0.resref.to_string()).collect();
+        assert!(ours.len() > 1, "{ours:?}");
+        ours[0].clone()
+    };
+    let at = h.get_by_label(&first).rect().center();
+    right_click_at(&mut h, at);
+    let clicked = menu_items(&h, "Select All Listed");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(window(&h), "the window stays");
+    for menu in [false, true] {
+        h.key_press(egui::Key::Home);
+        h.run_steps(2);
+        assert_eq!(cursor(&h), 0);
+        press_menu_key(&mut h, menu);
+        assert_eq!(menu_items(&h, "Select All Listed"), clicked, "menu key {menu}");
+        assert_eq!(focused_label(&h).as_deref(), Some(clicked[0].as_str()), "its first row");
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+        assert_eq!(cursor(&h), 0, "Down in the menu is the menu's");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_all_by_label("Select All Listed").next().is_none(), "closed");
+        assert!(window(&h), "the window stays");
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+        assert_eq!(cursor(&h), 1, "the list's keys again");
+    }
+}
+
+/// Tools › Script Editor, Aurora's (a builder's request): an untitled
+/// script and no name asked, the Reference pane and Find In Files with no
+/// script opened from the module tree, Save asking the name; closed, asked
+/// of only when typed in.
+#[test]
+fn tools_script_editor_opens_on_an_untitled_script() {
+    let dir = mg_testkit::scratch_dir("ui-tools-script-editor");
+    let path = sample_module(&dir);
+    let mut app = app_with(Vec::new());
+    app.open_module(&path);
+    let mut h = harness(app, 1280.0, 800.0);
+    settle(&mut h);
+    let untitled = ResKey::parse("untitled000", ResType::NSS).unwrap();
+    let tab = Tab::Script(untitled);
+
+    // Ctrl+Alt+S, Aurora's key for it, with no script open.
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::ALT, egui::Key::S);
+    settle(&mut h);
+    assert!(h.state().script_picker.is_none() && h.state().new_script.is_none(), "no name asked");
+    assert_eq!(h.state().untitled_scripts(), [untitled]);
+    assert!(h.state().dock.find_tab(&tab).is_some(), "in the editor");
+    assert!(h.query_by_label("Functions").is_some(), "Reference beside it");
+    assert!(h.query_by_label("Constants").is_some());
+    // Chosen again (from the menu) with nothing typed: the same, not a second.
+    menu_command(&mut h, "Tools", "Script Editor");
+    settle(&mut h);
+    assert_eq!(h.state().untitled_scripts(), [untitled]);
+
+    // Find In Files from it: the module's scripts.
+    let search = &mut h.state_mut().script_tools.search;
+    (search.open, search.script, search.in_files) = (true, Some(untitled), true);
+    search.find = "main".into();
+    settle(&mut h);
+    h.get_by_label("Find All").click();
+    settle(&mut h);
+    let hello = ResKey::parse("hello", ResType::NSS).unwrap();
+    assert!(
+        h.state()
+            .search_results
+            .hits
+            .iter()
+            .any(|x| matches!(x, Hit::Line { script, .. } if *script == hello))
+    );
+    h.state_mut().script_tools.search.open = false;
+
+    // Closed untouched: no question, and gone.
+    h.state_mut().actions.push(mg_ui::Action::CloseTabs(vec![tab.clone()]));
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Save changes to").is_none(), "not asked");
+    assert!(h.state().dock.find_tab(&tab).is_none() && h.state().untitled_scripts().is_empty());
+
+    // Typed in: asked on closing; Save asks its name. (Opened by the menu's
+    // keys: Alt+T, its letter, Enter.)
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::T);
+    settle(&mut h);
+    h.key_press(egui::Key::S);
+    settle(&mut h);
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    assert_eq!(h.state().untitled_scripts(), [untitled], "opened by the keys");
+    h.event(egui::Event::Text("// typed".into()));
+    settle(&mut h);
+    assert!(h.state().script_text(untitled).unwrap().contains("// typed"), "keys are its");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    settle(&mut h);
+    assert!(h.state().script_picker.is_some(), "Ctrl+S asks the name");
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    h.state_mut().actions.push(mg_ui::Action::CloseTabs(vec![tab.clone()]));
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Save changes to untitled000").is_some(), "asked");
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Save changes to").is_none(), "canceled");
+    h.get_all_by_label("Save").last().unwrap().click();
+    settle(&mut h);
+    h.state_mut().script_picker.as_mut().expect("Save Resource").name = "mg_new".into();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    let saved = ResKey::parse("mg_new", ResType::NSS).unwrap();
+    assert!(h.state().ws.as_ref().unwrap().module.contains(&saved));
+    assert!(h.state().dock.find_tab(&Tab::Script(saved)).is_some(), "its tab took the name");
+}

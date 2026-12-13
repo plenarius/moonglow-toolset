@@ -204,6 +204,24 @@ pub(crate) fn palette_picker(
         }
         _ => None,
     };
+    // The branches' folds while a search is there are their own: cleared,
+    // the tree is folded as it was before, as the palette's is. A change of
+    // the search (or of the palette shown with it) opens the branches it
+    // finds in, once: they fold again after, as the palette's and the
+    // module tree's do. (Held open, a click on a branch was undone the next
+    // frame, as a builder reported of the item's Available Properties.)
+    let folds = if searched { state_id.with("searched") } else { state_id };
+    let said = format!("{custom}/{filter}/{}", found.is_some());
+    if crate::widgets::text_changed(ui, state_id.with("find-typed"), &said)
+        && let Some(f) = &found
+    {
+        for path in &f.branches {
+            let mut state =
+                CollapsingState::load_with_default_open(ui.ctx(), branch_id(folds, path), false);
+            state.set_open(true);
+            state.store(ui.ctx());
+        }
+    }
     let game = app.game.as_deref();
     // The tree is one Tab stop: the arrows, Home and End and the letters
     // typed move along its rows (branches and blueprints) while it has
@@ -221,7 +239,7 @@ pub(crate) fn palette_picker(
         (Some(p), Some(game)) if owns || find.response.has_focus() => {
             let mut rows = Vec::new();
             for (i, node) in p.nodes.iter().enumerate() {
-                flatten(ui, &mut rows, node, game, found.as_deref(), shows, state_id, &[i]);
+                flatten(ui, &mut rows, node, game, found.as_deref(), shows, folds, &[i]);
             }
             rows
         }
@@ -232,7 +250,7 @@ pub(crate) fn palette_picker(
     let at = tree_at(&rows, cursor.as_deref(), chosen.as_ref());
     let mut keys =
         ListKeys::begin(ui, tree_id, "Palette", &names, at, Some(&find.response)).tree(ui);
-    let to = tree_keys(ui, &keys, &rows, at, |p| branch_id(state_id, p));
+    let to = tree_keys(ui, &keys, &rows, at, |p| branch_id(folds, p));
     let keyed = to.is_some();
     match to.and_then(|i| rows.get(i)) {
         Some(TreeRow::Branch(p, _)) => cursor = Some(p.clone()),
@@ -261,11 +279,11 @@ pub(crate) fn palette_picker(
                 keys: &mut keys,
             };
             for (i, node) in p.nodes.iter().enumerate() {
-                at.branch(ui, node, state_id, &[i], (kind, add));
+                at.branch(ui, node, folds, &[i], (kind, add));
             }
         }
     });
-    keys.end(ui, out.inner_rect);
+    keys.end(ui, crate::list_keys::taken(&out));
     ui.data_mut(|d| d.insert_temp(cursor_id, cursor));
     if ui.add_enabled(chosen.is_some(), egui::Button::new(add)).clicked() {
         taken = chosen;
@@ -461,7 +479,7 @@ fn flatten(
     if found.is_some_and(|f| !f.branches.contains(path)) {
         return;
     }
-    let forced = found.is_some() || reveal.is_some_and(|(at, _)| at.starts_with(path));
+    let forced = reveal.is_some_and(|(at, _)| at.starts_with(path));
     let open = forced
         || CollapsingState::load_with_default_open(ui.ctx(), branch_id(salt, path), false)
             .is_open();
@@ -495,12 +513,13 @@ impl Tree<'_> {
         if self.found.is_some_and(|f| !f.branches.contains(path)) {
             return;
         }
-        // While searching, every branch with a match is open. So is every
-        // branch on the way to the blueprint that Find in Palette is showing.
+        // Every branch on the way to the blueprint that Find in Palette is
+        // showing is open. (A search opens those with a match once, as it
+        // is typed: `palette_picker`.)
         let revealing = self.reveal.is_some_and(|(at, _)| at.starts_with(path));
         let mut state =
             CollapsingState::load_with_default_open(ui.ctx(), branch_id(salt, path), false);
-        if self.found.is_some() || revealing {
+        if revealing {
             state.set_open(true);
         }
         let on = self.owns && self.cursor.as_deref() == Some(path);
@@ -538,7 +557,10 @@ impl Tree<'_> {
         let height = ui.spacing().interact_size.y;
         let room = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1.0, height));
         let keyed = self.keyed && self.cursor.is_none() && *self.chosen == Some(b.resref);
-        if !reveal && !keyed && !ui.is_rect_visible(room) {
+        // (The chosen row's menu asked for by the context menu's key: drawn
+        // and brought into sight.)
+        let menu = self.keys.menu() && *self.chosen == Some(b.resref);
+        if !reveal && !keyed && !menu && !ui.is_rect_visible(room) {
             ui.allocate_space(egui::vec2(1.0, height));
             return;
         }
@@ -550,6 +572,9 @@ impl Tree<'_> {
         let on = *self.chosen == Some(b.resref) && !(self.owns && self.cursor.is_some());
         let r = mg_uikit::list_row_drag(ui, on, label).on_hover_text(b.resref.to_string());
         self.keys.row(ui, &r, on);
+        if menu {
+            r.scroll_to_me(None);
+        }
         if reveal {
             if ui.clip_rect().contains_rect(r.rect) {
                 *self.shown = true;
@@ -569,7 +594,7 @@ impl Tree<'_> {
         if kind == BlueprintKind::Item && r.drag_started() {
             r.dnd_set_drag_payload(super::inventory::Dragged::Palette(b.resref));
         }
-        mg_uikit::context_menu(&r, |ui| {
+        mg_uikit::context_menu_keyed(&r, menu, |ui| {
             menu::menu_groups(ui, |ui, group| {
                 match group {
                 MenuGroup::Open => {

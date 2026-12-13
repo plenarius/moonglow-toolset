@@ -1,7 +1,6 @@
 //! Item lists as inventories (a store's pages, a placeable's contents):
 //! where a new item goes, and the list with its Remove buttons.
 
-use mg_uikit::PopupMenu as _;
 use mg_uikit::scrolling::NestedScroll as _;
 use std::collections::HashMap;
 
@@ -805,9 +804,22 @@ pub(crate) fn palette_columns(
             .auto_shrink([false, false])
             .show_nested_both(&mut contents, |ui| add(ui, 1));
     } else {
-        contents.data_mut(|d| d.insert_temp(column_foot_id(), rect.bottom()));
-        add(&mut contents, 1);
-        contents.data_mut(|d| d.remove::<f32>(column_foot_id()));
+        // (The lists reach down to the column's foot, measured from the top
+        // of the scroll's contents, not of its view: where what is over
+        // them and their least height are taller than the column, as a
+        // store's page buttons wrapped to three rows, the column scrolls
+        // rather than cutting their foot.)
+        egui::ScrollArea::vertical()
+            .id_salt(id.with("contents-column"))
+            .max_height(height)
+            .min_scrolled_height(height)
+            .auto_shrink([false, false])
+            .show_nested(&mut contents, |ui| {
+                let foot = ui.max_rect().top() + height;
+                ui.data_mut(|d| d.insert_temp(column_foot_id(), foot));
+                add(ui, 1);
+                ui.data_mut(|d| d.remove::<f32>(column_foot_id()));
+            });
     }
     true
 }
@@ -935,7 +947,7 @@ pub(super) fn item_list(
     // (A row found by letters typed is chosen alone: Shift is held for a
     // capital, and no range is meant.)
     let plain = keyed.is_some() && keys.typed();
-    let menu_keyed = owns && crate::row_copy::menu_key(ui);
+    let menu_keyed = owns && keys.menu();
     let mut removed = Vec::new();
     if owns
         && ui.input_mut(|i| {
@@ -984,7 +996,7 @@ pub(super) fn item_list(
         // stacked at least about five rows.)
         .min_scrolled_height(least)
         .auto_shrink([false, true])
-        .show_nested(ui, |ui| {
+        .show_nested_in_column(ui, |ui| {
             // (Room to drop on, in an empty list too.)
             ui.set_min_height(48.0);
             // (Rows that meet: each as tall as its icon, at least a row.)
@@ -1111,24 +1123,9 @@ pub(super) fn item_list(
                             more,
                         });
                     }
-                    let open = (menu_keyed && cursor == Some(i))
-                        .then_some(egui::SetOpenCommand::Bool(true));
-                    // (Opened by Shift+F10 as by a right click: egui's own
-                    // opening kept where the key was not pressed. Under
-                    // the row while it stays open, with no pointer to
-                    // hang from.)
-                    let mut menu = egui::Popup::context_menu(&r);
-                    let at_id = r.id.with("keyed-menu-at");
-                    if open.is_some() {
-                        ui.data_mut(|d| d.insert_temp(at_id, r.rect.left_bottom()));
-                        menu = menu.open_memory(open);
-                    } else if r.secondary_clicked() {
-                        ui.data_mut(|d| d.remove::<egui::Pos2>(at_id));
-                    }
-                    if let Some(at) = ui.data(|d| d.get_temp::<egui::Pos2>(at_id)) {
-                        menu = menu.at_position(at);
-                    }
-                    menu.style(mg_uikit::menu_style).show_menu(|ui| {
+                    // (Opened by Shift+F10 or the Menu key as by a right
+                    // click: the kit's rule, its first row given the keys.)
+                    mg_uikit::context_menu_keyed(&r, menu_keyed && cursor == Some(i), |ui| {
                         // (The keys this list reads: Cut, Copy, and Paste
                         // are the platform's, over the list; Delete with
                         // the keyboard on it.)
@@ -1214,7 +1211,7 @@ pub(super) fn item_list(
     if modified {
         ui.data_mut(|d| d.insert_temp(heights_id, stored));
     }
-    keys.end(ui, list.inner_rect);
+    keys.end(ui, crate::list_keys::taken(&list));
     ui.data_mut(|d| match cursor {
         Some(c) => {
             d.insert_temp(cursor_id, c);
@@ -1657,5 +1654,86 @@ mod tests {
         assert_eq!(place(&taken, 1, 2), (0, 2));
         // Wide items go to the next row that fits them.
         assert_eq!(place(&[(0, 0, 9, 1)], 2, 1), (0, 1));
+    }
+
+    /// Side by side in a short view, contents whose rows over their list
+    /// (a store's page buttons wrapped to three rows, its header) and the
+    /// list's least height are taller than the column: the column scrolls,
+    /// and scrolled to its end the list's foot is inside it, not cut.
+    #[test]
+    fn a_short_column_scrolls_to_its_list_s_foot() {
+        for kind in [mg_core::ResType::UTC, mg_core::ResType::UTM, mg_core::ResType::UTP] {
+            check_short_column(kind);
+        }
+    }
+
+    fn check_short_column(kind: mg_core::ResType) {
+        use egui_kittest::kittest::Queryable as _;
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let backpack = kind == mg_core::ResType::UTC;
+        let key = ResKey::parse("held", kind).unwrap();
+        let items = vec![item(&[]); 20];
+        let seen = Rc::new(Cell::new((egui::Rect::NOTHING, egui::Rect::NOTHING)));
+        let kept = seen.clone();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 350.0)).build_ui(
+            move |ui| {
+                let top = ui.cursor().top();
+                palette_columns(
+                    ui,
+                    egui::Id::unique("short"),
+                    (PALETTE_COLUMN, 320.0),
+                    backpack,
+                    |ui, col| {
+                        if col == 0 {
+                            return;
+                        }
+                        ui.label("over the list");
+                        ui.add_space(150.0);
+                        let start = ui.cursor().min;
+                        let look = ItemLook {
+                            row: &mut |i, _| (Vec::new(), format!("Item {i}")),
+                            infinite: kind == mg_core::ResType::UTM,
+                            selected: &[],
+                            also: &[],
+                            equip: backpack,
+                            copied: 0,
+                            palette: &HashMap::new(),
+                        };
+                        item_list(ui, key, &GffPath::root(), &items, look);
+                        let list = egui::Rect::from_min_max(start, ui.min_rect().max);
+                        let column = egui::Rect::from_min_max(
+                            egui::pos2(list.left(), top),
+                            egui::pos2(list.right(), ui.clip_rect().bottom()),
+                        );
+                        kept.set((list, column));
+                    },
+                );
+            },
+        );
+        h.run();
+        // Wheel over the items themselves, without moving to the header.
+        let (list, column) = seen.get();
+        let at = list.left_top() + egui::vec2(20.0, 46.0);
+        assert!(column.contains(at), "{at:?} in {column:?}");
+        h.hover_at(at);
+        for _ in 0..20 {
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -40.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(2);
+        }
+        h.run();
+        let (list, column) = seen.get();
+        assert!(list.height() >= 120.0, "the list keeps its least height: {list:?}");
+        assert!(
+            list.bottom() <= column.bottom() + 0.5,
+            "{kind:?} scrolled to its end, the list's foot {list:?} is in the column {column:?}"
+        );
+        assert!(h.query_all_by_label("Item 19").any(|n| column.contains_rect(n.rect())));
     }
 }

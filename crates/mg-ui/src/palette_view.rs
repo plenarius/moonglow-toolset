@@ -611,6 +611,8 @@ pub(crate) struct FlatList<K> {
     fold: Option<(K, bool)>,
     /// A row Enter acts on this frame.
     enter: Option<K>,
+    /// A row whose context menu the menu's key opens this frame.
+    menu: Option<K>,
     /// The cursor's row is to be brought into view: the keys moved it.
     reveal: bool,
     /// The list's height in sight, for Page Up and Page Down.
@@ -632,6 +634,7 @@ impl<K> Default for FlatList<K> {
             next: Vec::new(),
             fold: None,
             enter: None,
+            menu: None,
             reveal: false,
             page: 0.0,
             first: None,
@@ -648,6 +651,7 @@ impl<K: Clone + PartialEq> FlatList<K> {
     pub(crate) fn keys(&mut self, ui: &egui::Ui) {
         self.fold = None;
         self.enter = None;
+        self.menu = None;
         let ctx = ui.ctx();
         // (Not behind a dialog, a menu or a popover.)
         let free = !crate::shell::keys_blocked(ctx)
@@ -659,6 +663,11 @@ impl<K: Clone + PartialEq> FlatList<K> {
             && !self.rows.is_empty();
         let live =
             free && keys_are(ctx, Keys::Palette) && !ctx.egui_wants_keyboard_input() && !self.busy;
+        // (The context menu's key: the cursor's row's menu, in sight.)
+        if live && self.cursor.is_some() && ui.input_mut(mg_uikit::take_menu_key) {
+            (self.menu, self.reveal) = (self.cursor.clone(), true);
+            return;
+        }
         let key = match first {
             true => Some(egui::Key::Home),
             false => live.then(|| list_key(ui)).flatten(),
@@ -760,6 +769,11 @@ impl<K: Clone + PartialEq> FlatList<K> {
         let enter = self.enter.as_ref() == Some(key);
         let fold = self.fold.as_ref().filter(|(k, _)| k == key).map(|(_, open)| *open);
         (enter, fold)
+    }
+
+    /// Whether the menu's key asked for slot `slot`'s context menu.
+    pub(crate) fn menu_asked(&self, slot: usize) -> bool {
+        self.menu.as_ref() == Some(&self.next[slot].0)
     }
 
     /// Slot `slot` clicked: the cursor goes there and the palette has the
@@ -1127,6 +1141,44 @@ pub(crate) fn list_hints(app: &Moonglow, ctx: &egui::Context) -> Vec<mg_uikit::s
 pub(crate) fn keys_are(ctx: &egui::Context, list: Keys) -> bool {
     has_arrows(ctx)
         && ctx.data(|d| d.get_temp::<Keys>(egui::Id::unique("arrow-keys-of"))) == Some(list)
+}
+
+/// Where the context menu's key, pressed for a list that has the keys
+/// (Shift+F10, the Menu key: `mg_uikit::is_menu_key`), waits for the
+/// list's cursor row ([`menu_asked`]).
+fn menu_ask_id() -> egui::Id {
+    egui::Id::unique("list-menu-asked")
+}
+
+/// Before `list` draws its rows: the context menu's key pressed while it
+/// has the keys (and no field or open menu has the keyboard) is taken
+/// and kept for its cursor row, which opens its menu as a right click
+/// on it does ([`menu_asked`]). Whether it was pressed now: a list
+/// whose cursor row is out of sight brings it into view.
+pub(crate) fn ask_menu(ctx: &egui::Context, list: Keys) -> bool {
+    let free = !ctx.egui_wants_keyboard_input() && !crate::widgets::dialog_open(ctx);
+    if !(keys_are(ctx, list) && free && ctx.input_mut(mg_uikit::take_menu_key)) {
+        return false;
+    }
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(menu_ask_id(), (list, pass)));
+    true
+}
+
+/// Whether `list`'s cursor row is to open its menu now (the key kept by
+/// [`ask_menu`]): taken, so it opens once. Asked only by the cursor row,
+/// as it is drawn.
+pub(crate) fn menu_asked(ctx: &egui::Context, list: Keys) -> bool {
+    // (Asked a few passes ago at most, while the row is brought into
+    // sight: a press with no cursor row drawn lapses, and opens no menu
+    // later on a row the arrows come to.)
+    let pass = ctx.cumulative_pass_nr();
+    let asked = ctx.data(|d| d.get_temp::<(Keys, u64)>(menu_ask_id()));
+    let asked = asked.is_some_and(|(l, at)| l == list && at + 3 >= pass);
+    if asked {
+        ctx.data_mut(|d| d.remove::<(Keys, u64)>(menu_ask_id()));
+    }
+    asked && keys_are(ctx, list)
 }
 
 /// Says that the letters and digits typed this frame are a list's (the
@@ -3232,6 +3284,11 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
         let kinds = std::slice::from_ref(k);
         menu_commands.iter().any(|c| c.fits(kinds))
     });
+    // (The context menu's key: the cursor's row brought into view, its
+    // menu opened as it is drawn.)
+    if ask_menu(ui.ctx(), Keys::Palette) {
+        view.reveal = true;
+    }
     let mut tree = Tree {
         game,
         kind,
@@ -4108,9 +4165,10 @@ impl Tree<'_> {
         let plugins = self.has_plugin_menu;
         let kinds = self.plugin_kind.as_slice();
         use crate::menu::{self, MenuGroup, rulings};
+        let keyed = self.cursor_in(&branch) == Some(None) && menu_asked(ui.ctx(), Keys::Palette);
         if !custom {
             if plugins {
-                mg_uikit::context_menu(&shown.header_response, |ui| {
+                mg_uikit::context_menu_keyed(&shown.header_response, keyed, |ui| {
                     menu::menu_groups(ui, |ui, group| {
                         if group == MenuGroup::Plugins
                             && let Some(i) = crate::plugins::menu_commands(ui, self.commands, kinds)
@@ -4143,7 +4201,7 @@ impl Tree<'_> {
             add && node.id.is_some_and(|id| self.module.is_some_and(|m| theirs(m).contains(&id)));
         let mut keys = Vec::new();
         all_under(node, kind, &mut keys);
-        mg_uikit::context_menu(&shown.header_response, |ui| {
+        mg_uikit::context_menu_keyed(&shown.header_response, keyed, |ui| {
             menu::menu_groups(ui, |ui, group| {
                 if group == rulings::NEW_IN_A_CONTAINER {
                     if let Some(label) = new
@@ -4364,7 +4422,8 @@ impl Tree<'_> {
         }
         let (sel, picks, new) = (&self.sel, &mut self.picks, self.new);
         let (commands, viewer_found) = (self.commands, self.viewer_found);
-        mg_uikit::context_menu(&r, |ui| {
+        let keyed = cursor == Some(key) && menu_asked(ui.ctx(), Keys::Palette);
+        mg_uikit::context_menu_keyed(&r, keyed, |ui| {
             use crate::menu::{self, MenuGroup, labels, rulings};
             // Those chosen with it (it alone, where it is not among them).
             let keys = sel.bulk(key);
@@ -4747,6 +4806,8 @@ impl Tree<'_> {
             hovered: r.hovered(),
             cursor: self.cursor.as_ref().is_some_and(|c| c.blueprint == Some(key)),
             keys: keys_are(ui.ctx(), Keys::Palette),
+            // (Its menu by the key the row's: `menu_asked`.)
+            menu: false,
         };
         let cr = b.cr.filter(|_| self.cr).map(|cr| format!("CR {cr}"));
         let detail = match (self.resrefs, cr) {
@@ -5056,7 +5117,7 @@ fn prefabs_ui(app: &mut Moonglow, ui: &mut egui::Ui) {
                 if r.clicked() || list.asked(slot).0 {
                     app.actions.push(Action::PlacePrefab(name.clone()));
                 }
-                mg_uikit::context_menu(&r, |ui| {
+                mg_uikit::context_menu_keyed(&r, list.menu_asked(slot), |ui| {
                     use crate::menu::{self, MenuGroup, labels};
                     menu::menu_groups(ui, |ui, group| match group {
                         MenuGroup::Open => {

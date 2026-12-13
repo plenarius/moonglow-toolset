@@ -113,6 +113,9 @@ pub struct DialogView {
     /// Find: the pointer over it or its tree with the keys, nothing typed
     /// in), and its tree's own (`*`: the tree with the keys).
     pub(crate) keys_took: (bool, bool),
+    /// The context menu's key pressed with the tree's keys: the selected
+    /// line's menu opens as that line is drawn, in this frame.
+    menu_key: bool,
     /// Its rows' words as laid out cut to the tree's width ([`cut_words`]),
     /// by what they were cut from and to: those of this frame, and those
     /// of the frame before, which a row takes again where nothing changed.
@@ -1336,6 +1339,54 @@ fn follow_view(
     }
 }
 
+/// A Save Conversation As, kept by its step of Undo.
+pub(crate) struct SavedAs {
+    step: u64,
+    from: ResKey,
+    to: ResKey,
+    /// What `from`'s window had changed, for its Cancel.
+    window: Option<crate::blueprint::WindowChanges>,
+    /// Undo moved the editor back to `from`: Redo moves it again.
+    moved: bool,
+}
+
+/// Moves the conversation editor on `was`, with its view, to `now`.
+fn move_editor(app: &mut Moonglow, was: ResKey, now: ResKey) {
+    for (_, tab) in app.dock.iter_all_tabs_mut() {
+        if *tab == Tab::Dialog(was) {
+            *tab = Tab::Dialog(now);
+        }
+    }
+    if let Some(view) = app.dialog_views.remove(&was) {
+        app.dialog_views.insert(now, view);
+    }
+    app.dialog_keys = Some(now);
+}
+
+/// Undo or Redo of `step`: where it is a Save Conversation As, its editor
+/// goes back to the original (with what its Cancel took back then), or to
+/// the copy again.
+pub(crate) fn save_as_stepped(app: &mut Moonglow, step: u64, redo: bool) {
+    let Some(at) = app.dialog_saves.iter().position(|s| s.step == step) else { return };
+    let SavedAs { from, to, ref window, moved, .. } = app.dialog_saves[at];
+    let window = window.clone();
+    let (was, now) = if redo { (from, to) } else { (to, from) };
+    let open = |app: &Moonglow, key| app.dock.find_tab(&Tab::Dialog(key)).is_some();
+    let moves = (!redo || moved) && open(app, was) && !open(app, now);
+    app.dialog_saves[at].moved = !redo && moves;
+    if moves {
+        move_editor(app, was, now);
+        if !redo && let Some(changes) = window {
+            app.properties_changed.insert((from, GffPath::root()), changes);
+        } else {
+            app.properties_changed.remove(&(from, GffPath::root()));
+        }
+    } else if !redo && app.ws.as_ref().is_some_and(|ws| !ws.module.contains(&to)) {
+        // (The original open already: the copy's editor has nothing left.)
+        crate::tabs::close_tabs(&mut app.dock, |t| *t != Tab::Dialog(to));
+    }
+}
+
 /// What the header asked for that the editor does ([`header`]).
 #[derive(Default)]
 struct HeaderAsked {
@@ -1349,6 +1400,7 @@ struct HeaderAsked {
     down: bool,
     expand: bool,
     collapse: bool,
+    save_as: bool,
     export: Option<mg_module::dialog_io::Format>,
     import: bool,
     test: bool,
@@ -1461,6 +1513,10 @@ fn header(
         )
         .right(Item::separator())
         .right(
+            Item::button(icon::SAVE_AS, "Save As…")
+                .tip("Save the conversation under another name and edit that one"),
+        )
+        .right(
             Item::menu(Some(icon::EXPORT), "Export", formats)
                 .words_icon(true)
                 .tip("Export the lines as plain text, CSV, Twine or Ink"),
@@ -1478,6 +1534,7 @@ fn header(
     HeaderAsked {
         add: out.clicked("Add"),
         copy: out.clicked("Copy"),
+        save_as: out.clicked("Save As…"),
         cut: out.clicked("Cut"),
         paste: out.clicked("Paste"),
         paste_link: out.clicked("Paste As Link"),
@@ -1533,6 +1590,9 @@ fn editor(app: &mut Moonglow, ui: &mut Ui, key: ResKey) -> Option<crate::bluepri
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             crate::palette_view::give_arrows(ui.ctx(), false);
+        } else if view.selected.is_some() && ui.input_mut(mg_uikit::take_menu_key) {
+            // (Brought into sight, its menu under it.)
+            (view.menu_key, view.reveal) = (true, true);
         } else {
             let names = !app.settings.dialog_hide_names;
             tree_keys(ui, app.game.as_deref(), &g, &mut view, &app.keymap, names);
@@ -1792,6 +1852,9 @@ fn editor(app: &mut Moonglow, ui: &mut Ui, key: ResKey) -> Option<crate::bluepri
             Err(e) => app.log.error(format!("{}: {e}", path.display())),
         }
     }
+    if h.save_as {
+        app.dialog_save_as = Some((key, key.resref.to_string()));
+    }
     if h.test {
         view.test = Some(Vec::new());
     }
@@ -1985,6 +2048,8 @@ fn editor(app: &mut Moonglow, ui: &mut Ui, key: ResKey) -> Option<crate::bluepri
     if view.collapsed.len() > folds {
         view.selected = in_sight(&g, &view.collapsed, view.selected);
     }
+    // (A line not drawn after all: no menu later, out of the blue.)
+    view.menu_key = false;
     if keys_here {
         crate::palette_view::keys_outline(ui, shown.inner_rect, crate::palette_view::Keys::Dialog);
     }
@@ -3340,7 +3405,9 @@ fn draw_flat_row(
                 ui.painter().rect_stroke(r.rect, 2.0, stroke, egui::StrokeKind::Inside);
             }
         }
-        mg_uikit::context_menu(&r, |ui| {
+        let keyed = view.menu_key && view.selected == Some(row);
+        view.menu_key &= !keyed;
+        mg_uikit::context_menu_keyed(&r, keyed, |ui| {
             view.selected = Some(row);
             if menu::rulings::CONVERSATION_IN_AURORA_ORDER {
                 if linked
@@ -4259,6 +4326,31 @@ pub(crate) fn new_file() -> Vec<u8> {
 
 /// The New Conversation window.
 pub(crate) fn windows(app: &mut Moonglow, ui: &mut Ui) {
+    if let Some((from, mut name)) = app.dialog_save_as.clone() {
+        let window = NameWindow {
+            new: false,
+            title: "Save Conversation As",
+            label: "New name (up to 16 characters)",
+            restype: ResType::DLG,
+            taken: "The module has a conversation of this name; it will be replaced.",
+            replaces: true,
+            own: Some(from),
+            button: "Save",
+        };
+        let module = app.ws.as_ref().map(|w| &w.module);
+        app.dialog_save_as = match window.show(ui.ctx(), module, &mut name) {
+            Named::Open => Some((from, name)),
+            Named::Cancelled => None,
+            Named::Chosen(to) => {
+                // (Its own name: what the workspace holds is what there is.)
+                if to != from {
+                    app.save_conversation_as(from, to);
+                }
+                None
+            }
+        };
+    }
+
     use crate::widgets::{NameWindow, Named};
     let Some(mut name) = app.new_dialog.clone() else { return };
     let window = NameWindow {
@@ -4268,6 +4360,7 @@ pub(crate) fn windows(app: &mut Moonglow, ui: &mut Ui) {
         restype: ResType::DLG,
         taken: "The module already has a conversation of this name.",
         replaces: false,
+        own: None,
         button: "Create",
     };
     let module = app.ws.as_ref().map(|w| &w.module);
@@ -4472,6 +4565,45 @@ fn search_pane(
 }
 
 impl Moonglow {
+    /// Save Conversation As (Aurora's Save As): the conversation as it is
+    /// now is written as `to`, `from` is set back as its window found it
+    /// (as its Cancel would), in one Undo step, and the editor moves on to
+    /// the copy.
+    fn save_conversation_as(&mut self, from: ResKey, to: ResKey) {
+        // (One only looked at is not the module's: as the editor shows it.)
+        let Some(ws) = &mut self.ws else { return };
+        let data = match ws.is_viewed(&from) {
+            true => ws.doc(&from).ok().and_then(|g| g.to_bytes().ok()),
+            false => self.copy_source(from),
+        };
+        let Some(data) = data else { return };
+        let window = (from, GffPath::root());
+        let mut edits = vec![Edit::SetResource { key: to, data: Some(data) }];
+        // (Saved with the window open: back to what is on disk, which the
+        // next save then leaves as it is.)
+        if self.properties_changed.get(&window).is_some_and(|c| c.saved) {
+            if let Some(on_disk) = self.ws.as_ref().and_then(|ws| ws.saved().get(&from)) {
+                edits.push(Edit::SetResource { key: from, data: Some(on_disk.to_vec()) });
+            }
+        } else if let Some(mut back) = crate::blueprint::cancel_command(self, &window, false) {
+            back.edits.retain(|e| *e.key() == from);
+            edits.append(&mut back.edits);
+        }
+        if let Err(e) = self.apply(Command::new(format!("Save {from} as {to}"), edits)) {
+            return self.log.error(e.to_string());
+        }
+        let changes = self.properties_changed.remove(&window);
+        self.properties_changed.remove(&(to, GffPath::root()));
+        if let Some(step) = self.ws.as_ref().and_then(|ws| ws.last_step()) {
+            self.dialog_saves.push(SavedAs { step, from, to, window: changes, moved: false });
+        }
+        // (The one replaced, open in an editor of its own: this one takes
+        // its place.)
+        crate::tabs::close_tabs(&mut self.dock, |t| *t != Tab::Dialog(to));
+        move_editor(self, from, to);
+        self.log.info(format!("Saved {from} as {to}"));
+    }
+
     /// Brings conversation `key`'s Search to the front as Find (Ctrl+F)
     /// does, from the next frame ([`search_forward`]). For the window's
     /// tests.

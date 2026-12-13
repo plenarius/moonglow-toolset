@@ -225,15 +225,32 @@ pub use wizards::{AreaWizard, Wizard};
 /// for WebGL 2's there, which allow no storage buffer in a vertex shader,
 /// and the renderer's first pipeline was a validation panic (the tests'
 /// device; the window's asks for the adapter's already). What else was
-/// asked for stays (the tests' 8192 pixels a texture at most).
-pub fn graphics_setup(mut setup: egui_wgpu::WgpuSetup) -> egui_wgpu::WgpuSetup {
+/// asked for stays (the tests' 8192 pixels a texture at most). The
+/// instance's backends are Automatic's: [`graphics_setup_for`].
+pub fn graphics_setup(setup: egui_wgpu::WgpuSetup) -> egui_wgpu::WgpuSetup {
+    graphics_setup_for(setup, None)
+}
+
+/// [`graphics_setup`] with the backend chosen in Options (`wanted`;
+/// `None`: Automatic): the instance is made with that backend alone where
+/// it has an adapter, and with OpenGL only where nothing else draws
+/// ([`mg_render::backend::instance_backends`]: making an instance starts
+/// its backends, and an OpenGL driver crashed Moonglow so, GitHub issue
+/// 69).
+pub fn graphics_setup_for(
+    mut setup: egui_wgpu::WgpuSetup,
+    wanted: Option<wgpu::Backend>,
+) -> egui_wgpu::WgpuSetup {
     if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut setup {
         new.instance_descriptor.backend_options = mg_render::dx12::backend_options();
         // (`WGPU_BACKEND` set but empty or naming no backend is as not
         // set: wgpu's own reading leaves no backend then, and no window.)
-        new.instance_descriptor.backends = mg_render::backend::backends_from_env()
-            .0
-            .unwrap_or(wgpu::Backends::PRIMARY | wgpu::Backends::GL);
+        new.instance_descriptor.backends = mg_render::backend::instance_backends(
+            mg_render::backend::backends_from_env().0,
+            wanted,
+            mg_render::backend::Platform::current(),
+            mg_render::backend::adapters_of,
+        );
         let asked = new.device_descriptor.clone();
         new.device_descriptor = std::sync::Arc::new(move |adapter| {
             let mut descriptor = asked(adapter);
@@ -1027,6 +1044,12 @@ pub struct Moonglow {
     pub(crate) nui_widened: HashMap<ResKey, (egui::Rect, egui::Rect, Option<egui::Pos2>)>,
     /// The Save Script As window: the script and the new name.
     pub(crate) script_save_as: Option<(ResKey, String)>,
+    /// The conversation Save Conversation As is asking a name for, and
+    /// the name typed.
+    pub(crate) dialog_save_as: Option<(ResKey, String)>,
+    /// The conversations saved under another name, for Undo and Redo to
+    /// move their editors.
+    pub(crate) dialog_saves: Vec<dialog_view::SavedAs>,
     /// The New Script window's name.
     pub new_script: Option<String>,
     pub script_wizard: Option<script_wizard::ScriptWizard>,
@@ -1379,6 +1402,10 @@ pub struct Moonglow {
     pub area_stats: Option<mg_core::ResRef>,
     /// The Resize Area window, while it is open.
     pub resize_area: Option<area_reshape::ResizeDraft>,
+    /// The steps of Resize Area that moved an area's tiles (rows and
+    /// columns at the south or west): step, area and how far, which the
+    /// view's camera follows on Undo and Redo.
+    pub(crate) resize_steps: Vec<(u64, mg_core::ResRef, [f32; 2])>,
     /// The Rotate Area window, while it is open.
     pub rotate_area: Option<area_reshape::RotateDraft>,
     /// The Shift Height window, while it is open.
@@ -2062,6 +2089,8 @@ impl Moonglow {
             nui_checks_forward: Vec::new(),
             nui_widened: HashMap::new(),
             script_save_as: None,
+            dialog_save_as: None,
+            dialog_saves: Vec::new(),
             script_picker: None,
             script_names: None,
             untitled: HashMap::new(),
@@ -2246,6 +2275,7 @@ impl Moonglow {
             levelup: None,
             creature_wizard: None,
             resize_area: None,
+            resize_steps: Vec::new(),
             rotate_area: None,
             shift_height: None,
             flatten: None,
@@ -5911,6 +5941,8 @@ impl Moonglow {
         self.new_dialog_for = None;
         self.new_script = None;
         self.script_save_as = None;
+        self.dialog_save_as = None;
+        self.dialog_saves.clear();
         self.update_draft = None;
         self.palette_delete = None;
         self.delete_found = None;
@@ -6605,6 +6637,9 @@ impl Moonglow {
                     Ok(Some(label)) => {
                         talk_typed::stepped(self, action == Action::Redo, depth);
                         blueprint::follow::retarget(self, followed);
+                        if let Some(step) = step {
+                            dialog_view::save_as_stepped(self, step, redo);
+                        }
                         // (A script's editor reads its text again where
                         // the step changed it; one with unsaved text
                         // keeps it, as it does when its file changes.)
@@ -6614,6 +6649,7 @@ impl Moonglow {
                         // made as it.)
                         self.plugin_haks_follow(step, redo);
                         bake_view::follow(self, step, redo);
+                        area_reshape::follow(self, step, redo);
                         self.fixes_follow(step, redo);
                         self.sync_haks();
                         self.follow_module_sets();
@@ -7222,6 +7258,7 @@ impl Moonglow {
         let module_saved = result.is_ok();
         match result {
             Ok(()) => {
+                self.properties_changed.values_mut().for_each(|c| c.saved = true);
                 let path = self.module_path().unwrap_or_default();
                 self.log.info(format!("Saved {}", path.display()));
                 self.settings.remember_saved(&path);
@@ -7363,7 +7400,12 @@ impl Moonglow {
             }
         }
         let Some(project) = ws.module.project.as_mut() else { return };
-        for w in std::mem::take(&mut project.warnings) {
+        // (The left-out files are counted there, and listed in Problems.)
+        let left_out = project.left_out_lines();
+        for mut w in std::mem::take(&mut project.warnings) {
+            if left_out.contains(&w) {
+                w = format!("{w} Problems ({}) shows which.", problems::NASHER);
+            }
             self.log.warn(w);
         }
     }
@@ -7377,7 +7419,11 @@ impl Moonglow {
         };
         match project.take_in_left_out() {
             Ok(Some(line)) => {
-                self.log.info(format!("nasher.cfg: added {line}"));
+                let said = match line.matches("include = ").count() {
+                    1 => line,
+                    n => format!("{n} include lines"),
+                };
+                self.log.info(format!("nasher.cfg: added {said}"));
                 self.reload_project_files();
             }
             Ok(None) => self.log.info("The project's include leaves no file out"),
@@ -8212,6 +8258,12 @@ impl Moonglow {
     #[doc(hidden)]
     pub fn areas_held_for_tests(&self) -> bool {
         self.areas_held
+    }
+
+    /// The Outliner's keys' cursor, as words: for the tests.
+    #[doc(hidden)]
+    pub fn outliner_cursor_for_test(&self) -> Option<String> {
+        self.outliner.cursor.as_ref().map(|c| format!("{c:?}"))
     }
 
     /// The area views held while a command had the haks closed
