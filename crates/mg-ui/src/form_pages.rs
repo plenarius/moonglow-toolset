@@ -274,6 +274,7 @@ mod tests {
         let shows = [
             (".show_rows_nested(", true),
             (".show_nested(", true),
+            (".show_nested_in_column(", true),
             (".show_nested_both(", true),
             (".show(", false),
             (".show_rows(", false),
@@ -325,12 +326,13 @@ mod tests {
         None
     }
 
-    /// The call whose `(` is at `open`, or, for a `Some(`, the call it is
-    /// handed to in turn (`None` where there is none: a pattern).
+    /// The call whose `(` is at `open`, or, for a `Some(` or a tuple's
+    /// `(`, the call it is handed to in turn (`None` where there is none:
+    /// a pattern).
     fn call_of(text: &str, open: usize) -> Option<usize> {
         let name = text[..open].rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next();
         match name {
-            Some("Some") => unmatched_open(&text[..open]).and_then(|o| call_of(text, o)),
+            Some("Some" | "") => unmatched_open(&text[..open]).and_then(|o| call_of(text, o)),
             _ => Some(open),
         }
     }
@@ -358,7 +360,9 @@ mod tests {
         let name =
             text[..open].rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
         match name {
-            "show_nested" | "show_nested_both" | "show_rows_nested" => Some(true),
+            "show_nested" | "show_nested_in_column" | "show_nested_both" | "show_rows_nested" => {
+                Some(true)
+            }
             "show_rows" => Some(false),
             _ => {
                 let (_, body) = fns.iter().find(|(n, _)| n == name)?;

@@ -3,7 +3,7 @@ type: Finding
 title: Findings
 description: What Moonglow's authors learned about NWN:EE that is undocumented or documented wrongly - item costs, creatures, areas and tiles, talk tables and 2DAs, haks, GFF fields, what Aurora writes - each saying how it was checked, where Moonglow implements it and what nwn.wiki says.
 tags: [findings, engine, aurora, gff, 2da, nwn-wiki]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-07T08:19:36Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-13T01:24:25Z }
 sources:
   - id: engine
     resource: The game itself (NWN:EE 89.8193.37) - a private nwserver, and the game client read back by screenshot; tests engine_* and client_* in crates/mg-corpus-tests/tests
@@ -782,10 +782,7 @@ A script's `SetCameraFacing(90, distance, 65)` (given a second after
 entry) is drawn from exactly that distance and pitch with a vertical
 field of view of 45 degrees about a point 1.25 m over the feet: fitted
 with all three free, the ground matched to 0.2 to 0.3 of 255 at 10 and
-20 m. The toolset's `Camera::GAME_FOV` (48) and its fitted entry and
-scripted cameras (19 m at 50, 11 m at 44 for 12 and 45: the "0.92 of
-the distance") were fitted with that wider field of view and have not
-been fitted again at 45; Moonglow Client's `CAMERA_FOV` is 45.
+20 m. Read since for every camera ("The client's camera, read", below).
 
 The 1.25 m is the elf's: the client tests' player is the first of the
 game's own characters (`aluviandarkstar.bic`, an elf woman by its `Race`
@@ -796,8 +793,8 @@ Client read other races in the game: human 1.45 to 1.50 m top down and
 1.95 to 2.0 in the chase camera, dwarf 1.00 and 1.50 (within 0.6 px),
 half-orc 1.70 and 2.19 (within 3.8 px). Top down, `appearance.2da`'s
 `HEIGHT` less 0.5 agrees with the four (elf 1.75, human 2, dwarf 1.5,
-half-orc 2.25, the half-orc within 0.05); whether it is the engine's rule
-is not read.
+half-orc 2.25, the half-orc within 0.05); read since to be the rule
+("The client's camera, read", below).
 
 - **Checked:** game client, `client_render.rs`
   `sky_under_fog_matches_the_client` (`client_render/sky_fog.rs`,
@@ -806,6 +803,47 @@ is not read.
   orbit's target height), the scene's sky instances, and
   `mg_render::renderer::sky_place`;
   `areas.rs` `the_sky_stands_on_the_ground_the_camera_looks_at`.
+- **Wiki:** not described.
+
+### The client's camera, read
+
+The client draws a script's `SetCameraFacing(facing, distance, pitch)`
+from exactly that distance and pitch, with a vertical field of view of
+45 degrees, about a point the player's `appearance.2da` `HEIGHT` less
+0.5 m over its feet (camera mode 1, top down). Its own camera as the
+player enters is 20 m at 50 degrees. Read in one batch of 11 client
+starts on a flat city square, each card judged by the middles of colored
+squares (on the ground and 2 m up) against candidate cameras named in
+advance, every candidate's middles painted from the scene's own
+triangles; the cards, markers and limits were hashed before the first
+start:
+
+| Card | The script's camera | Read | Worst marker |
+|---|---|---|---|
+| Entry view | (90, 12, 45) at once, not taken | 20 m, 50, 45 degrees | 0.64 px (the old 19 m at 48: 11.1) |
+| Turned | (0, 12, 45) a second after entry | exact | 0.58 px (11 m at 44 and 48: 8.9) |
+| Close | (90, 3, 80) | exact | 0.08 px (0.92 of the distance: 19.6) |
+| Steep | (90, 5.5, 84) | exact | 0.10 px |
+| Far | (90, 25, 10) | exact | 0.04 px |
+| Focus | (90, 6, 60), the player's appearance set by script | elf 1.25, dwarf 1.00, human 1.50, half-orc 1.75 m | the fit and two rulers beside the player agree to 0.01 m |
+| `HEIGHT` alone | an elf row copied with `HEIGHT` 2.75 | 2.25 m | as above |
+
+The focus follows the appearance the player has (set by
+`SetCreatureAppearanceType` at entry), read from its `HEIGHT` column,
+not from its race. The entry view, read first and last, agreed to
+0.00 px. The client tests' earlier camera (48 degrees, 19 m at 50, 11 m
+at 44, a script's camera at 0.92 of its distance and a degree less
+pitch) was fitted with the wider field of view; it is refuted at every
+card. The chase modes (0 and 2) were not read.
+
+- **Checked:** game client, `client_render.rs` `camera_refs_batch`
+  (`client_render/camera_refs.rs`, 8193.37-17, 2026-12-12; its first
+  start, judged before markers covered by the area's trees were left
+  out, was undecided and is kept as a lead).
+- **Moonglow:** `mg_render::Camera::GAME_FOV`, `GAME_ENTRY`,
+  `GAME_SCRIPTED_12_45` and `GAME_FOCUS` (the elf's: no view of
+  Moonglow's has a player); the client tests not yet judged again keep
+  the fit as `FITTED_48_*` (`client_render.rs`).
 - **Wiki:** not described.
 
 ### Point lights
@@ -1512,7 +1550,10 @@ followed for 17 models (and a creature's files for 9), so the animations
 past them were not offered. The game's shaders also take a uniform
 declared with a value (`uniform float rowHair = 0.172363;`,
 `uniform vec4 illumColor = vec4(1.0, …)`) to hold it until it is set, as
-OpenGL keeps it; Moonglow set such a uniform to zero where the MTR gave
+OpenGL keeps it (while no MTR sets it on that program: [a later
+reading](#a-materials-specularity-and-roughness-on-the-games-programs);
+on these bodies Moonglow's pictures with and without the initializers
+are the same); Moonglow set such a uniform to zero where the MTR gave
 none, and now gives it the declared value (`mg_shader::uniform_defaults`).
 Where the game's shaders are off, Moonglow's own shader cannot run the
 tinting, and draws the bodies untinted (`texture0`, `xiv_white`, is not
@@ -2599,8 +2640,14 @@ answers nothing.
   99% of their place). Moonglow left all 15 out and has drawn them since
   2026-12-01.
 
-Not judged: a vertex that no bone weighs in one of a face's two triangles
-(card MX). Not blind: the places of the first rule's cards, of the name's card
+A vertex that no bone weighs in one of a quad's two triangles (card MX,
+not judged in that run: its limits did not hold at the camera) was read
+again on a card of its own, 2 m square, from a script's camera 6 m away
+at 60 degrees (`item6.rs`, start 3, 2026-12-12): the client draws the
+other triangle alone (0.537 of the square), its control of every vertex
+weighted whole. A face with such a vertex is left out and the rest of
+the mesh drawn, as Moonglow draws it (`vs_skinned`'s weightless vertex,
+since commit aafcb4df3). Not blind: the places of the first rule's cards, of the name's card
 and of four quads of the skins' row were seen in the void run's pictures,
 after the predictions were fixed and before this judge was made. So it is a
 verdict by fixed rules on pictures nobody had seen, of rules whose authors
@@ -2641,25 +2688,43 @@ was taken: its moving was not compared); so is the same
 pair in `override/`, and the key's TGA under the floor's DDS put in
 `override/` as `tde01_lava01.dds`. The game ships four more such pairs:
 `c_air_skin`, `c_water_skin`, `tic01_water01`, and `tin01_water02`.
-The lava's DDS alone with its TXI is not drawn at all in this reading
-(the floor shows through the card), where the zombie's coals and the
-floor stones above were drawn gray.
+The lava's DDS alone with its TXI looked not drawn in that reading (the
+floor showing through the card). Read again over a backdrop of two
+colors, it is drawn, and so is every DDS under the procedure: a
+mid-gray at half alpha, whatever the image. The lava's DDS and the floor
+stones' alike, under the lava's whole TXI or the TXI less any one of
+its other groups of lines, are one color over the backdrop at one ratio:
+`a` 0.493 to 0.495, the color about (130, 129, 127), beside a card of
+our own TGA of (128, 128, 128) at alpha 128 read as 0.499 and (128,
+128, 131). Over the floor, half of a gray of 129 and half of the floor
+looked like the floor seen through. The coals and floor stones above
+are this gray added by its alpha (they are additive).
+
+Two more TXIs, each read on one card and not taken apart further: the
+lava's TXI less its `distort 1` line draws nothing (the backdrop whole),
+and `proceduretype arturo` alone, on the lava's DDS or the floor's,
+draws a picture of the image's own (a pale swirl of it, not the gray).
 
 - **Checked:** game client, `batch6.rs`'s `batch6_bioware_dxt1` and
   `batch6_procedure_on_dds` (2026-11-01); the TGA beside or under the
   DDS, `batch6.rs`'s `procedure_dds_beside_tga` (2026-12-07, builder
-  report BR87).
+  report BR87); the gray's ratio and color, and the two single cards,
+  `item6.rs`'s `item6_batch`, start 3 (2026-12-12; starts 1 and 2,
+  void by their controls, read the same).
 - **Moonglow, the TGA:** reads a rippling texture (not shiny water) from its TGA
   wherever it is since 2026-12-07 (mg-resman `texture_tga_first`, which
   the renderer and Tile Properties' texture list use), so the Abyss
   tileset's lava and tde01's are drawn with their picture. The lava's
-  DDS alone is still drawn gray, not left out
-  ([deferred](deferred.md#models-and-textures)).
-- **Moonglow:** as the client since 2026-11-02: a texture with the
-  procedure whose picture is a DDS (compressed) is drawn flat gray
-  (`renderer.rs`'s `procedure_picture`, its gray fitted so that the
-  reading's cards draw 86 and 96 of 255 where the client's are 83 and
-  92). Shiny water (`bumpmaptexture shinywater` in the TXI) keeps its
+  DDS alone is drawn as every DDS under the procedure is (below).
+- **Moonglow:** a texture with the procedure whose picture is a DDS
+  (compressed) is drawn in a gray: opaque 72 from 2026-11-02 (fitted
+  so that the coals' cards drew 86 and 96 of 255 where the client's are
+  83 and 92), and since 2026-12-12 the client's, 129 at half alpha
+  (`renderer.rs`'s `procedure_picture` and `LOST_PROCEDURE`; Moonglow
+  draws `item6`'s cards at `a` 0.502 and about (132, 131, 132)). The two
+  single cards' TXIs (no `distort`; the procedure alone) are drawn as
+  the rest, not as the client draws them: one card each, and no
+  builder's content is known to have them. Shiny water (`bumpmaptexture shinywater` in the TXI) keeps its
   picture since 2026-11-26: the client draws The Domains of Dread's
   fountain and ttr01's pools with their DDS whole, where the gray had
   smoothed the basin's floor out of the water and made its clarity
@@ -2673,6 +2738,50 @@ floor stones above were drawn gray.
   `lost`; test `moonglow_s_own_water_draws_a_lost_ripple_in_its_gray`),
   its pictures the same as before pixel for pixel.
 - **Wiki:** missing.
+
+### A material's Specularity and Roughness on the game's programs
+
+The client takes none of an MTR's `Specularity` or `Roughness` lines
+when the material draws with the game's own programs: written `0` or
+`0.0`, `0.9` or `1`, or `Roughness 0.1` alone, a card with them and a
+card without (both with a black specular map, no render hint) are the
+same to the pixel. The control beside them, two render-hinted cards,
+one with a white specular map, differs (5013 pixels of 6613), so a map
+is drawn where the lines are not. Cards of a pair were mirror images
+about the camera's middle line under one point light, read against each
+other in one picture. Not read: the lines on a render-hinted card, and
+`Metallicness` or `CustomSpecularColor` at all.
+
+Under a custom shader pair, a uniform the MTR does not set keeps its
+GLSL initializer only while no MTR sets it on that program: a
+`uniform vec4 MgTint = vec4(1.0, ...)` multiplied into the program's
+output drew a card black where its MTR had no `parameter float MgTint`
+line and another card's MTR, on the same program, had one. Read again
+in a start of its own (`item6q`, 12 December 2026), each card
+against a reference card set to the initializer (0.4): a float and a
+vec4 uniform left unset on a program no MTR sets read the initializer
+(1.013, 1.004); on a program a sibling MTR sets to 0.8, they read 0
+(0.000), not the sibling's value; the siblings themselves 2.008 and
+2.027. Whether the order things are drawn in matters was not read.
+
+Checked: `client_render`'s `item6d` (paper D), one start, 12 December
+2026, markers worst 0.07 pixel; every pair the same with equal MTRs.
+`client_render`'s `item6q`, start 2 (start 1 void: the builder's
+appearance row for the player moved the camera), markers worst 0.16
+pixel, both controls read; with it a builder's FFXIV bodies, alike in
+the client and Moonglow (Moonglow's pictures with the initializers kept
+and zeroed 0 pixels apart, so they decide nothing).
+Moonglow: `Renderer::slots` drops `Specularity` and `Roughness` for a
+material drawn by the game's programs, hinted or not (the owner's
+ruling), and keeps them for a custom pair, so its picture of the paper
+reads as the client's. A uniform a custom pair declares with a value
+holds it until a material's MTR sets it on that pair, and is zero from
+then on where an MTR doesn't (`GameShaders::note_set`, the owner's rule
+of 12 December 2026). Every material of a model new to the renderer is
+read before the frame's draws are written, so a scene's draws agree in
+any order. Moonglow's picture of `item6q` now reads as the client's:
+LF0 and LV0 the initializer, SF0 and SV0 zero. The builder's bodies
+are unchanged (5 pixels).
 
 ### Blank lines among a text skin's weights
 

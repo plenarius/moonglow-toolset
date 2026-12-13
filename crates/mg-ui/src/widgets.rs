@@ -4111,8 +4111,7 @@ pub(crate) fn text_menu<R>(
 ) -> (Option<TextAction>, Option<R>) {
     let mut m = text_menus(ctx);
     let has_keys = ctx.memory(|mm| mm.has_focus(field));
-    let keyed =
-        has_keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    let keyed = has_keys && ctx.input_mut(mg_uikit::take_menu_key);
     let clicked = secondary_clicked_on(ctx, field);
     if clicked || keyed {
         let selected = egui::text_edit::TextEditState::load(ctx, field)
@@ -4269,8 +4268,7 @@ pub(crate) fn text_menu<R>(
 pub(crate) fn text_menu_wanted(ctx: &egui::Context, field: egui::Id) -> bool {
     let open = text_menus(ctx).open.is_some_and(|o| o.field == field);
     let clicked = secondary_clicked_on(ctx, field);
-    let keyed = ctx.memory(|mm| mm.has_focus(field))
-        && ctx.input(|i| i.key_pressed(egui::Key::F10) && i.modifiers.shift_only());
+    let keyed = ctx.memory(|mm| mm.has_focus(field)) && ctx.input(mg_uikit::menu_key_pressed);
     open || clicked || keyed
 }
 
@@ -4308,13 +4306,7 @@ pub(crate) fn text_menus_end(ctx: &egui::Context) {
         || ctx.input(|i| {
             i.pointer.button_pressed(egui::PointerButton::Secondary)
                 || i.pointer.button_clicked(egui::PointerButton::Secondary)
-                || i.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        egui::Event::Key { key: egui::Key::F10, pressed: true, modifiers, .. }
-                            if modifiers.shift_only()
-                    )
-                })
+                || mg_uikit::menu_key_pressed(i)
         });
     if !asked {
         return;
@@ -4421,6 +4413,14 @@ pub(crate) fn place_cursor(ui: &egui::Ui, field: &egui::Response, at: usize) {
     state.store(ui.ctx(), field.id);
 }
 
+/// Selects all of a text field's `len` characters, from the next frame.
+fn select_all(ui: &egui::Ui, field: &egui::Response, len: usize) {
+    let mut state = egui::TextEdit::load_state(ui.ctx(), field.id).unwrap_or_default();
+    let (a, b) = (egui::text::CCursor::new(0), egui::text::CCursor::new(len));
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(a, b)));
+    state.store(ui.ctx(), field.id);
+}
+
 /// Whether a field is shown for the first time (since it was last away):
 /// [`autofocus`] focuses it then.
 fn first_shown(ui: &egui::Ui, field: &egui::Response) -> bool {
@@ -4442,6 +4442,9 @@ pub(crate) struct NameWindow<'a> {
     pub taken: &'a str,
     /// One of the name is replaced (said as a warning), not refused.
     pub replaces: bool,
+    /// The resource being saved under another name: its own name is no
+    /// warning, and is selected as the window opens, to be typed over.
+    pub own: Option<ResKey>,
     /// The button that takes the name ("Create", "Save").
     pub button: &'a str,
 }
@@ -4477,13 +4480,16 @@ impl NameWindow<'_> {
                     place_cursor(ui, &field, naming.before().chars().count());
                 }
             }
+            if self.own.is_some() && first_shown(ui, &field) {
+                select_all(ui, &field, name.chars().count());
+            }
             autofocus(ui, &field);
             let key = mg_core::ResRef::from_str(name.trim())
                 .ok()
                 .filter(|r| !r.is_empty())
                 .map(|r| ResKey::new(r, self.restype));
             let exists = key.is_some_and(|k| module.is_some_and(|m| m.contains(&k)));
-            if exists {
+            if exists && key != self.own {
                 let color = match self.replaces {
                     true => ui.visuals().warn_fg_color,
                     false => ui.visuals().error_fg_color,

@@ -3,7 +3,7 @@ type: Manual Page
 title: NUI Creator
 description: The NUI Creator - designing an Enhanced Edition UI window (JUI) on a canvas with the game's skin and fonts, images, keys, binds, swap layout variants, event handlers (or one event script for several windows), the settings file, building its scripts, making windows without the window (render, layout, import), and what the game refuses or does on its own.
 tags: [manual, nui, scripts]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-12T09:38:03Z }
+generated: { by: claude-code/claude-sonnet-5-5, at: 2026-12-12T16:13:26Z }
 sources:
   - id: mg-nui
     resource: crates/mg-nui
@@ -920,6 +920,8 @@ not pack them, and where Moonglow does not read them back. `new`,
 `validate`, New NUI Window, and Verify (the `nui-sources` check) say so.
 They give the `include` line that takes the files in. **Build › Add
 Left-Out Files to nasher.cfg** adds that line once the files are saved.
+If only another target of `nasher.cfg` (a hak, for example) packs a
+window's files, `validate` and Verify name that target and give no line.
 
 ## What the game refuses, and what it does on its own
 

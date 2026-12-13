@@ -3,7 +3,14 @@ type: Manual Page
 title: Areas
 description: Areas - the viewer's header and its popovers, minimaps and camera, selecting, arranging and placing objects, Setup Store, duplicate tags, claimed and protected areas, painting placeables, painting terrain, tiles, Area Properties, area sounds and making tilesets.
 tags: [manual, areas, terrain, tiles]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-12T08:59:05Z }
+generated: { by: codex/gpt-6.3-astra, at: 2026-12-13T04:04:14Z }
+status: stable
+stale_after: 2027-03-13T00:00:00Z
+sources:
+  - id: dragging
+    resource: "crates/mg-ui/src/area_view.rs, Drag::Move and AreaView::moved_by"
+  - id: edge-tests
+    resource: "crates/mg-ui/tests/app/drag_outside.rs"
 ---
 
 # Areas
@@ -40,7 +47,8 @@ view holds one kind of control:
   (for example, "Select Objects"). After the name come the settings that
   this tool reads, and only those:
   - **Select Objects**: **Snap to Grid**, **Snap to Angle**, and the
-    **Placing** group (**Together** and **Onto Objects**).
+    **Placing** group (**Together**, **Onto Objects**, and **Stick to
+    Ground**).
   - **Select Tiles**: the tile commands ([Tiles](#tiles)).
   - **Paint**: the brush's settings ([Painting
     placeables](#painting-placeables)).
@@ -75,7 +83,8 @@ is in its tip) or in More:
 - Under 550 points, **Snap to Grid** and **Snap to Angle** show only
   their button and the arrow of their list. Their value is in their
   list.
-- Under 490 points, **Together** and **Onto Objects** move into More.
+- Under 490 points, **Together**, **Onto Objects**, and **Stick to
+  Ground** move into More.
 - On a wide screen (a window from 2560 points wide), the popovers unfold
   into the row where it has room. They unfold from the left, and only
   those that fit unfold. An area editor about 1410 points wide has room
@@ -157,7 +166,7 @@ its key and Quick Open still work.
 
 Every toggle of the header is a command: each Show toggle, Day and
 Night, each Lighting, Overlays, and Audio toggle, Snap to Grid, Snap to
-Angle, Together, Onto Objects, and Tile Properties.
+Angle, Together, Onto Objects, Stick to Ground, and Tile Properties.
 
 - At first, these commands have no key. To give one a key, use **Tools
   › Options › Keyboard**.
@@ -272,10 +281,12 @@ These controls show while Select Objects is in hand.
   one drag, hold V during the drag (see
   [Snapping](#selecting-and-arranging-objects)). While Paint is in
   hand, the Brush popover has them.
-- **Together** and **Onto Objects** (one group of two toggles, named
-  **Placing**): **Together** turns several selected objects about their
-  middle as one. **Onto Objects** places onto the placeable or door
-  under the pointer.
+- **Together**, **Onto Objects**, and **Stick to Ground** (one group of
+  three toggles, named **Placing**): **Together** turns several selected
+  objects about their middle as one. **Onto Objects** places onto the
+  placeable or door under the pointer. **Stick to Ground** sets what you
+  drag on the floor (see [Stick to Ground](#stick-to-ground)). All
+  three are off at first, and Moonglow keeps them as you leave them.
 
 ### Day and Night
 
@@ -1020,7 +1031,7 @@ has the keys ([Conversations](06-conversations.md)).
 | Shift + click | Add the object to the current selection. Shift + click on empty ground keeps the current selection. |
 | Ctrl + click | Add the object to the selection, or take it out. |
 | Drag on the ground | Select the objects in the box. **Shift + drag** adds the boxed objects to the current selection. |
-| Drag the selection | Move the selection over the ground. |
+| Drag the selection | Move the selection over the ground. To move placeables past the edge, see [Dragging outside the area](#dragging-outside-the-area). |
 | Alt + right drag | Turn the selected objects. |
 | Drag the ring around them | Turn them as the pointer goes round. |
 | Shift + drag a tilt ring | Tilt their models about X (red) or Y (green). |
@@ -1028,10 +1039,11 @@ has the keys ([Conversations](06-conversations.md)).
 | Ctrl + wheel, the pointer on one of them | Scale their models, as in Aurora. Up makes them larger, and down makes them smaller. |
 | Shift + drag an arrow | Move them along only one axis: east (red), north (green), or up (blue). |
 | Q, E | Turn them left or right by the angle in the **Snap to Angle** list (15° at first), also when **Snap to Angle** is off. With Shift, turn them 90°. The turn shows immediately. It becomes one step of Undo when the keys rest, however many times you press them. Escape drops the turn before then. If you press them while you drag the selection, the turn goes with the drag: it becomes one step when you let go, and Escape drops both. |
-| G | Drop them to the ground. |
+| G | Drop them to the ground. To keep dragged objects on the floor as you move them, turn on **Stick to Ground** in the header (see [Stick to Ground](#stick-to-ground)). |
 | Shift+G | Drop them onto the placeable below. |
 | Page Up, Page Down | Move them up or down to the next flat surface: a placeable's top, a floor, the ground. This also applies to a blueprint that is about to be placed. For a door on a door hook with other hooks above or below it, choose the next hook up or down (see Doors, below). |
 | Alt + drag | Raise or lower them. This does not apply to creatures, which stand on the ground. An object that is 0.25 m or less above the ground stands on the ground: when you drag, copy, or paste it, it goes on the ground under it. This does not apply to a height that you set by hand (Alt + drag, Page Up and Page Down, Drop onto Object, the Z of Adjust Location, or a placement onto an object). Moonglow keeps that height, and marks the object with a field of its own (`MG_Lifted`, which the game does not read). Drop to Ground removes the mark. |
+| Space, held during a drag | Flip **Stick to Ground** for that drag: the selection goes on the floor under it, or keeps its height when the switch is on (see [Stick to Ground](#stick-to-ground)). |
 | V, held during a drag | Flip the snapping for that drag. When **Snap to Grid** or **Snap to Angle** is off, the drag snaps to the value in its list. When it is on, the drag moves or turns freely. V also flips the snapping when you hold Shift for the handles. Ctrl during a drag moves the camera. |
 | Delete | Delete them. With the pointer on a corner of a selected trigger or encounter, Delete removes that corner (see [Reshaping a trigger or an encounter](#reshaping-a-trigger-or-an-encounter)). |
 | Drag a corner of a selected trigger or encounter | Move that corner over the ground. |
@@ -1685,7 +1697,8 @@ Some of the items are these:
     - It does not apply to creatures, which the game stands on the
       ground.
     - **Onto Objects** on the header places objects this way from the
-      start.
+      start. With **Stick to Ground** on too, a drag also sets them this
+      way.
   - **Position › Up to the Next Surface** (Page Up) and **Down to the
     Next Surface** (Page Down): move the selection up or down to the
     next flat surface straight above or below the first selected object.
@@ -1949,6 +1962,25 @@ reputation, its logs). It says so in the `[store]` section of the
 - `keeper_variable`: a String variable that Moonglow sets on the
   shopkeeper to the store's tag, where the project's script reads it.
 
+### Dragging outside the area
+
+By default, a drag stops at the edge of the area. To move scenery
+beyond the last tile, turn on **Tools › Options › Area › Allow dragging
+outside area**. Select one or more existing placeables and drag them
+across the edge. If the selection includes any other kind of object,
+the drag still stops at the edge.
+
+With **Snap to Grid** on, the first placeable snaps and the others keep
+their spacing. Each placeable beyond the tiles keeps the height it had
+when you started the drag, even with **Stick to Ground** on. Drag it back
+over the tiles to use the floor again.
+
+You can move the pointer up to five tiles (50 m) past each edge, even
+when the tile border is hidden. Farther out, the selection stays at its
+last position so a small movement near the horizon cannot send it far
+away. For an exact position, use **Adjust Location**. To move along one
+axis, hold **Shift** and drag the red or green arrow.
+
 ## Placing objects
 
 To place an object, choose a blueprint in the palette and click in the
@@ -1958,9 +1990,9 @@ blue box follows the pointer and shows where the object would go. The
 copy is on the snapping grid when **Snap to Grid** is on. If you drag the
 blueprint, hold V during the drag to flip the snapping. A door is on
 the hook in reach (see below).
-Moonglow places and pastes nothing on the void around the area. No copy
-shows there. A drag leads what it moves no further than the edge of the
-area.
+Moonglow places and pastes nothing beyond the area. No copy shows
+there. To put a placeable there, place it inside the area first, then
+[drag it across the edge](#dragging-outside-the-area).
 
 **Q** and **E** turn the copy as they turn a selection. Shift + Q and
 Shift + E turn it by 90°. The object is placed facing that way. A door on
@@ -1973,6 +2005,45 @@ that object (a book on a table, a skull on an altar). This is the same
 position that Drop onto Object sets later. If that top is more than 2 m
 above the ground (a tree's canopy), the object goes on the ground, as it
 does when the switch is off.
+
+### Stick to Ground
+
+When you drag an object, it keeps its height above the floor under it.
+An object that you raised into the air stays in the air while you move
+it. To set what you drag on the floor instead, turn on **Stick to
+Ground** in the header, beside Onto Objects. Its button is lit while it
+is on, and during a drag the status bar says "Stick to Ground".
+
+To flip **Stick to Ground** for one drag, hold **Space** during the
+drag, as V flips the snapping. When the switch is off, the objects that
+you drag go on the floor while you hold Space. When the switch is on,
+they keep their heights while you hold Space. The status bar tells you
+what Space does now. Space does not flip it while a button or a field
+has the keyboard (Space presses that button). Then click the view
+first. The key is fixed, as V is.
+
+While **Stick to Ground** is on, a drag works like this:
+
+- Each placeable, door, item, and store that you drag goes on the floor
+  under it, as Drop to Ground (G) puts it there. On a lake, a placeable
+  goes on the water.
+- An object that is sunk into the floor (a rock half buried) keeps its
+  depth.
+- Waypoints and sounds keep their height. Creatures always stand on the
+  ground. Triggers and encounters move as they do when it is off.
+- With **Onto Objects** on too, each object goes onto the top of the
+  placeable or door under its center, up to 2 m above the floor, as Drop
+  onto Object (Shift+G) sets it. The objects that you drag are not
+  surfaces. Where no placeable or door is under it, the object goes on
+  the floor.
+- When you let go, the drag is one step of Undo. A small height that you
+  set by hand (`MG_Lifted`) is removed, as Drop to Ground removes it.
+- A drag along one arrow (Shift + drag an arrow) keeps the height, as
+  it does when **Stick to Ground** is off. Alt + drag still raises and
+  lowers.
+- Moonglow keeps the switch as you leave it. Like every toggle of the
+  header, it is a command: give it a key in **Tools › Options ›
+  Keyboard**.
 
 Shift + click places the object and keeps the blueprint chosen for
 another one. A right-click or Escape over the view lets the blueprint go.
@@ -2440,8 +2511,8 @@ paste or an outline drawn anew is in hand, Escape or a right-click drops
 that first, and Paint stays on.
 
 While Paint is on, its settings take the left group of the header. The
-Show toggles, Snap, Turn, Together, and Onto Objects come back with
-Select Objects. Meanwhile, the Show popover, with Start, All, and None,
+Show toggles, Snap, Turn, Together, Onto Objects, and Stick to Ground
+come back with Select Objects. Meanwhile, the Show popover, with Start, All, and None,
 is in More. The eyes of the Outliner also show and hide the kinds. The
 settings of Paint are these:
 
@@ -2909,7 +2980,8 @@ No menu opens then. Ctrl+C and Ctrl+V copy and paste tiles.
 
 While Select Tiles is the tool in hand, the left group of the
 **header** holds its commands. They take the place of the Show toggles,
-Snap, Turn, Together, and Onto Objects of the Select tool. The Show
+Snap, Turn, Together, Onto Objects, and Stick to Ground of the Select
+tool. The Show
 toggles wait in **More**. The commands are these:
 
 - **Refine Tile** (the sparkles; T).
@@ -3427,8 +3499,22 @@ read a model that is only beside the `.set`.
 **Edit › Resize Area…** grows or shrinks the area at its north and east
 edges, as Aurora does. It can also do this at the two edges that you
 choose there: east and south, south and west, or west and north. What
-is in the area keeps its place against the two edges that stay. **Edit ›
-Rotate Area…** turns the area by 90° steps, with its objects.
+is in the area keeps its place against the two edges that stay. The
+objects stay on the tiles they stood on, those on the area's edges too
+(a door in an outer wall). The area's coordinates start at its
+south-west corner, so rows that come at the south move everything
+north in them, 10 m a row, and columns at the west move it east. The
+view moves with them, so the tiles you were looking at stay where they
+were on the screen, on **Undo** and **Redo** too. When the area shrinks, the objects on the tiles
+that go are deleted with them, as in Aurora, doors on their door hooks
+too. An object on the line between two tiles counts as on the tile
+north or east of it. So an object on a new north or east edge is
+deleted, and one on a new south or west edge stays. The log says how
+many objects were deleted, and **Undo** brings them back. The module's
+start location, if it is in the area, moves with its tile too. If its
+tile goes, it stays where it was, and the log asks you to place it
+again. **Edit › Rotate
+Area…** turns the area by 90° steps, with its objects.
 
 **Edit › Change Tileset…** lays the area anew in another tileset. It
 keeps all the rest of the area: its objects, sounds, lighting,

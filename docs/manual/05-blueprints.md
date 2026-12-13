@@ -3,7 +3,12 @@ type: Manual Page
 title: Blueprints
 description: Blueprints - the palettes in the Right Dock (types, Standard and Custom, search, List and Gallery, Group by, categories, the right-click menu), the Appearance Gallery, the blueprint editors (header with OK and Cancel, the page rail and pages on one scroll, sections in columns, each kind's pages including a creature's Sound set and Faction on Basic, the project's names, tooltips, and hidden fields, the project's variables as fields on the Project Variables page, pages that plugins add), the wizards, Update Instances, and instances in the Properties panel.
 tags: [manual, blueprints, palettes]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-12T08:08:53Z }
+generated: { by: codex/gpt-6.3-astra, at: 2026-12-13T01:49:31Z }
+status: stable
+stale_after: 2027-03-13T00:00:00Z
+sources:
+  - id: inventory
+    resource: "crates/mg-ui/src/blueprint/inventory.rs, item_list"
 ---
 
 # Blueprints
@@ -1071,8 +1076,8 @@ window of its own, as **Tools › Options › General › Open editors** says
   rest to the pages.
 - The pages stand one after another on one scroll. Each is under a bar
   with its name. Thus the wheel goes from one page into the next.
-- The wheel over a list inside a page (the inventory's contents, the
-  palette, Skills, Feats, Spells, Variables) scrolls only the list, also
+- The wheel over a list inside a page (the palette, Skills, Feats,
+  Spells, Variables) scrolls only the list, also
   at the end of the list. Over the rest of the page, over its bar, or
   over a list whose rows all fit, the wheel scrolls the pages.
 - To bring a page's bar to the top, click the page on the rail (or press
@@ -1099,7 +1104,8 @@ creature's Basic page has these sections: Identity (its names and tag),
 Race and Appearance (race, appearance, phenotype, gender, and sound
 set), Palette (its challenge rating, category, and faction), Portrait,
 and Conversation. Its Description is across the page under them. Its
-Statistics page has Ability Scores, Armor Class, Hit Points, and Saves.
+Statistics page has Ability Scores, Armor Class, Hit Points, Saves, and
+Combat.
 
 If the page is wide enough, its sections flow into columns. Each column
 is at least 440 points wide. The sections go down the first column and
@@ -1142,8 +1148,11 @@ item palette at its left and what it holds beside it.
 - Each column is as tall as the view, less a strip under it, and
   scrolls inside.
 - When you open a palette category, nothing beside it moves.
-- The wheel over a column scrolls that column until its end. Over the
-  strip under them (the next page's bar), the wheel scrolls the pages.
+- The wheel over a column scrolls that column. If you can see only
+  part of the last item in the Backpack, a chest or a store, keep
+  scrolling over the items to bring the whole row into view.
+- To scroll the pages, move the pointer to the strip under the columns
+  (the next page's bar) and turn the wheel.
 - A page under 596 points wide (a window opened beside the area under
   about 660) stacks the columns. The palette is over the contents, and
   its tree is no more than two fifths of the view. The contents show
@@ -1739,7 +1748,64 @@ A creature's editor has these pages:
 - **Statistics**: abilities, saves, armor class, hit points, and speed.
   Each number has Aurora's arrows. The saves are the game's, also past
   level 20 with several classes, where Aurora's are not. The abilities
-  count the epic Great feats.
+  count the epic Great feats. The Armor Class section is Aurora's: the
+  base, Dexterity, size, and natural armor, without the creature's gear.
+
+  The **Combat** section at the end of the page shows the numbers that
+  the game calculates from the creature and the items that it wears:
+
+  - **Armor class**, with its armor, shield, and items. The armor limits
+    Dexterity, the items' bonuses of one kind do not add up (dodge
+    bonuses do, with Tumble and Haste), and a monk out of armor and
+    without a shield adds Wisdom and its levels' bonus. The size counts,
+    as it does against an attack. A script's `GetAC` leaves the size out,
+    and the Dodge feat too, which counts against one opponent only.
+  - **Base attack bonus**, also past level 20.
+  - For each hand (main hand, off hand, ranged weapon, unarmed, or each
+    creature weapon): the attack bonus of each attack in a round, for
+    example `+15/+10` (Haste adds one), and the **Damage**: the dice,
+    the bonus, and the average of a hit, for example `1d8+4 (avg 8.5)`, then the critical
+    range and multiplier (`19-20/x2`). A creature with creature weapons
+    shows each weapon's attack bonus, and **Attacks in a round**: each
+    attack is made with one of its creature weapons.
+  - **Saves**, **Spell resistance**, and **Hit points**, with the items'
+    bonuses.
+
+  Put the pointer on a number or its label to see the terms that it
+  adds up. If the creature wears an item that it may not wear, the
+  section names the item under its numbers. The game takes that item
+  off, so the numbers leave it out.
+
+  The numbers follow the game, which was measured, also where it is not
+  what the rules text says:
+
+  - An item's saving throw bonus over +12 counts nothing. Two items'
+    bonuses add up, to +20. The tooltip names an item whose bonus does
+    not count.
+  - A creature with **Plot** set takes no decrease from its items:
+    their lower armor class, abilities, saves, attack penalties, and
+    damage penalties do not count. The tooltip says so where an item's decrease is left out.
+  - A creature weapon needs the Creature Weapon Proficiency feat. Without
+    it, the game takes the creature weapons off and the creature fights
+    unarmed.
+  - Haste adds one attack at the first attack's bonus.
+  - In a fight, the moment adds its own, which the section leaves out: a
+    creature that does not see its target yet attacks 4 lower, and one
+    that flanks its target (with another attacker on the other side)
+    attacks 2 higher.
+  - An immobile creature (movement rate Immobile) that wears any item
+    has a Dexterity of 3.
+  - An ability is not lower than 3, also after the race's adjustment.
+  - Epic levels add to the base attack bonus but not to the attacks in a
+    round. Deathless Vigor gives a Pale Master more hit points after its
+    tenth level.
+
+  The numbers come from the creature, its items, and the module's own
+  tables (ruleset.2da, baseitems.2da, the classes' tables). Thus a
+  module's changed rules in its tables count. A server's scripts, hooks,
+  and NWNX can change the numbers in the game: spells, effects that a
+  spawn script gives, and a server's own combat rules are not in the
+  file.
 - **Appearance**: body parts, colors, wings, and tail.
 - **Classes**: classes and levels, a cleric's domains and a wizard's
   school, the familiar, and the animal companion. **Levelup Wizard…**
@@ -2122,7 +2188,10 @@ An item's editor has these pages:
 - **Properties**: the item properties that its base item allows, with
   their parameters.
   - **Search** over the list finds a property or one of its choices
-    (for example, a spell of Cast Spell), by every word typed.
+    (for example, a spell of Cast Spell), by every word typed. When you
+    type, every property with a match opens. You can close a property
+    again while you look. When you clear the search, each property is
+    open or closed again as it was before.
   - The list is a tree of one Tab stop. **Right** and **Left** open and
     fold a property's choices. **Enter** or a double-click adds the
     choice selected.
@@ -2389,7 +2458,10 @@ placeable's inventory, a creature's backpack), the palette shows the
 chosen item under the tree before you add it. On a wide page where the
 palette stands over the contents, it shows the item beside the tree. It
 shows the item's icon, base item, cost, weight, damage or armor class,
-the level and Lore it needs, and its properties.
+the level and Lore it needs, and its properties. When you type in its
+**Find**, every category with a match opens. You can close a category
+again while you look. When you clear Find, each category is open or
+closed again as it was before.
 
 ### Sounds
 

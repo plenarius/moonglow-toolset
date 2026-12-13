@@ -891,6 +891,34 @@ pub struct GameProgram {
 /// What [`GamePipelines`] are kept by ([`Renderer::game_pipelines`]).
 type GamePipelinesKey = (usize, crate::game::Traits, bool, bool, bool, crate::game::GamePass);
 
+/// The tile run's hypotheses of how the client gives a tile's meshes of one
+/// texture their alpha at night (item 6, paper A; first written for the tile
+/// run on branch tile-order-run). Hidden, for the client-render tests only:
+/// [`TileBucket::Today`], the default, draws as every other render does.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum TileBucket {
+    /// Each model's meshes of the same textures with its first one's alpha,
+    /// animated or not (`model::buckets`): Moonglow's reading (A1, B1).
+    #[default]
+    Today,
+    /// No bucket on the tiles of these models (lower case): each mesh its
+    /// own alpha (A0: the stock tiles, not the run's own control tile,
+    /// whose cards the client was read to bucket).
+    Own { models: Vec<String> },
+    /// A mesh whose alpha an animation keys now, or whose bucket's first
+    /// mesh's is, takes its own alpha, animated (B0); still meshes keep
+    /// their bucket.
+    OwnAnimated,
+    /// A bucket of more than one mesh with its first mesh's alpha as the
+    /// model has it, its animation's alpha left out (B2; B3 draws the same
+    /// on the run's tiles, told apart by the run's control C4).
+    File,
+    /// Every tile's mesh naming `texture` with `alpha`, whatever its model:
+    /// one bucket for the area, its first mesh's alpha (Aa, Ab).
+    Area { texture: String, alpha: f32 },
+}
+
 #[derive(Debug)]
 pub struct Renderer {
     /// Where `Some`, each frame lists there the program pairs the game's
@@ -903,6 +931,11 @@ pub struct Renderer {
     /// program doesn't compile (`docs/shaders-proposal.md`, M1). Off by
     /// default.
     pub game_shaders: bool,
+    /// How tiles' meshes of one texture take their alpha: as the client
+    /// does by Moonglow's reading ([`TileBucket::Today`], the default), or
+    /// by one of the tile run's hypotheses (item 6, paper A's tests only).
+    #[doc(hidden)]
+    pub tile_bucket: TileBucket,
     /// Shiny water is drawn by the game's `vswater`/`fswater` too, where
     /// the game's shaders are on ([`GAME_WATER`] by default: on; off,
     /// Moonglow's own water, for comparing).
@@ -1128,6 +1161,10 @@ struct Cache {
     /// The PLTs' palettes, kept while the textures are.
     palettes: Arc<crate::Palettes>,
     slots: HashMap<SlotKey, Arc<Slots>>,
+    /// The models whose meshes' slots have been made, so their MTRs'
+    /// parameters on custom pairs are known before a frame's draws
+    /// ([`crate::game::GameShaders::note_set`]).
+    models_read: std::collections::HashSet<u64>,
     /// The materials, by their places among the renderer's groups
     /// ([`Renderer::groups`]).
     materials: HashMap<MaterialKey, u32>,
@@ -2235,17 +2272,31 @@ impl Role {
     }
 }
 
-/// The gray a DDS with the rippling procedure is drawn in, its picture
-/// lost as the client loses it (`batch6_procedure_on_dds`: additive cards
-/// of coals and of floor stones alike, 83 and 92 of 255 at their middles
-/// over the room; this gray draws them 86 and 96, as Moonglow lights them).
+/// The gray Moonglow's own water draws shiny water in where the rippling
+/// procedure would lose its picture (a DDS), opaque: the gray a lost
+/// picture was drawn in before the client's was read (item 6), kept for
+/// that water alone, which the client draws with `fswater` instead.
 pub(crate) const LOST_RIPPLE_GRAY: u8 = 72;
+
+/// The picture a DDS with the rippling procedure is drawn with, its own
+/// lost as the client loses it: mid-gray at half alpha, whatever the
+/// image. Read in the client on standing cards over a backdrop of two
+/// colors (`client_render`'s `item6`, start 3, 2026-12-12): the lava's
+/// DDS and the floor's alike under the lava's TXI, fitted as one color
+/// over the backdrop at one ratio, `a` 0.493 to 0.495 and the color
+/// (130, 129, 127), beside a card of our own of (128, 128, 128) at alpha
+/// 128 read as `a` 0.499 and (128, 128, 131). An additive card adds it by
+/// its alpha (`GamePass::Additive`), half of it: the coals and floor
+/// stones of `batch6_procedure_on_dds` (the client's 83 and 92 at their
+/// middles) about 77 and 86 as Moonglow lights them, against 86 and 96
+/// with the opaque gray of before.
+pub(crate) const LOST_PROCEDURE: [u8; 4] = [129, 129, 129, 128];
 
 /// The picture a texture with the rippling procedure (`proceduretype
 /// arturo`) is drawn with where the procedure doesn't ripple it, as the
 /// client draws it: a DDS (a compressed one: a TGA's or a PLT's picture is
-/// read as RGBA) flat gray ([`LOST_RIPPLE_GRAY`], opaque), its picture lost
-/// whatever it is (`batch6_procedure_on_dds`); with `distort 0`, each
+/// read as RGBA) mid-gray at half alpha ([`LOST_PROCEDURE`]), its picture
+/// lost whatever it is; with `distort 0`, each
 /// channel `c × channelscale + channeltranslate` (`batch6_ripple`; one
 /// level, the texture's largest). `None`: the texture as it is, and so
 /// for shiny water (`bumpmaptexture shinywater`), which EE draws with its
@@ -2261,7 +2312,8 @@ fn procedure_picture(
         return None;
     }
     if texture.format != mg_image::Format::Rgba8 {
-        return Some(lost_ripple_picture());
+        let data = LOST_PROCEDURE.repeat(16);
+        return Some(mg_image::Rgba { width: 4, height: 4, data }.into_texture(true));
     }
     let (scale, translate) = txi.channels()?;
     let mut rgba = texture.to_rgba();
@@ -2294,6 +2346,10 @@ fn ripple_of(texture: &mg_image::Texture, txi: &mg_image::txi::Txi) -> Option<(f
     let push = 0.58 * amplitude / texture.width.max(1) as f32;
     Some((push, 0.18 * speed.max(0.0).powf(0.83)))
 }
+
+/// An MTR's parameters the game's stock programs leave unread, which only a
+/// custom pair is given ([`Renderer::slots`]).
+const STOCK_IGNORED: [&str; 2] = ["Specularity", "Roughness"];
 
 /// A texture uploaded; or, where the GPU refused it, `None`, said.
 fn refused(name: &str, uploaded: Result<GpuTexture, String>) -> Option<GpuTexture> {
@@ -2572,6 +2628,7 @@ impl Renderer {
         Renderer {
             game_programs: None,
             game_shaders: false,
+            tile_bucket: TileBucket::Today,
             game_water: GAME_WATER,
             game_background: false,
             soft_particles: true,
@@ -3087,6 +3144,19 @@ impl Renderer {
                 // Its lightmap is where the other pair has its flow map.
                 out.names[6] = out.names[7].take();
             }
+            if out.custom.is_none() {
+                // The stock programs take neither: the client draws a card
+                // of `Specularity` and `Roughness` (written `1` or `1.0`),
+                // or `Roughness` alone, as one without, where a custom
+                // pair's own parameter is read (`client_render`'s
+                // `item6d`, 2026-12-12: 0 px apart, cards with no render
+                // hint; the owner's ruling extends it to every stock
+                // program).
+                out.specularity = 0.0;
+                out.roughness = 0.0;
+                out.params
+                    .retain(|(n, _)| !STOCK_IGNORED.iter().any(|i| n.eq_ignore_ascii_case(i)));
+            }
         }
         out.normal_variant = mat.normal_mapped
             || mtr.as_ref().is_some_and(|m| m.renderhint != mg_image::mtr::RenderHint::None);
@@ -3103,6 +3173,9 @@ impl Renderer {
             for name in &mut out.names[from..] {
                 *name = None;
             }
+        }
+        if let Some(pair) = &out.custom {
+            self.game.note_set(pair, &out.params);
         }
         let out = Arc::new(out);
         self.cache.slots.insert(key, out.clone());
@@ -4039,6 +4112,16 @@ impl Renderer {
         if let Some(list) = &mut self.game_programs {
             list.clear();
         }
+        // (Every mesh's slots of a model new to the renderer made first:
+        // what its MTRs set on a custom pair is then known before any of
+        // the frame's draws is written, whatever their order.)
+        for inst in sky.iter().chain(fade.iter().map(|(s, _)| s)).chain(&scene.instances) {
+            if self.cache.models_read.insert(inst.model.id) {
+                for mesh in &inst.model.meshes {
+                    let _ = self.slots(assets, &mesh.material);
+                }
+            }
+        }
         // (instance, sky, sky fade colour)
         let all = sky
             .iter()
@@ -4089,14 +4172,57 @@ impl Renderer {
                     // meshes of the same textures with the first one's alpha,
                     // and so its blending and `NO_DISCARD`, as the client
                     // draws them in one bucket.)
-                    let lead = if inst.tile || inst.receives_shadows { mesh.bucket } else { j };
-                    let alpha = if lead == j {
+                    // (The tile run's hypotheses, paper A's tests only:
+                    // [`TileBucket`].)
+                    let keyed = |k: usize| {
+                        inst.state
+                            .as_ref()
+                            .and_then(|s| s.meshes.get(k))
+                            .is_some_and(|r| r.alpha.is_some())
+                    };
+                    let lead = match &self.tile_bucket {
+                        TileBucket::Own { models }
+                            if inst.tile
+                                && models.contains(&inst.model.model.name.to_ascii_lowercase()) =>
+                        {
+                            j
+                        }
+                        TileBucket::OwnAnimated
+                            if inst.tile && (keyed(j) || keyed(mesh.bucket)) =>
+                        {
+                            j
+                        }
+                        _ if inst.tile || inst.receives_shadows => mesh.bucket,
+                        _ => j,
+                    };
+                    let today = if lead == j {
                         replaced.and_then(|r| r.alpha).unwrap_or(mesh.material.alpha)
                     } else {
                         let first = inst.state.as_ref().and_then(|s| s.meshes.get(lead));
                         let material =
                             inst.model.meshes.get(lead).map_or(1.0, |m| m.material.alpha);
                         first.and_then(|r| r.alpha).unwrap_or(material)
+                    };
+                    let shared = || {
+                        lead != j
+                            || inst
+                                .model
+                                .meshes
+                                .iter()
+                                .enumerate()
+                                .any(|(k, m)| k != j && m.bucket == j)
+                    };
+                    let alpha = match &self.tile_bucket {
+                        TileBucket::Area { texture, alpha }
+                            if inst.tile
+                                && mesh.material.texture.as_deref() == Some(texture.as_str()) =>
+                        {
+                            *alpha
+                        }
+                        TileBucket::File if inst.tile && shared() => {
+                            inst.model.meshes.get(lead).map_or(1.0, |m| m.material.alpha)
+                        }
+                        _ => today,
                     } * inst.opacity;
                     // (Wholly see-through, or left out (Fade Geometry's): nothing
                     // to draw.)
@@ -6274,7 +6400,7 @@ fn stamp(encoder: &mut wgpu::CommandEncoder, queries: &wgpu::QuerySet, index: u3
 
 #[cfg(test)]
 mod tests {
-    use super::{LOST_RIPPLE_GRAY, procedure_picture, ripple_of};
+    use super::{LOST_PROCEDURE, procedure_picture, ripple_of};
     use glam::{Mat4, Vec3};
 
     /// The material a mesh is drawn with under its object's replacements,
@@ -7018,8 +7144,8 @@ mod tests {
         }
     }
 
-    /// A DDS with the rippling procedure is drawn flat gray, its picture
-    /// lost, as the client draws one (`batch6_procedure_on_dds`), unless it
+    /// A DDS with the rippling procedure is drawn mid-gray at half alpha,
+    /// its picture lost, as the client draws one (`item6`, start 3), unless it
     /// is shiny water; a TGA's
     /// picture ripples; with `distort 0` the channels are scaled and moved
     /// (the zombie's scale 0 and translation 1: white, `batch6_ripple`).
@@ -7032,8 +7158,8 @@ mod tests {
         let dds = mg_image::Texture { format: mg_image::Format::Bc3, ..tga.clone() };
         assert!(procedure_picture(&tga, &rippling).is_none(), "a TGA's picture ripples");
         let flat = procedure_picture(&dds, &rippling).unwrap().to_rgba();
-        let g = LOST_RIPPLE_GRAY;
-        assert!(flat.data.as_chunks::<4>().0.iter().all(|p| *p == [g, g, g, 255]));
+        assert!(flat.data.as_chunks::<4>().0.iter().all(|p| *p == LOST_PROCEDURE));
+        assert!(procedure_picture(&dds, &rippling).unwrap().has_alpha, "drawn by its alpha");
         assert!(procedure_picture(&dds, &txi("blending additive\n")).is_none());
         // (Shiny water keeps its picture: its alpha is the water's clarity.)
         let water = txi("bumpmaptexture shinywater\nproceduretype arturo\ndistort 1\n");
