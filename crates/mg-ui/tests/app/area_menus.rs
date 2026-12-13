@@ -374,3 +374,98 @@ fn a_creature_s_menu_scrolls_at_the_least_size() {
     }
     close(&mut h);
 }
+
+/// The view with the keys: the context menu's key opens the menu of what
+/// is selected, the rows a right click on it gives, at it, its first row
+/// with the keyboard; Escape closes it, the selection kept.
+#[test]
+fn the_context_menu_s_key_opens_the_selection_s_menu() {
+    use crate::menu_groups::{focused_label, press_menu_key};
+    let Some((mut h, area)) = placed_harness("menu-key-area") else { return };
+    let badger = Vec3::new(28.0, 10.0, 0.5);
+    right_click(&mut h, area, badger);
+    assert_eq!(h.state().area_views[&area].selection, [(ObjectKind::Creature, 0)]);
+    let clicked = menu_items(&h, "Properties");
+    close(&mut h);
+    for menu in [false, true] {
+        // (A click on it: selected, the keys the view's.)
+        let at = screen(&h, area, badger);
+        click_pos(&h, at);
+        settle(&mut h);
+        h.hover_at(egui::pos2(5.0, 5.0));
+        press_menu_key(&mut h, menu);
+        assert_eq!(menu_items(&h, "Properties"), clicked, "menu key {menu}");
+        assert_eq!(focused_label(&h).as_deref(), Some(clicked[0].as_str()), "its first row");
+        // (At the badger's side: the menu taller than the room under it,
+        // moved up into the window.)
+        let first = h.query_all_by_label(&clicked[0]).find(in_menu).expect("its first row").rect();
+        assert!((first.left() - at.x).abs() < 8.0, "at the badger: {first:?} {at:?}");
+        h.key_press(egui::Key::Escape);
+        settle(&mut h);
+        assert!(menu_row(&h, "Properties").is_none(), "closed");
+        assert_eq!(h.state().area_views[&area].selection, [(ObjectKind::Creature, 0)]);
+    }
+    // Nothing selected: the ground's menu, as a right click on bare
+    // ground gives (the key opens the selection's menu, never that of
+    // what lies under the view's middle).
+    h.state_mut().area_views.get_mut(&area).unwrap().selection.clear();
+    settle(&mut h);
+    right_click(&mut h, area, Vec3::new(5.0, 5.0, 0.0));
+    assert!(h.state().area_views[&area].selection.is_empty(), "bare ground");
+    let ground = rows_open(&h);
+    assert!(!ground.is_empty(), "the ground's menu");
+    close(&mut h);
+    h.state_mut().area_views.get_mut(&area).unwrap().selection.clear();
+    h.hover_at(egui::pos2(5.0, 5.0));
+    settle(&mut h);
+    press_menu_key(&mut h, true);
+    assert_eq!(rows_open(&h), ground, "nothing selected: the ground's");
+    close(&mut h);
+}
+
+/// The rows of the menu open (not the menu bar's).
+fn rows_open(h: &Harness<'_, Moonglow>) -> Vec<String> {
+    let bar = |n: &egui_kittest::Node<'_>| {
+        std::iter::successors(n.accesskit_node().parent(), |p| p.parent())
+            .any(|p| p.label().as_deref() == Some("Top Bar"))
+    };
+    let button =
+        |n: &egui_kittest::kittest::AccessKitNode<'_>| n.role() == egui::accesskit::Role::Button;
+    let mut buttons = h.query_all_by(button).filter(|n| in_menu(n) && !bar(n));
+    let row = buttons.find_map(|n| n.accesskit_node().label());
+    row.map(|r| menu_items(h, &r)).unwrap_or_default()
+}
+
+/// In Select Tiles, the context menu's key opens the menu of the first
+/// tile selected, at it: the rows a right click on that tile gives.
+#[test]
+fn the_context_menu_s_key_opens_the_selected_tile_s_menu() {
+    use crate::menu_groups::{focused_label, press_menu_key};
+    let Some((mut h, area)) = placed_harness("menu-key-tiles") else { return };
+    let ground = Vec3::new(15.0, 15.0, 0.0);
+    {
+        let view = h.state_mut().area_views.get_mut(&area).unwrap();
+        view.tile_mode = true;
+        view.selection.clear();
+        view.tile_selection = vec![(1, 1)];
+    }
+    settle(&mut h);
+    right_click(&mut h, area, ground);
+    let row = "Tile Properties";
+    let clicked = menu_items(&h, row);
+    close(&mut h);
+    h.state_mut().area_views.get_mut(&area).unwrap().tile_selection = vec![(1, 1)];
+    settle(&mut h);
+    for menu in [false, true] {
+        h.hover_at(egui::pos2(5.0, 5.0));
+        press_menu_key(&mut h, menu);
+        assert_eq!(menu_items(&h, row), clicked, "menu key {menu}");
+        assert_eq!(focused_label(&h).as_deref(), Some(clicked[0].as_str()), "its first row");
+        let first = h.query_all_by_label(&clicked[0]).find(in_menu).unwrap().rect();
+        let at = screen(&h, area, ground);
+        assert!((first.left() - at.x).abs() < 8.0, "at the tile: {first:?} {at:?}");
+        h.key_press(egui::Key::Escape);
+        settle(&mut h);
+        assert!(h.query_all_by_label(row).all(|n| !in_menu(&n)), "closed");
+    }
+}

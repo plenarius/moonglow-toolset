@@ -3418,6 +3418,15 @@ fn tab_round_the_dialog(ctx: &egui::Context) {
     };
     if tab && stops.last() == Some(&before) && stops.len() > 1 {
         ctx.memory_mut(|m| m.set_modal_layer(layer));
+        // (A control drawn after the dialog in this frame, on another
+        // layer, has taken the keyboard already: the dialog's first takes
+        // it back.)
+        let now = ctx.memory(|m| m.focused());
+        if let Some(&first) = stops.first()
+            && now.is_some_and(|f| f != before && !stops.contains(&f))
+        {
+            ctx.memory_mut(|m| m.request_focus(first));
+        }
     }
     if back && stops.first() == Some(&before) && stops.len() > 1 {
         ctx.data_mut(|x| {
@@ -4102,8 +4111,7 @@ pub(crate) fn text_menu<R>(
 ) -> (Option<TextAction>, Option<R>) {
     let mut m = text_menus(ctx);
     let has_keys = ctx.memory(|mm| mm.has_focus(field));
-    let keyed =
-        has_keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    let keyed = has_keys && ctx.input_mut(mg_uikit::take_menu_key);
     let clicked = secondary_clicked_on(ctx, field);
     if clicked || keyed {
         let selected = egui::text_edit::TextEditState::load(ctx, field)
@@ -4260,8 +4268,7 @@ pub(crate) fn text_menu<R>(
 pub(crate) fn text_menu_wanted(ctx: &egui::Context, field: egui::Id) -> bool {
     let open = text_menus(ctx).open.is_some_and(|o| o.field == field);
     let clicked = secondary_clicked_on(ctx, field);
-    let keyed = ctx.memory(|mm| mm.has_focus(field))
-        && ctx.input(|i| i.key_pressed(egui::Key::F10) && i.modifiers.shift_only());
+    let keyed = ctx.memory(|mm| mm.has_focus(field)) && ctx.input(mg_uikit::menu_key_pressed);
     open || clicked || keyed
 }
 
@@ -4299,13 +4306,7 @@ pub(crate) fn text_menus_end(ctx: &egui::Context) {
         || ctx.input(|i| {
             i.pointer.button_pressed(egui::PointerButton::Secondary)
                 || i.pointer.button_clicked(egui::PointerButton::Secondary)
-                || i.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        egui::Event::Key { key: egui::Key::F10, pressed: true, modifiers, .. }
-                            if modifiers.shift_only()
-                    )
-                })
+                || mg_uikit::menu_key_pressed(i)
         });
     if !asked {
         return;
@@ -4412,6 +4413,14 @@ pub(crate) fn place_cursor(ui: &egui::Ui, field: &egui::Response, at: usize) {
     state.store(ui.ctx(), field.id);
 }
 
+/// Selects all of a text field's `len` characters, from the next frame.
+fn select_all(ui: &egui::Ui, field: &egui::Response, len: usize) {
+    let mut state = egui::TextEdit::load_state(ui.ctx(), field.id).unwrap_or_default();
+    let (a, b) = (egui::text::CCursor::new(0), egui::text::CCursor::new(len));
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(a, b)));
+    state.store(ui.ctx(), field.id);
+}
+
 /// Whether a field is shown for the first time (since it was last away):
 /// [`autofocus`] focuses it then.
 fn first_shown(ui: &egui::Ui, field: &egui::Response) -> bool {
@@ -4433,6 +4442,9 @@ pub(crate) struct NameWindow<'a> {
     pub taken: &'a str,
     /// One of the name is replaced (said as a warning), not refused.
     pub replaces: bool,
+    /// The resource being saved under another name: its own name is no
+    /// warning, and is selected as the window opens, to be typed over.
+    pub own: Option<ResKey>,
     /// The button that takes the name ("Create", "Save").
     pub button: &'a str,
 }
@@ -4468,13 +4480,16 @@ impl NameWindow<'_> {
                     place_cursor(ui, &field, naming.before().chars().count());
                 }
             }
+            if self.own.is_some() && first_shown(ui, &field) {
+                select_all(ui, &field, name.chars().count());
+            }
             autofocus(ui, &field);
             let key = mg_core::ResRef::from_str(name.trim())
                 .ok()
                 .filter(|r| !r.is_empty())
                 .map(|r| ResKey::new(r, self.restype));
             let exists = key.is_some_and(|k| module.is_some_and(|m| m.contains(&k)));
-            if exists {
+            if exists && key != self.own {
                 let color = match self.replaces {
                     true => ui.visuals().warn_fg_color,
                     false => ui.visuals().error_fg_color,
@@ -9398,5 +9413,78 @@ mod text_menu_submenu_tests {
             (open, b.as_str(), m.open.is_some(), m.swallow.is_some()),
             (false, "beeq", false, false)
         );
+    }
+}
+
+#[cfg(test)]
+mod tab_round_tests {
+    use super::*;
+
+    /// A frame of a main window's button, a dialog (a window of its own,
+    /// buttons A, B and C) and, with `after`, a button drawn behind it
+    /// after the dialog in the same frame: the focused button's text.
+    fn harness(after: bool) -> egui_kittest::Harness<'static> {
+        egui_kittest::Harness::builder().with_size(egui::vec2(600.0, 400.0)).build_ui(move |ui| {
+            let ctx = &ui.ctx().clone();
+            dialogs_begin(ctx);
+            let _ = ui.button("Main");
+            // (Its own bar, as the kit's dialogs: egui's title bar is a stop.)
+            let shown = egui::Window::new("Dialog").title_bar(false).show(ctx, |ui| {
+                for name in ["A", "B", "C"] {
+                    let _ = ui.button(name);
+                }
+            });
+            if let Some(shown) = shown {
+                escape_on(ctx, shown.response.layer_id);
+            }
+            if after {
+                egui::Area::new(egui::Id::unique("after")).fixed_pos([20.0, 300.0]).show(
+                    ctx,
+                    |ui| {
+                        let _ = ui.button("After");
+                    },
+                );
+            }
+            dialogs_end(ctx);
+        })
+    }
+
+    fn focused(h: &egui_kittest::Harness<'_>) -> String {
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        h.query(egui_kittest::kittest::by().predicate(|n| n.is_focused()))
+            .and_then(|n| n.accesskit_node().label())
+            .unwrap_or_default()
+    }
+
+    /// Tab on the dialog's last control goes round to its first, though
+    /// a focusable widget is drawn after the dialog in the same frame.
+    #[test]
+    fn tab_wraps_past_a_widget_drawn_after_the_dialog() {
+        use egui_kittest::kittest::Queryable as _;
+        for after in [false, true] {
+            let mut h = harness(after);
+            h.run();
+            h.get_by_label("C").focus();
+            h.run();
+            assert_eq!(focused(&h), "C");
+            h.key_press(egui::Key::Tab);
+            h.run();
+            h.run();
+            assert_eq!(focused(&h), "A", "after {after}: round to the dialog's first");
+        }
+    }
+
+    /// With nothing focused, Tab goes to the first control of the window
+    /// on top, a floating window not modal included (a Properties window
+    /// opened out, Tile Properties): not to the main window behind it.
+    #[test]
+    fn tab_from_nothing_goes_to_the_window_on_top() {
+        let mut h = harness(false);
+        h.run();
+        h.run();
+        assert_eq!(focused(&h), "");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert_eq!(focused(&h), "A");
     }
 }

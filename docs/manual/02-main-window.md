@@ -3,7 +3,7 @@ type: Manual Page
 title: The main window
 description: The main window - the Top Bar, the menus, Quick Open (go to a resource or a command by its name; the Command Palette is Quick Open among the commands), keyboard shortcuts, the three docks (what they hold, folding, the Right Dock's sections, the Properties panel and its states, tool sections) and how they yield in narrow and wide windows, the module tree (names, ResRefs, tags and file extensions), the Outliner (an area's start location and placed objects by kind, with the show or hide eyes; folding it to its header), tabs, editor groups, floating windows, dialogs, Escape, undo and redo, the palette and the galleries, the resource browser, the model viewer, Open in Moonglow Viewer (the right-click item, the scratch folder, and where the Viewer is found), the Bottom Dock (Problems and its filter, Search Results, the report tabs, the log), the Status Bar (switches, hints, counts and the running job), updates (the check and installing an update from the app), and screen readers and desktop agents.
 tags: [manual, window, shortcuts]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-10T02:56:45Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-12T18:24:47Z }
 ---
 
 # The main window
@@ -93,7 +93,7 @@ and the list of the hak editor.
 | Edit | Undo and Redo. Each names the step of the module that it takes. From the editor of a hak or of a 2DA, each names that editor's step instead: see Undo and redo under [Tabs and windows](#tabs-and-windows). While a script's editor has the keyboard, they are the script's own, and they say plain Undo and Redo: see [Scripts](07-scripts.md). Then Module Properties, Builder Code… ([your code](03-modules.md#your-builder-code), for a module folder or a nasher project), Claims Table… ([who holds each area](03-modules.md#claimed-areas), in a project that keeps claims), Resize Area…, Rotate Area…, Tile Heights (a submenu: Shift Height… and Flatten Tiles…), Fill Selected Tiles and Fill Selected Tiles with Copied Tiles ([filling tiles](04-areas.md#filling-tiles)), Change Tileset… ([Areas](04-areas.md)), Find Instance…, Prefabs, Edit Areas Together…, Update All Instances… ([for every blueprint](05-blueprints.md#update-instances)), Find and Replace Text…, Find References…, Advanced Search…, Convert Indentation to Tabs, and Convert Indentation to Spaces. The last two act on the script in front: see [Scripts](07-scripts.md). |
 | View | Left Dock (the Module and Resources panels), Right Dock (the Palette, Preview, and Properties panels, and also Tile Properties), Properties Panel (beside an area, its Properties pane alone), Reference Pane (beside a script, its Reference: [Scripts](07-scripts.md)), and Log. Each of these is checked while it is shown. Wrap Lines wraps the long lines of the editor in front, a script or the source of a NUI window, and is checked while it is on for that kind of editor ([Scripts](07-scripts.md#the-script-editor)). Then Copy Log, Save Log…, Clear Log, Go to Start Location, Split Editor (see [Tabs and windows](#tabs-and-windows)), Interface Size, Hide All Panels, and Reset Layout. Interface Size has Zoom In, Zoom Out, Reset Zoom, and the sizes from 90% to 300%. The size in use is checked (Options › General › Interface size). Hide All Panels says Show All Panels while the panels are hidden. |
 | Wizards | Area Wizard…, Creature Wizard…, a wizard for each other blueprint type (Door, Encounter, Item, Placeable, Sound, Store, Trigger, Waypoint), and the wizards of the plugins that are enabled. |
-| Tools | New Conversation…, Faction Editor, Journal Editor, Talk Table, 2DA File…, New Script…, New NUI Window… ([NUI Creator](18-nui-creator.md)), Palettes, Preview, Appearance Gallery, Resource Browser, Tilesets (New Tileset…, Open Tileset…), Haks (New Hak, Open Hak…, Build Hak from Folder…), Reload Resources, and Options…. |
+| Tools | New Conversation…, Faction Editor, Journal Editor, Talk Table, 2DA File…, Script Editor, New Script…, New NUI Window… ([NUI Creator](18-nui-creator.md)), Palettes, Preview, Appearance Gallery, Resource Browser, Tilesets (New Tileset…, Open Tileset…), Haks (New Hak, Open Hak…, Build Hak from Folder…), Reload Resources, and Options…. |
 | Build | Compile All Scripts, Compile Models, Build Module…, Publish to NWSync…, NWSync Content…, Verify Module, Round-Trip Check, Test Module, Test Module, Choose Character, Stop Test Server, Pack *file*, Add Left-Out Files to nasher.cfg, and Area Statistics. Stop Test Server is there while the local server of Test Module runs. Pack *file* and Add Left-Out Files to nasher.cfg are there only in a nasher project. |
 | Plugins | The commands of the plugins that you have enabled, **Panels** (the panels of the plugins, where they have any), Manage Plugins (the Plugins tab), and Install Plugin from File… ([Plugins](15-plugins.md)). The Plugins tab is a document tab in the middle. If it is open already, it is brought to the front. You close it from the menu of its tab, as you close any tab. |
 | Help | User Manual, Command Palette… ([Quick Open](#quick-open)), Check for Updates… ([Updates](#updates)), and About Moonglow Toolset. |
@@ -122,6 +122,40 @@ right-click menus, and their submenus. Turn the mouse wheel over the
 menu, or drag its scroll bar, to show more rows. When the keys mark a
 row that is out of view, the menu scrolls to show that row. Each time
 a menu opens, it shows its first rows.
+
+**Right-click menus by the keyboard.** Shift+F10, or the Menu key of
+the keyboard, opens the right-click menu of what has the keyboard. The
+menu opens under the row, not at the pointer, and its first row is
+marked. Choose a row as in the menus of the Top Bar. Escape closes the
+menu, and the keyboard goes back to what had it. The menu is the one
+that a right click on the same thing gives:
+
+- In a list that takes the arrow keys (the module tree, the Outliner, a
+  palette, the Resources list, the Prefabs list, a hak, Open Script,
+  the blueprint list of an inventory, the contents and the equipment of
+  an inventory), the menu of the row at the cursor. On the heading of a
+  group or a category, the menu of that heading.
+- In a gallery, the menu of the picture at the cursor. If the picture is
+  out of view, the gallery scrolls to it first.
+- In a table, the menu of the column heading of the cell that is
+  selected. In a conversation, the menu of the line that is selected.
+- In an area view, the menu of the selection, at the first object
+  selected. With nothing selected, the menu of the ground at the middle
+  of the view. In Select Tiles and with a tile brush, the menu of the
+  first tile selected.
+- On a control of the area's header (Fog, Paint, Grid, and the others),
+  the menu of that control.
+- In a text field, Cut, Copy, Paste, and Select All.
+
+The places that have no Tab stop have their menu only by a right click.
+Their rows are also elsewhere: the grip under the Areas group (also in
+the menu of the Areas heading), the title bar of a floating window (also
+on its buttons), the empty room under a palette and the empty part of
+the Right Dock's bar (also in the menus of the headings and of the
+tabs), and the tabs of the documents (most of their rows have keys, and the
+file's row of the module tree has Rename).
+While you type a name in Open Script, Shift+F10 opens the menu of the
+field.
 
 ## Quick Open
 
@@ -214,7 +248,7 @@ are the commands that save, build, test, show a panel, open a view or a
 tool, or give help. For example, Ctrl+S saves the module, F9 tests it,
 and F1 opens the manual. Other commands wait. These are the commands
 that change or close the module, a resource, or a tab: Undo, Redo, New,
-Open and Close Module, Import, the wizards, New Script, Close Tab and the
+Open and Close Module, Import, the wizards, Script Editor, New Script, Close Tab and the
 keys of the tabs and the panes, Reload Resources, and Clear Log. The
 commands of the plugins and of the project also wait. A menu that you
 open by its key (Alt, F10) closes Quick Open. While an input method
@@ -237,7 +271,11 @@ On macOS, Cmd takes the place of Ctrl. The keys below are the default
 keys. Where Aurora has the command, they are Aurora's keys. **Tools ›
 Options › Keyboard** changes them. It does not change Ctrl and a digit,
 and it does not change the copy, cut, and paste keys below. The menus
-show the current keys.
+show the current keys. A key that you give a command runs only the
+command, also where it would type a character, as Alt and a character
+does: the script editor and the source of a NUI window do not type it.
+A key that no command has types as before, so AltGr and a character
+still type on German and French keyboards.
 
 | Keys | Command |
 | --- | --- |
@@ -255,7 +293,7 @@ show the current keys.
 | Shift+F9 | Save the module and test it, and choose the character in the game. |
 | F1 | User Manual. |
 | Ctrl+Alt+V | New Conversation. |
-| Ctrl+Alt+S | New Script. |
+| Ctrl+Alt+S | Script Editor, on a new untitled script. |
 | Ctrl+Alt+C | Creature Wizard. |
 | Ctrl+Alt+I | Item Wizard. |
 | Ctrl+Alt+R | Reorient Camera. The camera of the area that was shown last faces north again. This is also the button under the compass of that area. |
@@ -276,7 +314,7 @@ show the current keys.
 | Ctrl+Shift+P | Command Palette (Quick Open among the commands). |
 | Delete | If you reached the contents of an inventory by Tab or by a click, Delete removes the items that are selected, in one step. On the equipment of a creature, it unequips the slot at the cursor ([Blueprints](05-blueprints.md#creatures)). |
 | Space | If you reached the page of items of a store by Tab or by a click, Space turns the Infinite of the selected items on or off. In a list of check boxes (feats, spells), Space ticks the row at the cursor of the list. |
-| Shift+F10 | Open the right-click menu of the row or field that has the keyboard. For a row of an inventory, the menu opens under the row. |
+| Shift+F10, the Menu key | Open the right-click menu of what has the keyboard: the row at the cursor of a list, the module tree, a palette or a gallery, the selection of an area view, or a field ([Menus](#menus)). |
 | Tab, Shift+Tab | Go to the next or the previous control. A list is one stop, and you reach its rows with the arrows. In a dialog or a wizard on top (also a tool window), Tab goes round: after the last control it goes to the first, and Shift+Tab goes the other way. If nothing is chosen, Tab goes to the first control of the dialog. |
 
 **Copy, cut, and paste** have two keys each. One is the usual key. The
@@ -343,7 +381,8 @@ them.
 
 The palette comes with each module, in the Right Dock. At first it is
 320 points wide. In a window under 1400 points, it is 280 points wide,
-and in a window 2560 points wide or wider, it is 741 points wide: see
+and in a window 2560 points wide or wider, it is 741 points wide. In
+every window, drag its left edge to make it wider: see
 [Narrow and wide windows](#narrow-and-wide-windows).
 
 The docks follow the tab you work in. The Right Dock holds the panels of
@@ -506,13 +545,12 @@ the size of a dock, Moonglow draws the dock smaller:
 - A side dock is at most two fifths of the window. It leaves the middle
   490 points, where the window has them.
 - The log is at most half the height of the window.
-- The Right Dock is 280 points in a window under 1400 points.
 - In the narrowest windows, a dock is narrower than that, so that it
   stays inside the window.
 
 When the window is large again, the dock is as large again. Only a drag
-of the dock's edge changes the size that the dock keeps. In a window
-under 1400 points, you cannot drag the edge of the Right Dock.
+of the dock's edge changes the size that the dock keeps. You can drag
+the edge of each dock in a window of any width.
 
 **View › Reset Layout** puts the window back as Moonglow first opens it.
 The Left and Right Docks are unfolded, at their first widths, and the log
@@ -537,8 +575,10 @@ them when the window is wide again. A narrow window writes none of them.
   stays so while the window is under 1500 points. From 1500 points, the
   dock is as you left it yourself: unfolded, or folded if you folded it.
   So if the window becomes narrow again, the dock folds again.
-- Under **1400** points, the Right Dock is 280 points wide, whatever
-  width you gave it. The width that you gave comes back in a wider window.
+- Under **1400** points, the Right Dock is 280 points wide until you
+  drag its edge. If you made it wider, it keeps that width, up to two
+  fifths of the window. A name too long for the palette shows in full
+  when you put the pointer on its row.
   The Status Bar also gives way, as [The Status Bar](#the-status-bar)
   says.
 - Under **1300** points, Compile, Verify, and Test Module lose their
@@ -2242,9 +2282,12 @@ is empty, and the switches of the Status Bar choose the panel.
 **Problems** lists what each source of findings found last, each under
 its name, with errors first. The findings of a source replace what the
 source found before. The sources are the **Check** of a tileset (see
-[Making tilesets](04-areas.md#making-tilesets)), **Build Module**, and
-**Verify Module** (see [Build and test](09-build-and-test.md)). A click
-on the place of a finding goes there.
+[Making tilesets](04-areas.md#making-tilesets)), **Build Module**,
+**Verify Module** (see [Build and test](09-build-and-test.md)), and
+**nasher Sources**, the files that a
+[nasher project](03-modules.md#nasher-projects-version-control) leaves
+out. A click on the place of a finding goes there. A file under **nasher
+Sources** has no place to go to.
 
 - A click chooses a row. The arrow keys, Page Up, Page Down, Home, and
   End move the choice. Enter or a double click goes to the row.

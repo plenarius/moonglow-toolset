@@ -3,7 +3,6 @@
 //! Inventory… dialog: equipment slots and the backpack).
 
 use mg_uikit::Controls as _;
-use mg_uikit::PopupMenu as _;
 use mg_uikit::scrolling::NestedScroll as _;
 use std::sync::Arc;
 
@@ -354,7 +353,7 @@ pub(super) fn feats(f: &mut Form<'_>, ui: &mut Ui) {
                 }
             }
         });
-        keys.end(ui, out.inner_rect);
+        keys.end(ui, if in_panel_scroll { crate::list_keys::taken(&out) } else { out.inner_rect });
     };
     let assigned_part = |ui: &mut Ui| {
         ui.strong("Assigned");
@@ -675,8 +674,10 @@ fn spell_choose_column(
     let keys_id = egui::Id::unique(("utc-spell-keys", key, which));
     let mut keys = crate::list_keys::CheckKeys::begin(ui, keys_id, "Spells", &rows);
     let space = keys.space();
+    let mut drawn = 0..0;
     let out = mg_uikit::show_rows_nested(area, ui, shown.len(), |ui, range| {
         keys.scroll(ui, &range);
+        drawn = range.clone();
         for pos in range {
             let &(row, ref name, l) = &spells[shown[pos]];
             let (rect, _) =
@@ -714,7 +715,15 @@ fn spell_choose_column(
             });
         }
     });
-    keys.end(ui, out.inner_rect);
+    // Space on the cursor's row scrolled out of view (by the wheel): the
+    // row's cell run unseen, so that it acts as it does where it is drawn.
+    if let Some(pos) = space.filter(|p| !drawn.contains(p) && *p < shown.len()) {
+        let &(row, ref name, l) = &spells[shown[pos]];
+        let cast = if prepares { l + raised } else { l };
+        let mut unseen = ui.new_child(egui::UiBuilder::new().invisible());
+        cell(&mut unseen, &SpellRow { pos, row, l, cast, space }, name);
+    }
+    keys.end(ui, if in_panel_scroll { crate::list_keys::taken(&out) } else { out.inner_rect });
 }
 
 /// The column of what the class has: its heading, and `add` in a scroll
@@ -1637,7 +1646,27 @@ pub(super) fn special_abilities(f: &mut Form<'_>, ui: &mut Ui) {
             let texts: Vec<&str> = shown.iter().map(|&i| names[i].text.as_str()).collect();
             let keys_id = egui::Id::unique(("utc-special-keys", key));
             let mut keys = crate::list_keys::CheckKeys::begin(ui, keys_id, "Abilities", &texts);
-            let space = keys.space();
+            // A use more of the spell `row` on each, at its own level.
+            let add_use = |row: usize| {
+                let mut out = lists::Outcome::default();
+                for t in targets.iter() {
+                    let mut s = Struct::new(SPECIAL_ID);
+                    s.set("Spell", Value::Word(row as u16));
+                    let level = creature_level(&t.at).min(255) as u8;
+                    s.set("SpellCasterLevel", Value::Byte(level));
+                    s.set("SpellFlags", Value::Byte(1));
+                    let at = t.list("SpecAbilityList").len();
+                    let list = "SpecAbilityList";
+                    out.edits.push(insert(t.key, t.path.clone(), list, at, s));
+                    out.changed += 1;
+                }
+                ("Add special ability", out, "Added to")
+            };
+            // (Space acts on the cursor's row whether or not it is drawn:
+            // the wheel may have scrolled it out of view.)
+            if let Some(c) = keys.space().and_then(|p| shown.get(p)).map(|&i| &names[i]) {
+                change = Some(add_use(c.row));
+            }
             let out = mg_uikit::show_rows_nested(area, ui, shown.len(), |ui, range| {
                 keys.scroll(ui, &range);
                 for (pos, &idx) in range.clone().zip(&shown[range]) {
@@ -1646,27 +1675,12 @@ pub(super) fn special_abilities(f: &mut Form<'_>, ui: &mut Ui) {
                     let r = r.on_hover_text("Add a use of it");
                     keys.row(ui, pos, &r);
                     let game = described_by.as_deref();
-                    if described(r, game, "spells", "SpellDesc", c.row).clicked()
-                        || space == Some(pos)
-                    {
-                        // A use more on each, at its own level.
-                        let mut out = lists::Outcome::default();
-                        for t in targets.iter() {
-                            let mut s = Struct::new(SPECIAL_ID);
-                            s.set("Spell", Value::Word(c.row as u16));
-                            let level = creature_level(&t.at).min(255) as u8;
-                            s.set("SpellCasterLevel", Value::Byte(level));
-                            s.set("SpellFlags", Value::Byte(1));
-                            let at = t.list("SpecAbilityList").len();
-                            let list = "SpecAbilityList";
-                            out.edits.push(insert(t.key, t.path.clone(), list, at, s));
-                            out.changed += 1;
-                        }
-                        change = Some(("Add special ability", out, "Added to"));
+                    if described(r, game, "spells", "SpellDesc", c.row).clicked() {
+                        change = Some(add_use(c.row));
                     }
                 }
             });
-            keys.end(ui, out.inner_rect);
+            keys.end(ui, crate::list_keys::taken(&out));
         } else {
             // As the game has them: so many uses of a spell at a caster
             // level (the file keeps an entry for each use).
@@ -1989,7 +2003,7 @@ struct OptionsOut {
     open: Option<(&'static str, usize)>,
 }
 
-/// Aurora's Options for the items selected: Selected Item, Dropable and
+/// Aurora's Options for the items selected: the item selected, Dropable and
 /// Pickpocketable (always there; grayed while nothing is selected, as in
 /// Aurora; mixed where the items differ), and for one item Equip or To
 /// Backpack, and Properties.
@@ -2005,10 +2019,10 @@ fn item_options(
         ui.set_width(ui.available_width());
         crate::widgets::section_heading(ui, "Options");
         let what = match picked {
-            [] => "Selected Item: none (click an item; Ctrl+click adds one, Shift+click a range)"
+            [] => "Selected item: none. Click an item. Ctrl+click adds one, Shift+click a range."
                 .to_string(),
-            [(_, _, e)] => format!("Selected Item: {}", f.entry_name(e, names)),
-            many => format!("Selected Items: {}", many.len()),
+            [(_, _, e)] => format!("Selected item: {}", f.entry_name(e, names)),
+            many => format!("Selected items: {}", many.len()),
         };
         ui.add(egui::Label::new(what).wrap());
         ui.horizontal_wrapped(|ui| {
@@ -2351,7 +2365,7 @@ pub(super) fn inventory(f: &mut Form<'_>, ui: &mut Ui) {
                 if keyed.is_some() {
                     cursor = keyed;
                 }
-                let menu_keyed = owns && crate::row_copy::menu_key(ui);
+                let menu_keyed = owns && keys.menu();
                 let deleted = owns
                     && ui.input_mut(|i| {
                         i.modifiers.is_none()
@@ -2420,76 +2434,66 @@ pub(super) fn inventory(f: &mut Form<'_>, ui: &mut Ui) {
                                     more,
                                 });
                             }
-                            let keyed_open = (menu_keyed && cursor == Some(n))
-                                .then_some(egui::SetOpenCommand::Bool(true));
-                            // (egui's own opening, by a right click, kept
-                            // where Shift+F10 was not pressed.)
-                            // (Under the row while it stays open, with no
-                            // pointer to hang from.)
-                            let mut menu = egui::Popup::context_menu(&r);
-                            let at_id = r.id.with("keyed-menu-at");
-                            if keyed_open.is_some() {
-                                ui.data_mut(|d| d.insert_temp(at_id, r.rect.left_bottom()));
-                                menu = menu.open_memory(keyed_open);
-                            } else if r.secondary_clicked() {
-                                ui.data_mut(|d| d.remove::<egui::Pos2>(at_id));
-                            }
-                            if let Some(at) = ui.data(|d| d.get_temp::<egui::Pos2>(at_id)) {
-                                menu = menu.at_position(at);
-                            }
-                            menu.style(mg_uikit::menu_style).show_menu(|ui| {
-                                menu::menu_groups(ui, |ui, group| match group {
-                                    MenuGroup::Open => {
-                                        let found = names.contains_key(&resref);
-                                        if inventory::find_in_palette_button(ui, found) {
-                                            find = Some(resref);
+                            // (Opened by Shift+F10 or the Menu key as by a
+                            // right click: the kit's rule, its first row given
+                            // the keys.)
+                            mg_uikit::context_menu_keyed(
+                                &r,
+                                menu_keyed && cursor == Some(n),
+                                |ui| {
+                                    menu::menu_groups(ui, |ui, group| match group {
+                                        MenuGroup::Open => {
+                                            let found = names.contains_key(&resref);
+                                            if inventory::find_in_palette_button(ui, found) {
+                                                find = Some(resref);
+                                                ui.close();
+                                            }
+                                        }
+                                        MenuGroup::Edit => {
+                                            if ui.button("To Backpack").clicked() {
+                                                stow = Some((i, resref));
+                                                ui.close();
+                                            }
+                                        }
+                                        MenuGroup::Clipboard => {
+                                            if ui.button(menu::labels::CUT).clicked() {
+                                                cut = Some(i);
+                                                ui.close();
+                                            }
+                                            if ui.button(menu::labels::COPY).clicked() {
+                                                copy = Some(i);
+                                                ui.close();
+                                            }
+                                        }
+                                        MenuGroup::Delete => {
+                                            // (The slots read Delete alone: no
+                                            // Cut or Copy by key.)
+                                            let delete = crate::keys::shown(
+                                                &egui::KeyboardShortcut::new(
+                                                    egui::Modifiers::NONE,
+                                                    egui::Key::Delete,
+                                                ),
+                                                ui.ctx().os() == egui::os::OperatingSystem::Mac,
+                                            );
+                                            if menu::keyed(ui, "Remove", &delete).clicked() {
+                                                unequip = Some(i);
+                                                ui.close();
+                                            }
+                                        }
+                                        // (Last, as in Aurora's menus.)
+                                        MenuGroup::Properties
+                                            if ui
+                                                .button(menu::labels::PROPERTIES)
+                                                .on_hover_text(inventory::PROPERTIES_TIP)
+                                                .clicked() =>
+                                        {
+                                            open = Some(("Equip_ItemList", i));
                                             ui.close();
                                         }
-                                    }
-                                    MenuGroup::Edit => {
-                                        if ui.button("To Backpack").clicked() {
-                                            stow = Some((i, resref));
-                                            ui.close();
-                                        }
-                                    }
-                                    MenuGroup::Clipboard => {
-                                        if ui.button(menu::labels::CUT).clicked() {
-                                            cut = Some(i);
-                                            ui.close();
-                                        }
-                                        if ui.button(menu::labels::COPY).clicked() {
-                                            copy = Some(i);
-                                            ui.close();
-                                        }
-                                    }
-                                    MenuGroup::Delete => {
-                                        // (The slots read Delete alone: no
-                                        // Cut or Copy by key.)
-                                        let delete = crate::keys::shown(
-                                            &egui::KeyboardShortcut::new(
-                                                egui::Modifiers::NONE,
-                                                egui::Key::Delete,
-                                            ),
-                                            ui.ctx().os() == egui::os::OperatingSystem::Mac,
-                                        );
-                                        if menu::keyed(ui, "Remove", &delete).clicked() {
-                                            unequip = Some(i);
-                                            ui.close();
-                                        }
-                                    }
-                                    // (Last, as in Aurora's menus.)
-                                    MenuGroup::Properties
-                                        if ui
-                                            .button(menu::labels::PROPERTIES)
-                                            .on_hover_text(inventory::PROPERTIES_TIP)
-                                            .clicked() =>
-                                    {
-                                        open = Some(("Equip_ItemList", i));
-                                        ui.close();
-                                    }
-                                    _ => {}
-                                });
-                            });
+                                        _ => {}
+                                    });
+                                },
+                            );
                         }
                         if equip_here {
                             equip = Some(bit);

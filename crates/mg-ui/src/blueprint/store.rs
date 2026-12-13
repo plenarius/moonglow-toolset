@@ -267,8 +267,17 @@ fn inventory(f: &mut Form<'_>, ui: &mut Ui) {
     if let Some(page) = add_items(f, incoming) {
         shown = page;
     }
+    // (One step for each action: edits of one frame under one name, as
+    // Space's Infinite on several rows, undo together.)
+    let mut steps: Vec<(&str, Vec<Edit>)> = Vec::new();
     for (what, edit) in edits {
-        f.app.actions.push(Action::Apply(Command::new(what, vec![edit])));
+        match steps.last_mut() {
+            Some((last, step)) if *last == what => step.push(edit),
+            _ => steps.push((what, vec![edit])),
+        }
+    }
+    for (what, step) in steps {
+        f.app.actions.push(Action::Apply(Command::new(what, step)));
     }
     ui.data_mut(|d| d.insert_temp(shown_id, shown));
 }
@@ -341,7 +350,7 @@ fn base_items_picker(
             &names,
             at,
             Some(&find.response),
-            Some(area),
+            Some((area, spec.in_panel_scroll)),
         );
         if let Some(c) = picked.to.and_then(|i| shown.get(i)) {
             *left = Some(c.row as i64);
@@ -447,7 +456,7 @@ fn restrictions(f: &mut Form<'_>, ui: &mut Ui) {
                 &names,
                 at,
                 None,
-                Some(area),
+                Some((area, in_panel_scroll)),
             );
             if let Some(r) = picked.to.and_then(|i| current.get(i)) {
                 right = Some(*r);
@@ -633,7 +642,10 @@ fn restrictions_together(f: &mut Form<'_>, ui: &mut Ui) {
                         });
                     }
                 });
-            keys.end(ui, out.inner_rect);
+            keys.end(
+                ui,
+                if in_panel_scroll { crate::list_keys::taken(&out) } else { out.inner_rect },
+            );
         });
     });
     if let Some(row) = add.or(give) {

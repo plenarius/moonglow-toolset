@@ -1288,6 +1288,183 @@ fn deleting_conversation_lines_by_key_menu_and_button() {
     }
 }
 
+/// The Save Conversation As window.
+fn save_as_window<'h>(h: &'h Harness<'_, Moonglow>) -> egui_kittest::Node<'h> {
+    h.get_all_by_label("Save Conversation As")
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Window)
+        .expect("the window")
+}
+
+/// Types over what the window's name field holds.
+fn name_it(h: &mut Harness<'_, Moonglow>, typed: &str) {
+    save_as_window(h)
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .find(|n| n.accesskit_node().label().as_deref() != Some("Quick Open"))
+        .unwrap()
+        .type_text(typed);
+    h.run_steps(2);
+}
+
+/// [`name_it`], then the window's button `press`.
+pub(crate) fn save_as(h: &mut Harness<'_, Moonglow>, typed: &str, press: &str) {
+    name_it(h, typed);
+    save_as_window(h).get_by_label(press).click();
+    settle(h);
+}
+
+/// The conversation editor open on `key`, and on no other of `others`.
+#[track_caller]
+fn editor_on(h: &Harness<'_, Moonglow>, key: ResKey, others: &[ResKey]) {
+    assert!(h.state().dock.find_tab(&Tab::Dialog(key)).is_some(), "the editor's on {key}");
+    for other in others {
+        assert!(h.state().dock.find_tab(&Tab::Dialog(*other)).is_none(), "not on {other}");
+    }
+}
+
+fn undo_redo(h: &mut Harness<'_, Moonglow>, action: mg_ui::Action) {
+    h.state_mut().actions.push(action);
+    settle(h);
+}
+
+/// Save As writes the conversation as edited under the new name, which the
+/// editor goes on with, and sets the original back as its window found it,
+/// in one Undo step (Aurora's Save As; a builder's request).
+#[test]
+fn save_conversation_as_copies_what_is_edited_and_leaves_the_original() {
+    let (mut h, key) = dialog_from_tree("ui-dialog-save-as", &branching_dialog());
+    let before = module_gff(&mut h, "talk", ResType::DLG).unwrap();
+    delete_line(&mut h, key, "Farewell. [END DIALOGUE]", 0, DeleteBy::Key);
+    let edited = dialog_lines(&mut h, key);
+    assert_ne!(edited, BRANCHING);
+    dialog_click(&mut h, "Save As…");
+    // (Cut to a ResRef as Aurora's: lower case, no spaces, 16.)
+    save_as(&mut h, "Talk Copy of the long name", "Save");
+    let copy = ResKey::parse("talkcopyofthelon", ResType::DLG).unwrap();
+    assert!(h.state().dock.find_tab(&Tab::Dialog(copy)).is_some(), "the editor's on the copy");
+    assert!(h.state().dock.find_tab(&Tab::Dialog(key)).is_none());
+    assert_eq!(dialog_lines(&mut h, copy), edited);
+    assert_eq!(dialog_lines(&mut h, key), BRANCHING);
+    assert_eq!(module_gff(&mut h, "talk", ResType::DLG).unwrap(), before);
+    // One Undo step: the copy gone, the original edited again, and the
+    // editor back on it; Redo takes it to the copy again.
+    undo_redo(&mut h, mg_ui::Action::Undo);
+    assert!(module_gff(&mut h, "talkcopyofthelon", ResType::DLG).is_none());
+    editor_on(&h, key, &[copy]);
+    assert_eq!(dialog_lines(&mut h, key), edited);
+    undo_redo(&mut h, mg_ui::Action::Redo);
+    editor_on(&h, copy, &[key]);
+    assert_eq!(dialog_lines(&mut h, copy), edited);
+    assert_eq!(dialog_lines(&mut h, key), BRANCHING);
+    // Back on the original, its Cancel is what it was before Save As.
+    undo_redo(&mut h, mg_ui::Action::Undo);
+    h.get_by_label(mg_ui::dialog_view::CONVERSATION_HEADER).get_by_label("Cancel").click();
+    settle(&mut h);
+    assert!(h.state().dock.find_tab(&Tab::Dialog(key)).is_none());
+    assert_eq!(dialog_lines(&mut h, key), BRANCHING);
+}
+
+/// The copy's own window has nothing to take back: its Cancel leaves it.
+/// Undone with its editor closed and the original opened again, the
+/// copy's is closed and the original's is left alone by Redo.
+#[test]
+fn save_conversation_as_and_the_editors_closed_or_opened_again() {
+    let (mut h, key) = dialog_from_tree("ui-dialog-save-as-reopen", &branching_dialog());
+    let copy = ResKey::parse("copy", ResType::DLG).unwrap();
+    delete_line(&mut h, key, "Farewell. [END DIALOGUE]", 0, DeleteBy::Key);
+    let edited = dialog_lines(&mut h, key);
+    dialog_click(&mut h, "Save As…");
+    save_as(&mut h, "copy", "Save");
+    h.state_mut().actions.push(mg_ui::Action::OpenTab(Tab::Dialog(key)));
+    settle(&mut h);
+    undo_redo(&mut h, mg_ui::Action::Undo);
+    editor_on(&h, key, &[copy]);
+    undo_redo(&mut h, mg_ui::Action::Redo);
+    editor_on(&h, key, &[copy]);
+    h.state_mut().actions.push(mg_ui::Action::CloseTab(Tab::Dialog(key)));
+    h.state_mut().actions.push(mg_ui::Action::OpenTab(Tab::Dialog(copy)));
+    settle(&mut h);
+    h.get_by_label(mg_ui::dialog_view::CONVERSATION_HEADER).get_by_label("Cancel").click();
+    settle(&mut h);
+    assert_eq!(dialog_lines(&mut h, copy), edited);
+}
+
+/// A conversation only looked at (one of the game's) saved under another
+/// name is the module's, edited there; Undo goes back to looking at it.
+#[test]
+fn save_conversation_as_from_one_only_looked_at() {
+    let (mut h, _) = dialog_from_tree("ui-dialog-save-as-viewed", &branching_dialog());
+    h.state_mut()
+        .actions
+        .push(mg_ui::Action::CloseTab(Tab::Dialog(ResKey::parse("talk", ResType::DLG).unwrap())));
+    settle(&mut h);
+    let game = ResKey::parse("game_talk", ResType::DLG).unwrap();
+    let copy = ResKey::parse("mine", ResType::DLG).unwrap();
+    h.state_mut().ws.as_mut().unwrap().view(game, branching_dialog());
+    h.state_mut().actions.push(mg_ui::Action::OpenTab(Tab::Dialog(game)));
+    settle(&mut h);
+    dialog_click(&mut h, "Save As…");
+    save_as(&mut h, "mine", "Save");
+    editor_on(&h, copy, &[game]);
+    assert_eq!(dialog_lines(&mut h, copy), BRANCHING);
+    assert!(!h.state().ws.as_ref().unwrap().module.contains(&game), "the game's not taken");
+    delete_line(&mut h, copy, "Farewell. [END DIALOGUE]", 0, DeleteBy::Key);
+    undo_redo(&mut h, mg_ui::Action::Undo);
+    undo_redo(&mut h, mg_ui::Action::Undo);
+    editor_on(&h, game, &[copy]);
+    assert_eq!(dialog_lines(&mut h, game), BRANCHING);
+    assert!(module_gff(&mut h, "mine", ResType::DLG).is_none());
+}
+
+/// With the module saved while the window is open, the original is left
+/// as saved, not as the window found it.
+#[test]
+fn save_conversation_as_leaves_the_original_as_the_module_was_saved() {
+    let (mut h, key) = dialog_from_tree("ui-dialog-save-as-saved", &branching_dialog());
+    delete_line(&mut h, key, "Farewell. [END DIALOGUE]", 0, DeleteBy::Key);
+    let saved = dialog_lines(&mut h, key);
+    h.state_mut().actions.push(mg_ui::Action::Save);
+    settle(&mut h);
+    delete_line(&mut h, key, "Bye. [END DIALOGUE]", 0, DeleteBy::Key);
+    let edited = dialog_lines(&mut h, key);
+    dialog_click(&mut h, "Save As…");
+    save_as(&mut h, "copy", "Save");
+    let copy = ResKey::parse("copy", ResType::DLG).unwrap();
+    assert_eq!(dialog_lines(&mut h, copy), edited);
+    assert_eq!(dialog_lines(&mut h, key), saved);
+}
+
+/// Save As a name the module has says it is replaced, and replaces it; a
+/// name of nothing is refused; its own name, or Cancel, changes nothing.
+#[test]
+fn save_conversation_as_over_another_and_refused_names() {
+    let (mut h, key) = dialog_from_tree("ui-dialog-save-as-taken", &branching_dialog());
+    let other = ResKey::parse("other", ResType::DLG).unwrap();
+    let data = mg_module::dialog::new_dialog().to_bytes().unwrap();
+    let edit = mg_edit::Edit::SetResource { key: other, data: Some(data) };
+    h.state_mut().actions.push(mg_ui::Action::Apply(mg_edit::Command::new("Other", vec![edit])));
+    settle(&mut h);
+    let taken = "The module has a conversation of this name; it will be replaced.";
+    dialog_click(&mut h, "Save As…");
+    assert!(h.query_by_label(taken).is_none(), "its own name is not another's");
+    save_as(&mut h, "talk", "Save");
+    assert_eq!(dialog_lines(&mut h, key), BRANCHING);
+    dialog_click(&mut h, "Save As…");
+    save_as(&mut h, "!! ??", "Save");
+    assert!(h.query_by_label("Save Conversation As").is_some(), "Save refused: no name");
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(h.query_by_label("Save Conversation As").is_none());
+    assert!(dialog_lines(&mut h, other).is_empty());
+    dialog_click(&mut h, "Save As…");
+    name_it(&mut h, "other");
+    assert!(h.query_by_label(taken).is_some(), "said before it is replaced");
+    save_as_window(&h).get_by_label("Save").click();
+    settle(&mut h);
+    assert_eq!(dialog_lines(&mut h, other), BRANCHING);
+    assert_eq!(dialog_lines(&mut h, key), BRANCHING);
+    assert!(h.state().dock.find_tab(&Tab::Dialog(other)).is_some());
+}
+
 /// Deleting lines one after another as the lines left are numbered anew,
 /// down to the last; a selection the tree no longer has (redone under it)
 /// is let go; Delete with nothing selected does nothing.
@@ -2989,4 +3166,52 @@ fn the_tree_without_a_screen_reader_reveals_and_chooses_its_rows() {
     // Back up the tree: a line above the rows in sight revealed too.
     reveal(&mut h, 20);
     h.ctx.enable_accesskit();
+}
+
+/// The conversation tree with the keys: the context menu's key opens the
+/// selected line's menu, the rows a right click gives, its first row with
+/// the keyboard; Escape closes it and the arrows are the tree's again.
+#[test]
+fn the_context_menu_s_key_opens_the_selected_line_s_menu() {
+    use crate::menu_groups::{focused_label, press_menu_key};
+    use mg_module::dialog::{Kind, Parent, add_node, new_dialog};
+    let dir = mg_testkit::scratch_dir("ui-dialog-menu-key");
+    let path = sample_module(&dir);
+    let key = ResKey::parse("talk", ResType::DLG).unwrap();
+    let mut g = new_dialog();
+    let hello = add_node(&mut g, Parent::Root, "Hello there.");
+    add_node(&mut g, Parent::Node(Kind::Entry, hello), "Who are you?");
+    add_node(&mut g, Parent::Root, "Go away.");
+    let mut m = Module::open(&path).unwrap();
+    m.set_gff(key, &g).unwrap();
+    m.save().unwrap();
+    let mut app = app_with(Vec::new());
+    app.open_module(&path);
+    app.actions.push(mg_ui::Action::OpenTab(Tab::Dialog(key)));
+    let mut h = harness(app, 1200.0, 800.0);
+    settle(&mut h);
+    let at = h.get_by_label("[OWNER] - Hello there.").rect().center();
+    crate::menu_groups::right_click_at(&mut h, at);
+    let clicked = menu_items(&h, "Delete Delete");
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    let selected = |h: &Harness<'_, Moonglow>| h.state().dialog_views[&key].selected;
+    let first = mg_ui::dialog_view::Row { parent: Parent::Root, pos: 0 };
+    for menu in [false, true] {
+        h.get_by_label("[OWNER] - Hello there.").click();
+        settle(&mut h);
+        assert_eq!(selected(&h), Some(first));
+        press_menu_key(&mut h, menu);
+        assert_eq!(menu_items(&h, "Delete Delete"), clicked, "menu key {menu}");
+        assert_eq!(focused_label(&h).as_deref(), Some(clicked[0].as_str()), "its first row");
+        h.key_press(egui::Key::ArrowDown);
+        settle(&mut h);
+        assert_eq!(selected(&h), Some(first), "Down in the menu is the menu's");
+        h.key_press(egui::Key::Escape);
+        settle(&mut h);
+        assert!(h.query_all_by_label("Delete Delete").next().is_none(), "closed");
+        h.key_press(egui::Key::ArrowDown);
+        settle(&mut h);
+        assert_ne!(selected(&h), Some(first), "the tree's keys again");
+    }
 }

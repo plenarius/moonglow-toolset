@@ -187,6 +187,15 @@ pub trait NestedScroll {
         add: impl FnOnce(&mut egui::Ui) -> R,
     ) -> egui::scroll_area::ScrollAreaOutput<R>;
 
+    /// A vertical list inside a scrolling column. At the list's limit,
+    /// let the column reveal the clipped edge in the wheel's direction.
+    /// Once that edge is visible, keep the wheel as in [`Self::show_nested`].
+    fn show_nested_in_column<R>(
+        self,
+        ui: &mut egui::Ui,
+        add: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> egui::scroll_area::ScrollAreaOutput<R>;
+
     /// [`NestedScroll::show_nested`] for an area that scrolls both ways
     /// (`ScrollArea::both`): it keeps the wheel on both axes.
     fn show_nested_both<R>(
@@ -211,8 +220,28 @@ impl NestedScroll for egui::ScrollArea {
         ui: &mut egui::Ui,
         add: impl FnOnce(&mut egui::Ui) -> R,
     ) -> egui::scroll_area::ScrollAreaOutput<R> {
+        let area = self.clone();
         let out = self.show(ui, add);
-        keep_wheel(ui, &out, egui::Vec2b::new(false, true));
+        keep_wheel_of(&area, ui, &out, egui::Vec2b::new(false, true));
+        out
+    }
+
+    fn show_nested_in_column<R>(
+        self,
+        ui: &mut egui::Ui,
+        add: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> egui::scroll_area::ScrollAreaOutput<R> {
+        let area = self.clone();
+        let out = self.show(ui, add);
+        // egui consumes the wheel while the list can move. Only the
+        // remaining delta can reach the column that clips the list.
+        let clip = ui.clip_rect();
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+        let reveal = (wheel < 0.0 && out.inner_rect.bottom() > clip.bottom() + 0.5)
+            || (wheel > 0.0 && out.inner_rect.top() < clip.top() - 0.5);
+        if !reveal {
+            keep_wheel_of(&area, ui, &out, egui::Vec2b::new(false, true));
+        }
         out
     }
 
@@ -221,8 +250,9 @@ impl NestedScroll for egui::ScrollArea {
         ui: &mut egui::Ui,
         add: impl FnOnce(&mut egui::Ui) -> R,
     ) -> egui::scroll_area::ScrollAreaOutput<R> {
+        let area = self.clone();
         let out = self.show(ui, add);
-        keep_wheel(ui, &out, egui::Vec2b::new(true, true));
+        keep_wheel_of(&area, ui, &out, egui::Vec2b::new(true, true));
         out
     }
 
@@ -233,8 +263,9 @@ impl NestedScroll for egui::ScrollArea {
         total: usize,
         add: impl FnOnce(&mut egui::Ui, std::ops::Range<usize>) -> R,
     ) -> egui::scroll_area::ScrollAreaOutput<R> {
+        let area = self.clone();
         let out = self.show_rows(ui, row_height, total, add);
-        keep_wheel(ui, &out, egui::Vec2b::new(false, true));
+        keep_wheel_of(&area, ui, &out, egui::Vec2b::new(false, true));
         out
     }
 }
@@ -247,18 +278,55 @@ impl NestedScroll for egui::ScrollArea {
 /// scroll round it does not move. Run after the inner scroll, before the
 /// outer one reads the wheel (an outer `ScrollArea` reads it at its end,
 /// after its contents).
+///
+/// A scroll drawn in a disabled `ui` does not take the wheel, so nothing is
+/// taken over it. For one whose `scroll_source` may leave the wheel off,
+/// use [`keep_wheel_of`] (or [`NestedScroll`]), which also reads that.
 pub fn keep_wheel<R>(
     ui: &egui::Ui,
     out: &egui::scroll_area::ScrollAreaOutput<R>,
     axes: egui::Vec2b,
 ) {
-    if !ui.rect_contains_pointer(out.inner_rect) {
+    keep_wheel_where(ui, out, axes, || true);
+}
+
+/// [`keep_wheel`] for the scroll `area` that drew `out` (a copy taken
+/// before its `show`): nothing is taken where its `scroll_source` leaves
+/// the mouse wheel off, since it never scrolls by the wheel.
+pub fn keep_wheel_of<R>(
+    area: &egui::ScrollArea,
+    ui: &egui::Ui,
+    out: &egui::scroll_area::ScrollAreaOutput<R>,
+    axes: egui::Vec2b,
+) {
+    keep_wheel_where(ui, out, axes, || takes_wheel(area));
+}
+
+/// Whether `area` scrolls by the mouse wheel. egui keeps its
+/// `scroll_source` private, so it is read from its `Debug` text (a test
+/// pins the reading, `a_list_without_the_wheel_passes_it_on`). Asked only
+/// where the wheel would be taken, not every frame.
+fn takes_wheel(area: &egui::ScrollArea) -> bool {
+    !format!("{area:?}").contains("mouse_wheel: false")
+}
+
+fn keep_wheel_where<R>(
+    ui: &egui::Ui,
+    out: &egui::scroll_area::ScrollAreaOutput<R>,
+    axes: egui::Vec2b,
+    takes_wheel: impl FnOnce() -> bool,
+) {
+    if !ui.is_enabled() || !ui.rect_contains_pointer(out.inner_rect) {
         return;
     }
     let view = out.inner_rect.size();
     let more =
         [axes.x && out.content_size.x > view.x + 0.5, axes.y && out.content_size.y > view.y + 0.5];
     if !more[0] && !more[1] {
+        return;
+    }
+    let wheel = ui.input(|i| i.smooth_scroll_delta);
+    if (0..2).all(|d| !more[d] || wheel[d] == 0.0) || !takes_wheel() {
         return;
     }
     ui.ctx().input_mut(|i| {
@@ -451,6 +519,21 @@ mod tests {
     /// An outer scroll round an inner one, the wheel over the inner one
     /// (60 notches down): the outer's offset after them, and the inner's.
     fn wheel_over_inner(rows: usize) -> (f32, f32) {
+        wheel_over(rows, Inner::Plain)
+    }
+
+    /// How the inner scroll of [`wheel_over`] takes the wheel.
+    #[derive(Clone, Copy)]
+    enum Inner {
+        Plain,
+        Column,
+        /// Drawn in a disabled `Ui`: it does not scroll.
+        Disabled,
+        /// Its `scroll_source` leaves the mouse wheel off.
+        WheelOff,
+    }
+
+    fn wheel_over(rows: usize, how: Inner) -> (f32, f32) {
         use egui_kittest::kittest::Queryable as _;
         let outer = std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0)));
         let kept = outer.clone();
@@ -458,15 +541,26 @@ mod tests {
             move |ui| {
                 let out = egui::ScrollArea::vertical().id_salt("outer").show(ui, |ui| {
                     ui.label("over");
-                    let inner = egui::ScrollArea::vertical()
+                    let mut area = egui::ScrollArea::vertical()
                         .id_salt("inner")
                         .max_height(120.0)
-                        .min_scrolled_height(120.0)
-                        .show_nested(ui, |ui| {
-                            for i in 0..rows {
-                                ui.label(format!("row {i}"));
+                        .min_scrolled_height(120.0);
+                    if let Inner::WheelOff = how {
+                        area = area.scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR);
+                    }
+                    let inner = ui
+                        .add_enabled_ui(!matches!(how, Inner::Disabled), |ui| {
+                            let draw = |ui: &mut egui::Ui| {
+                                for i in 0..rows {
+                                    ui.label(format!("row {i}"));
+                                }
+                            };
+                            match how {
+                                Inner::Column => area.show_nested_in_column(ui, draw),
+                                _ => area.show_nested(ui, draw),
                             }
-                        });
+                        })
+                        .inner;
                     for i in 0..40 {
                         ui.label(format!("under {i}"));
                     }
@@ -496,9 +590,11 @@ mod tests {
     /// the scroll round it stays where it was.
     #[test]
     fn an_inner_scroll_keeps_the_wheel_at_its_end() {
-        let (outer, inner) = wheel_over_inner(40);
-        assert!(inner > 100.0, "the inner list scrolled: {inner}");
-        assert_eq!(outer, 0.0, "the outer one did not move");
+        for how in [Inner::Plain, Inner::Column] {
+            let (outer, inner) = wheel_over(40, how);
+            assert!(inner > 100.0, "the inner list scrolled: {inner}");
+            assert_eq!(outer, 0.0, "the outer one did not move");
+        }
     }
 
     /// A list whose rows all fit has nothing to scroll: the wheel over it
@@ -506,6 +602,24 @@ mod tests {
     #[test]
     fn a_list_that_fits_passes_the_wheel_on() {
         let (outer, inner) = wheel_over_inner(3);
+        assert_eq!(inner, 0.0);
+        assert!(outer > 50.0, "the outer one moved: {outer}");
+    }
+
+    /// A list drawn disabled does not scroll: the wheel over it goes on to
+    /// the scroll round it.
+    #[test]
+    fn a_disabled_list_passes_the_wheel_on() {
+        let (outer, inner) = wheel_over(40, Inner::Disabled);
+        assert_eq!(inner, 0.0);
+        assert!(outer > 50.0, "the outer one moved: {outer}");
+    }
+
+    /// A list whose `scroll_source` leaves the wheel off does not take
+    /// it: the wheel over it goes on to the scroll round it.
+    #[test]
+    fn a_list_without_the_wheel_passes_it_on() {
+        let (outer, inner) = wheel_over(40, Inner::WheelOff);
         assert_eq!(inner, 0.0);
         assert!(outer > 50.0, "the outer one moved: {outer}");
     }

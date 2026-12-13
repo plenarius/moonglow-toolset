@@ -82,6 +82,7 @@ pub enum Cmd {
     Manual,
     NewConversation,
     NewScript,
+    ScriptEditor,
     CreatureWizard,
     ItemWizard,
     FullScreen,
@@ -209,7 +210,7 @@ const SHIFT: Modifiers = Modifiers::SHIFT;
 const NONE: Modifiers = Modifiers::NONE;
 
 impl Cmd {
-    pub const ALL: [Cmd; 100] = [
+    pub const ALL: [Cmd; 101] = [
         Cmd::NewModule,
         Cmd::OpenModule,
         Cmd::Save,
@@ -225,6 +226,7 @@ impl Cmd {
         Cmd::Manual,
         Cmd::NewConversation,
         Cmd::NewScript,
+        Cmd::ScriptEditor,
         Cmd::CreatureWizard,
         Cmd::ItemWizard,
         Cmd::FullScreen,
@@ -335,6 +337,7 @@ impl Cmd {
             Cmd::Manual => ("manual", None, General),
             Cmd::NewConversation => ("new-conversation", None, General),
             Cmd::NewScript => ("new-script", None, General),
+            Cmd::ScriptEditor => ("script-editor", None, General),
             Cmd::CreatureWizard => ("creature-wizard", None, General),
             Cmd::ItemWizard => ("item-wizard", None, General),
             Cmd::FullScreen => ("full-screen", None, General),
@@ -465,7 +468,8 @@ impl Cmd {
             Cmd::Manual => vec![k(NONE, Key::F1)],
             // Aurora's keys.
             Cmd::NewConversation => vec![k(CTRL | Modifiers::ALT, Key::V)],
-            Cmd::NewScript => vec![k(CTRL | Modifiers::ALT, Key::S)],
+            // (Aurora's Script Editor key; New Script has none.)
+            Cmd::ScriptEditor => vec![k(CTRL | Modifiers::ALT, Key::S)],
             Cmd::CreatureWizard => vec![k(CTRL | Modifiers::ALT, Key::C)],
             Cmd::ItemWizard => vec![k(CTRL | Modifiers::ALT, Key::I)],
             Cmd::FullScreen => vec![k(NONE, Key::F11)],
@@ -484,6 +488,7 @@ impl Cmd {
             Cmd::Ruler => vec![k(NONE, Key::M)],
             // (The toolbar rework, TB-6: no key at first.)
             Cmd::SelectObjects | Cmd::Terrain => vec![],
+            Cmd::NewScript => vec![],
             // (Moonglow's tools: Aurora has none of them but the Eraser,
             // which has no key there.)
             Cmd::Eraser => vec![k(NONE, Key::X)],
@@ -672,6 +677,30 @@ fn is(e: &Event, s: &KeyboardShortcut) -> bool {
         if *key == s.logical_key && modifiers.matches_exact(s.modifiers))
 }
 
+/// Takes the first key press `key_of` gives a shortcut for out of the
+/// frame's events, and the text that press typed with it where the
+/// shortcut has a modifier: Alt and a character bring their text after
+/// the key on Linux and Windows, which a text field would type. (A key
+/// that no command takes, AltGr's on German or French keyboards among
+/// them, keeps its text.)
+fn take_press<'a>(
+    i: &mut InputState,
+    key_of: impl Fn(&Event) -> Option<&'a KeyboardShortcut>,
+) -> bool {
+    let mut hit = false;
+    let mut text_after = false;
+    i.events.retain(|e| {
+        if std::mem::take(&mut text_after) && matches!(e, Event::Text(_)) {
+            return false;
+        }
+        let Some(s) = (!hit).then(|| key_of(e)).flatten() else { return true };
+        hit = true;
+        text_after = true && !s.modifiers.is_none();
+        false
+    });
+    hit
+}
+
 /// Where Find's keys are kept, for the search fields of the panes and the
 /// windows ([`find_pressed`]).
 fn find_keys_id() -> egui::Id {
@@ -732,9 +761,11 @@ impl Eq for Keymap {}
 /// file), the key stays that command's and this one goes without it
 /// ([`Keymap::give_way`]). Quick Open's Ctrl+P; the bookmarks' Next and
 /// Previous (Ctrl+F2, Ctrl+Shift+F2) and the 2DA editor's Toggle Bookmark
-/// (F5), of 5.13.0; the area view's Ruler (M); Select All Tiles (Ctrl+A).
-const GIVES_WAY: [Cmd; 12] = [
+/// (F5), of 5.13.0; the area view's Ruler (M); Select All Tiles (Ctrl+A);
+/// Script Editor (Ctrl+Alt+S, New Script's before).
+const GIVES_WAY: [Cmd; 13] = [
     Cmd::QuickOpen,
+    Cmd::ScriptEditor,
     Cmd::Ruler,
     Cmd::ReorientCamera,
     Cmd::FocusSelection,
@@ -967,13 +998,7 @@ impl Keymap {
     /// is used up, so nothing else takes it.
     pub fn consume_of(&self, i: &mut InputState, id: &str) -> bool {
         let Some(keys) = self.keys.get(id) else { return false };
-        let mut hit = false;
-        i.events.retain(|e| {
-            let this = !hit && keys.iter().any(|s| is(e, s));
-            hit |= this;
-            !this
-        });
-        hit
+        take_press(i, |e| keys.iter().find(|s| is(e, s)))
     }
 
     pub fn consume(&self, i: &mut InputState, cmd: Cmd) -> bool {
@@ -993,13 +1018,7 @@ impl Keymap {
     pub fn consume_outside_text(&self, i: &mut InputState, id: &str, typing: bool) -> bool {
         let Some(keys) = self.keys.get(id) else { return false };
         let types = |s: &KeyboardShortcut| field_s_key(s, cfg!(target_os = "macos"));
-        let mut hit = false;
-        i.events.retain(|e| {
-            let this = !hit && keys.iter().any(|s| is(e, s) && !(typing && types(s)));
-            hit |= this;
-            !this
-        });
-        hit
+        take_press(i, |e| keys.iter().find(|s| is(e, s) && !(typing && types(s))))
     }
 
     /// Whether `e` presses a key some command was given (a plugin's or a
@@ -1163,6 +1182,21 @@ mod tests {
         assert!(!map.chosen().contains_key("build-module"));
     }
 
+    /// Script Editor's Ctrl+Alt+S gives way to New Script…, which had it
+    /// before, where the user chose it for that.
+    #[test]
+    fn script_editor_gives_ctrl_alt_s_to_a_command_given_it() {
+        let ctrl_alt_s = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::S);
+        assert_eq!(Keymap::default().keys(Cmd::ScriptEditor), [ctrl_alt_s]);
+        assert!(Keymap::default().keys(Cmd::NewScript).is_empty());
+        let mut chosen = BTreeMap::new();
+        chosen.insert("new-script".to_string(), vec!["Ctrl+Alt+S".to_string()]);
+        let map = Keymap::new(&chosen);
+        assert_eq!(map.keys(Cmd::NewScript), [ctrl_alt_s]);
+        assert!(map.keys(Cmd::ScriptEditor).is_empty(), "the user's key wins");
+        assert!(map.conflicts().is_empty(), "{:?}", map.conflicts());
+    }
+
     /// Quick Open's Ctrl+P gives way to a command the user, a plugin or a
     /// project gave it: Quick Open is then without a key, and the settings
     /// don't keep that (it has Ctrl+P back once the other lets it go).
@@ -1254,6 +1288,43 @@ mod tests {
             assert_eq!(map.consume_outside_text(&mut typing, id, true), when_typing, "{id}");
             assert_eq!(typing.events.is_empty(), when_typing, "{id}: the field keeps its key");
         }
+    }
+
+    /// A command's key takes the text it typed with it where it has a
+    /// modifier (Alt and a character, on Linux and Windows); a key no
+    /// command has keeps its text, and a plain key's text is the field's.
+    #[test]
+    fn a_command_s_key_takes_the_text_it_typed() {
+        let typed = |key: Key, modifiers: Modifiers, text: &str| {
+            let mut i = InputState::default();
+            let event = |pressed| Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            i.events = vec![event(true), Event::Text(text.into()), event(false)];
+            i
+        };
+        let texts =
+            |i: &InputState| i.events.iter().filter(|e| matches!(e, Event::Text(_))).count();
+        let mut map = Keymap::default();
+        map.set_of("wrap", vec![KeyboardShortcut::new(Modifiers::ALT, Key::Backtick)]);
+        map.set_of("plain", vec![KeyboardShortcut::new(NONE, Key::Period)]);
+        let mut i = typed(Key::Backtick, Modifiers::ALT, "`");
+        assert!(map.consume_outside_text(&mut i, "wrap", true));
+        assert_eq!((texts(&i), i.events.len()), (0, 1), "the key and its text taken");
+        let mut i = typed(Key::Backtick, Modifiers::ALT, "`");
+        assert!(map.consume_of(&mut i, "wrap"));
+        assert_eq!(texts(&i), 0, "the editors' own keys too");
+        // (AltGr's @ on a German keyboard, as Windows gives it: no command's.)
+        let mut i = typed(Key::Q, CTRL | Modifiers::ALT, "@");
+        assert!(!map.consume_outside_text(&mut i, "wrap", true));
+        assert_eq!(texts(&i), 1, "AltGr's text kept");
+        let mut i = typed(Key::Period, NONE, ".");
+        assert!(map.consume_of(&mut i, "plain"));
+        assert_eq!(texts(&i), 1, "a plain key's text is the field's");
     }
 
     /// A conversation command's keys, as the conversation tree asks before
