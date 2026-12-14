@@ -1,5 +1,23 @@
 # Update log
 
+## 2026-12-14
+
+* **Added** Play and Stop beside the five [Area Properties audio choices](manual/04-areas.md#area-sounds). Each preview plays once at the selected volume, using the first area's settings in Edit Areas Together.
+
+## 2026-12-13
+
+* **Fixed** the full area test's buildup of queued mesh uploads. The live scene comparison now submits each area's uploads before moving on. All scene and animation checks remain in place.
+
+* **Checked** the [desktop windows](manual/02-main-window.md#moving-an-editor-to-another-monitor) on two virtual displays. The [remaining checks](deferred.md) cover physical displays and other platforms. The project test now waits for the window to settle after discarding changes and reopening the project. Recorded a second isolated engine walker discrepancy with the original test bounds intact.
+
+* **Added** [desktop windows for editors](manual/02-main-window.md#moving-an-editor-to-another-monitor) (#46). Right-click a tab to move it or its group, then drag the system title bar to another monitor. Use Dock Back or View › Bring All Editors Back to return. Direct tab dragging still works inside the main window. The manual also explains how to keep an area or model animating while you edit in another window.
+
+* **Changed** the [area header](manual/04-areas.md#the-header) to keep both snap steps visible in narrow panes and view controls in place across tools. Use the arrows beside Lighting, Shadows, Overlays and Walkmesh for settings. Scene groups Fade Geometry and drawing options. See the [toolbar design](area-toolbar-rework-proposal.md) (BR106).
+
+* **Added** **Show Other Groups** under the closed Areas header when the other [Module tree](manual/02-main-window.md) groups are hidden (BR105 A). It restores the previous height and keeps Areas closed, even with a filter.
+
+* **Fixed** the [Module tree](manual/02-main-window.md) divider losing a drag when Areas was closed (BR105 A, reported by a builder). The bar shows the row count and keeps the height where you release it.
+
 ## 2026-12-12
 
 * **Added** [Allow dragging outside area](manual/04-areas.md#dragging-outside-the-area) in Tools › Options › Area (BR103, requested by a builder). Turn it on to drag existing placeables beyond the tiles. They keep their heights there. The option is off by default.
