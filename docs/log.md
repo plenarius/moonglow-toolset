@@ -1,8 +1,16 @@
 # Update log
 
+## 2026-12-15
+
+* **Update** (Layonara's fork): Upstream Moonglow 5.28.0 merged in, the version `5.28.0-layonara.1` (`Cargo.toml`). `Cargo.lock` is upstream's with the fork's crates added.
+
 ## 2026-12-14
 
 * **Update** (Layonara's fork): Upstream Moonglow 5.27.0 merged in, the version `5.27.0-layonara.1` (`Cargo.toml`). `Cargo.lock` is upstream's with the fork's crates added.
+
+* **Added** [File › Save As Folder…](manual/03-modules.md#opening-and-saving) to save a new or open module as loose files in a folder you choose.
+
+* **Added** [Comments for placed objects](manual/05-blueprints.md#instances) (#70). Edit notes in Properties for all nine kinds, including sounds. The area keeps each note in its `.gic` file. The [command-line](manual/11-command-line.md) and [plugin](manual/17-plugin-api.md) chapters explain how list edits affect comment indices.
 
 * **Added** Play and Stop beside the five [Area Properties audio choices](manual/04-areas.md#area-sounds). Each preview plays once at the selected volume, using the first area's settings in Edit Areas Together.
 

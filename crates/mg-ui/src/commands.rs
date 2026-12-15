@@ -22,6 +22,7 @@ pub enum Id {
     OpenFolder,
     Save,
     SaveAs,
+    SaveAsFolder,
     SaveAsProject,
     Import,
     /// File › Import Files…: loose files' resources.
@@ -232,6 +233,7 @@ pub const MENUS: [(&str, &[Item]); 8] = [
             Item::Recent,
             Do(Id::Save),
             Do(Id::SaveAs),
+            Do(Id::SaveAsFolder),
             Do(Id::SaveAsProject),
             Item::Project,
             Separator,
@@ -495,6 +497,11 @@ impl Id {
             }
             Id::Save => ("save", "Save", ""),
             Id::SaveAs => ("save-as", "Save As…", ""),
+            Id::SaveAsFolder => (
+                "save-as-folder",
+                "Save As Folder…",
+                "Save the module as loose files in a new or empty folder",
+            ),
             Id::SaveAsProject => (
                 "save-as-project",
                 "Save As nasher Project…",
@@ -992,6 +999,7 @@ impl Id {
                 .is_some_and(|p| !p.left_out.is_empty()),
             Id::Save
             | Id::SaveAs
+            | Id::SaveAsFolder
             | Id::SaveAsProject
             | Id::Import
             | Id::ImportFiles
@@ -1116,6 +1124,7 @@ impl Id {
             Id::OpenFolder => Action::OpenFolderDialog,
             Id::Save => Action::Save,
             Id::SaveAs => Action::SaveAsDialog,
+            Id::SaveAsFolder => Action::SaveAsFolderDialog,
             Id::SaveAsProject => Action::SaveAsProjectDialog,
             Id::Import => Action::ImportDialog,
             Id::ImportFiles => Action::ImportFilesDialog,
@@ -2813,6 +2822,7 @@ mod tests {
         assert_eq!(Id::Wizard(BlueprintKind::Door).id(), "door-wizard");
         assert_eq!(Id::Wizard(BlueprintKind::Item).id(), "item-wizard");
         assert_eq!(Id::Save.id(), "save");
+        assert_eq!(Id::SaveAsFolder.id(), "save-as-folder");
         assert_eq!(Id::SaveAsProject.id(), "save-as-project");
         assert_eq!(Id::TestChoose.id(), "test-choose");
     }
