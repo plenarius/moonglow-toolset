@@ -1187,8 +1187,8 @@ fn placed_objects_open_their_properties() {
     h.run_steps(3);
     assert_eq!(tag_of(&mut h, 1), "WP_PLACED");
     assert_eq!(tag_of(&mut h, 0), tag, "the other is untouched");
-    // Blueprint-only fields are not offered.
-    assert!(h.query_by_label("Comments").is_none());
+    // The placed waypoint has an area note.
+    assert!(h.get_all_by_label("Pages").any(|rail| rail.query_by_label("Comments").is_some()));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     h.run_steps(2);
     assert_eq!(tag_of(&mut h, 1), tag);
@@ -1373,6 +1373,29 @@ fn copy_cut_and_paste_objects() {
             .map(|w| (w.float("XPosition").unwrap(), w.float("YPosition").unwrap()))
             .collect()
     };
+    let notes = |h: &mut Harness<'_, Moonglow>| {
+        let ws = h.state_mut().ws.as_mut().unwrap();
+        ws.doc(&ResKey::new(area, ResType::GIC))
+            .unwrap()
+            .root
+            .list("WaypointList")
+            .unwrap()
+            .iter()
+            .map(|s| s.string("Comment").unwrap()[0] as char)
+            .collect::<String>()
+    };
+    let edits = b"AB"
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, c)| mg_edit::Edit::SetField {
+            key: ResKey::new(area, ResType::GIC),
+            path: mg_edit::GffPath::root().item("WaypointList", i),
+            label: "Comment".into(),
+            value: Some(mg_gff::Value::String(vec![c])),
+        })
+        .collect();
+    h.state_mut().ws.as_mut().unwrap().apply(mg_edit::Command::new("Notes", edits)).unwrap();
     // Both waypoints, copied.
     h.state_mut().area_views.get_mut(&area).unwrap().selection =
         vec![(ObjectKind::Waypoint, 0), (ObjectKind::Waypoint, 1)];
@@ -1393,6 +1416,7 @@ fn copy_cut_and_paste_objects() {
     press(&h, over, false, egui::Modifiers::NONE);
     h.run_steps(3);
     let w = waypoints(&mut h);
+    assert_eq!(notes(&mut h), "ABAB");
     assert_eq!(w.len(), 4);
     let close = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1;
     assert!(close(w[2], (15.0, 30.0)) && close(w[3], (25.0, 30.0)), "{w:?}");
@@ -1410,6 +1434,11 @@ fn copy_cut_and_paste_objects() {
     h.run_steps(2);
     assert_eq!(waypoints(&mut h).len(), 2);
     assert_eq!(h.state().object_clip.as_ref().map(|c| c.objects.len()), Some(2));
+    assert_eq!(notes(&mut h), "AB");
+    let clip = h.state().object_clip.as_ref().unwrap();
+    let text = mg_ui::prefabs::to_text(clip).unwrap();
+    let read = mg_ui::prefabs::from_text(h.state().game.as_ref().unwrap(), &text).unwrap();
+    assert_eq!(read.comments, clip.comments);
 }
 
 /// An edit of some of an area's objects reads only those again, not the
