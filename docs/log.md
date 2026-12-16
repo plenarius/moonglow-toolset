@@ -1,5 +1,11 @@
 # Update log
 
+## 2026-12-16
+
+* **Added** [numbered waypoint routes](manual/04-areas.md#selecting-and-arranging-objects) (#72). Select one creature to see a line to its waypoints in this area, in tag order up to the first gap.
+
+* **Fixed** [script highlighting](manual/07-scripts.md#the-script-editor) for `effect` and the seven other NWScript engine types. They now use the same Keyword color as `int` and `object`.
+
 ## 2026-12-14
 
 * **Added** [File › Save As Folder…](manual/03-modules.md#opening-and-saving) to save a new or open module as loose files in a folder you choose.
