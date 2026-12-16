@@ -1,0 +1,67 @@
+# Send for Review of blueprints: into the website's blueprint drafts.
+module = "blueprints"
+root = false
+
+[[test]]
+name = "send blueprints for review: one with its revision, a new one, as one draft"
+command = "submit"
+select = ["it_sword.uti", "it_moss.uti"]
+signed_in = "alice"
+answers = { note = "A moss blade, a dearer sword" }
+log = ["it_sword.uti: sent for review (waiting), https://www.layonara.com/atlas/edit/blueprint-drafts", "it_moss.uti: sent for review (waiting)", "it_moss.uti: Listed in the item palette"]
+edits = 0
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/submit"
+file = "replies/blueprints-submitted.json"
+[[test.request]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/submit"
+has = ['"kind":"uti"', '"key":"it_sword"', '"base_rev":4', '"key":"it_moss"', '"base_rev":0', '"docs":{"uti":{', '"__data_type": "UTI "', '"note":"A moss blade, a dearer sword"']
+
+[[test]]
+name = "a blueprint with no recorded revision goes, when asked, as a change to live's"
+command = "submit"
+select = ["it_old.uti"]
+signed_in = "alice"
+answers = { note = "Cheaper", next = "Send it as a change to live's revision (the reviewer sees every difference)" }
+log = ["it_old.uti has no record of the revision it came from, live's is 7", "it_old.uti: sent as a change to live's revision 7", "it_old.uti: sent for review (waiting)"]
+edits = 0
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/submit"
+status = 409
+json = { detail = "it_old: your copy is from revision 0, live is at 7 now.", code = "behind", behind = [{ kind = "uti", key = "it_old", base_rev = 0, rev = 7 }], options = ["update", "try_anyway", "cancel"], items = [] }
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/submit"
+json = { items = [{ kind = "uti", key = "it_old", id = "gi261215_ab12cd34", state = "waiting", new = false, base_rev = 7, toolbox = "https://www.layonara.com/atlas/edit/blueprint-drafts", replaced = [], check = { ok = true, problems = [], warnings = [] } }] }
+[[test.request]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/submit"
+has = ['"key":"it_old"', '"base_rev":0']
+[[test.request]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/submit"
+has = ['"key":"it_old"', '"base_rev":7']
+
+[[test]]
+name = "a blueprint behind live: canceled, nothing sent again"
+command = "submit"
+select = ["it_old.uti"]
+signed_in = "alice"
+answers = { note = "Cheaper", next = "Cancel" }
+log = ["Send for Review: canceled"]
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/submit"
+status = 409
+json = { detail = "it_old: behind.", code = "behind", behind = [{ kind = "uti", key = "it_old", base_rev = 0, rev = 7 }], options = ["update", "try_anyway", "cancel"], items = [] }
+
+[[test]]
+name = "Try on Dev takes areas only"
+command = "try"
+select = ["it_sword.uti"]
+signed_in = "alice"
+request = []
+log = ["Select an area (or open one) first"]
