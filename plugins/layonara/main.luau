@@ -11,6 +11,7 @@ local haks = require("haks")
 local KEEP_LIVE, TAKE_MINE = "Keep live's", "Take mine"
 local UPDATE, ANYWAY, CANCEL =
   "Update first: merge live's changes into my copy", "Try anyway, on dev only", "Cancel"
+local OVER_LIVE = "Send it as a change to live's revision (the reviewer sees every difference)"
 
 local function path_of(kind: string, key: string): string
   return `/res/{kind}/{key}`
@@ -238,7 +239,7 @@ end
 local function folders_for(ctx, items)
   local new = {}
   for _, i in items do
-    if i.base_rev == 0 then
+    if i.base_rev == 0 and i.kind == "area" then
       table.insert(new, i)
     end
   end
@@ -280,30 +281,41 @@ local function folders_for(ctx, items)
 end
 
 -- After a 409 "behind": the items' base revisions updated (merged), or set to live's (anyway).
-local function catch_up(ctx, items, data, may_try_anyway: boolean): boolean
-  local lines = {}
+-- A blueprint has no merge: it goes as a change to live's revision, which the reviewer compares with.
+-- Answers whether to send again, and whether a merge changed the module.
+local function catch_up(ctx, items, data, may_try_anyway: boolean): (boolean, boolean)
+  local lines, areas, took = {}, false, false
   for _, b in data.behind or {} do
     local by = ""
     if type(b.published) == "table" then
       by = ` by {b.published.name or "someone"} {b.published.at or ""}`
     end
-    table.insert(lines, `{b.key} is from revision {b.base_rev}, live's is {b.rev} (published{by})`)
+    if res.is_blueprint(b.kind) then
+      local from = if b.base_rev == 0 then "has no record of the revision it came from" else `is from revision {b.base_rev}`
+      table.insert(lines, `{b.key}.{b.kind} {from}, live's is {b.rev}`)
+    else
+      areas = true
+      table.insert(lines, `{b.key} is from revision {b.base_rev}, live's is {b.rev} (published{by})`)
+    end
   end
   for _, l in lines do
     ctx.log:warn(l)
   end
-  local choices = if may_try_anyway then { UPDATE, ANYWAY, CANCEL } else { UPDATE, CANCEL }
+  local choices = if not areas then { OVER_LIVE, CANCEL } elseif may_try_anyway then { UPDATE, ANYWAY, CANCEL } else { UPDATE, CANCEL }
   local a = ctx.ui:form({
     title = table.concat(lines, "\n"),
-    fields = { { id = "next", label = "Your copy is behind live's", type = "choice", choices = choices, default = UPDATE } },
+    fields = { { id = "next", label = "Your copy is behind live's", type = "choice", choices = choices, default = choices[1] } },
   })
   if not a or a.next == CANCEL then
-    return false
+    return false, false
   end
   for _, b in data.behind or {} do
     for _, i in items do
       if i.kind == b.kind and i.key == b.key then
-        if a.next == ANYWAY then
+        if res.is_blueprint(i.kind) then
+          i.base_rev = b.rev
+          ctx.log:info(`{i.key}.{i.kind}: sent as a change to live's revision {b.rev}`)
+        elseif a.next == ANYWAY then
           i.base_rev = b.rev
           ctx.log:warn(`{i.key}: tried over live's revision {b.rev}, whose changes your copy lacks`)
         elseif i.base_rev == 0 then
@@ -314,29 +326,31 @@ local function catch_up(ctx, items, data, may_try_anyway: boolean): boolean
           ctx.log:info(`{i.key}: merged with live's revision {merged.rev}`)
           i.base_rev = merged.rev
           i.docs = res.docs(ctx, i.kind, i.key)
+          took = true
         end
       end
     end
   end
-  return true
+  return true, took
 end
 
 -- Sends items to a route, catching up once if they are behind: the answer, or nil (canceled).
 -- `refused(r, data)` may raise what a refusal means here before the service's own words.
 local function send(ctx, route: string, body, what: string, may_try_anyway: boolean, refused)
-  local merged = false
+  local merged, caught = false, false
   for round = 1, 2 do
     local r, data = api.call(ctx, "POST", route, body)
     if r.ok then
       return data, merged
     end
     if r.status == 409 and type(data) == "table" and data.code == "behind" and round == 1 then
-      if not catch_up(ctx, body.items, data, may_try_anyway) then
+      local again, took = catch_up(ctx, body.items, data, may_try_anyway)
+      if not again then
         ctx.log:info(`{what}: canceled`)
         return nil, merged
       end
-      merged = true
-    elseif merged then
+      caught, merged = true, took
+    elseif caught then
       -- (The merge stays in the module, sent or not.)
       local _, e = pcall(function()
         refused(r, data)
@@ -361,21 +375,26 @@ local function send(ctx, route: string, body, what: string, may_try_anyway: bool
   return nil, merged
 end
 
-local function chosen_or_fail(ctx)
-  local chosen = res.chosen(ctx)
+local function chosen_or_fail(ctx, blueprints: boolean?)
+  local chosen = res.chosen(ctx, blueprints)
   if #chosen == 0 then
-    api.stop("Select an area (or open one) first")
+    api.stop(if blueprints then "Select an area or blueprints (or open one) first" else "Select an area (or open one) first")
   end
   if #chosen > 12 then
-    api.stop(`{#chosen} areas: at most 12 at once`)
+    api.stop(`{#chosen} {if blueprints then "items" else "areas"}: at most 12 at once`)
   end
   return chosen
+end
+
+-- An item as the log names it: an area by its key, a blueprint as its file.
+local function label(i): string
+  return if res.is_blueprint(i.kind) then `{i.key}.{i.kind}` else i.key
 end
 
 local function names(chosen): string
   local keys = {}
   for _, c in chosen do
-    table.insert(keys, c.key)
+    table.insert(keys, label(c))
   end
   return table.concat(keys, ", ")
 end
@@ -426,7 +445,7 @@ mg.command("try", api.command(function(ctx)
 end))
 
 mg.command("submit", api.command(function(ctx)
-  local chosen = chosen_or_fail(ctx)
+  local chosen = chosen_or_fail(ctx, true)
   api.signed_in(ctx)
   local a = ctx.ui:form({
     title = `Send {names(chosen)} for review`,
@@ -447,14 +466,14 @@ mg.command("submit", api.command(function(ctx)
   local data, merged = send(ctx, "/submit", { items = items, note = note }, "Send for Review", false, forge.changed)
   if data then
     for _, i in data.items or {} do
-      ctx.log:info(`{i.key}: sent for review ({i.state or "waiting"}), {i.toolbox or ""}`)
+      ctx.log:info(`{label(i)}: sent for review ({i.state or "waiting"}), {i.toolbox or ""}`)
       local f = if type(i.forge) == "table" then i.forge else nil
       if f and type(f.haks_pr) == "string" then
         ctx.log:info(`{i.key}: its tiles are the Forge's Publish of {f.name}, {f.haks_pr}`)
       end
       local check = i.check or {}
       for _, w in check.warnings or {} do
-        ctx.log:warn(`{i.key}: {w}`)
+        ctx.log:warn(`{label(i)}: {w}`)
       end
     end
   end

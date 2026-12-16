@@ -1,0 +1,26 @@
+{
+  "items": [
+    {
+      "kind": "uti",
+      "key": "it_sword",
+      "id": "gi261215_ab12cd34",
+      "state": "waiting",
+      "new": false,
+      "base_rev": 4,
+      "toolbox": "https://www.layonara.com/atlas/edit/blueprint-drafts",
+      "replaced": [],
+      "check": { "ok": true, "problems": [], "warnings": [], "summary": { "kind": "item", "new": false, "lines": ["Cost: `10` → `50`"] } }
+    },
+    {
+      "kind": "uti",
+      "key": "it_moss",
+      "id": "gi261215_ab12cd34",
+      "state": "waiting",
+      "new": true,
+      "base_rev": 0,
+      "toolbox": "https://www.layonara.com/atlas/edit/blueprint-drafts",
+      "replaced": [],
+      "check": { "ok": true, "problems": [], "warnings": ["Listed in the item palette"], "summary": { "kind": "item", "new": true, "lines": [] } }
+    }
+  ]
+}

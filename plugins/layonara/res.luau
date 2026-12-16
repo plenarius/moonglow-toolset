@@ -6,10 +6,23 @@ local api = require("api")
 local res = {}
 
 -- Each kind: its files (by extension; the routes' docs keys) and those it may lack.
--- Blueprints and dialogs join as kinds of one file ({ parts = { "utc" } }).
+-- Blueprints are kinds of one file ({ parts = { "utc" } }).
 res.KINDS = {
   area = { name = "area", parts = { "are", "git", "gic" }, optional = { gic = true }, listed = "Mod_Area_list" },
 }
+
+-- Blueprints, by the selection's kind: Send for Review only.
+res.BLUEPRINTS = {
+  creature = "utc", door = "utd", encounter = "ute", item = "uti", placeable = "utp",
+  sound = "uts", store = "utm", trigger = "utt", waypoint = "utw",
+}
+for _, ext in res.BLUEPRINTS do
+  res.KINDS[ext] = { name = ext, parts = { ext }, optional = {}, blueprint = true }
+end
+
+function res.is_blueprint(kind: string): boolean
+  return res.KINDS[kind] ~= nil and res.KINDS[kind].blueprint == true
+end
 
 res.REVS = "LAYO_EXPORT_REVS"
 
@@ -28,11 +41,28 @@ local SELECTED = {
   end,
 }
 
--- The items a command runs on: what is selected, else what is open.
-function res.chosen(ctx)
+-- A blueprint itself (not an object placed from one) as an item: its type and resref.
+local function blueprint_of(s)
+  local ext = res.BLUEPRINTS[s.kind]
+  if not ext or not s.blueprint then
+    return nil, nil
+  end
+  local key, got = string.match(s.resource or "", "^(.+)%.(%w+)$")
+  if got ~= ext then
+    return nil, nil
+  end
+  return ext, string.lower(key)
+end
+
+-- The items a command runs on: what is selected, else what is open. Areas
+-- alone, unless `blueprints` (Send for Review).
+function res.chosen(ctx, blueprints: boolean?)
   local out, seen = {}, {}
   local function add(s)
     local of = SELECTED[s.kind]
+    if not of and blueprints then
+      of = blueprint_of
+    end
     if not of then
       return
     end
