@@ -169,6 +169,8 @@ jobs:
         run: packaging/macos/build-app.sh
       - name: Notarize
         if: env.CODESIGN_IDENTITY != ''
+        # notarytool can hang past its own --timeout; it usually takes two minutes.
+        timeout-minutes: 30
         env:
           NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
           NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
