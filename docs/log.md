@@ -2,6 +2,14 @@
 
 ## 2026-12-16
 
+* **Added** a filter to **Target area** in [Setup Area Transition](manual/05-blueprints.md#placeables-and-doors) for doors and area transition triggers. When the list has more than 30 areas, search by any part of the displayed name or ResRef.
+
+* **Added** a [Filter field for plugin choices](manual/17-plugin-api.md#ctxlog-ctxprogress-ctxui) with more than 30 options. Search by any part of the label in a form or panel, including lists with color swatches.
+
+* **Added** a filter that stays on [creature Appearance](manual/05-blueprints.md#creatures) after the list closes. Use the arrow keys to try just the matches or click **×** to clear the filter.
+
+* **Added** [Export Selected as Files…](manual/02-main-window.md#the-resource-browser) in Resources. Ctrl+click selects individual files and Shift+click selects a range. Both exports check for conflicting file names before writing.
+
 * **Added** [numbered waypoint routes](manual/04-areas.md#selecting-and-arranging-objects) (#72). Select one creature to see a line to its waypoints in this area, in tag order up to the first gap.
 
 * **Fixed** [script highlighting](manual/07-scripts.md#the-script-editor) for `effect` and the seven other NWScript engine types. They now use the same Keyword color as `int` and `object`.
