@@ -5331,6 +5331,11 @@ fn script_editor() {
     int nCount;
     object oTarget;
     string sLabel = "effect event";
+    int bReady = TRUE;
+    int bDone = FALSE;
+    // TRUE and FALSE stay plain here
+    string sText = "TRUE FALSE";
+    int TRUE_COUNT;
     // Engine types
     effect eBonus;
     event evSignal;
@@ -10113,6 +10118,14 @@ fn palette_delete_with_instances() {
         git.root.set("List", Value::List(items));
         m.set_gff(key(area, ResType::GIT), &git).unwrap();
     }
+    m.set(
+        key("make_gate", ResType::NSS),
+        br#"void main() {
+    CreateObject(OBJECT_TYPE_WAYPOINT, "mg_gate", GetLocation(OBJECT_SELF));
+    string s = "mg_gate";
+}"#
+        .to_vec(),
+    );
     m.set(key("notes", ResType::NSS), b"void main() { }\n".to_vec());
     let path = scratch.join("palette-delete.mod");
     m.save_as(&mg_module::ModuleLocation::Archive(path.clone())).unwrap();

@@ -1,5 +1,27 @@
 # Update log
 
+## 2026-12-18
+
+* **Reviewed** [deferred work](deferred.md). Removed six completed entries and moved four to the settled section. The Viewer cache setup, empty palette lists, water optimization decision and 18 review answers remain documented there.
+
+* **Fixed** [Rotate Area](manual/04-areas.md#tiles) so the player start turns with its tile and keeps its height. Undo restores the start and its facing with the area.
+
+* **Fixed** a hidden [start marker](manual/04-areas.md#show) staying selected. Hiding it clears the selection, so Q, E and Adjust Location cannot move or turn it.
+
+* **Fixed** lights placed over water from the area menu or the palette. [Lights](manual/04-areas.md#selecting-and-arranging-objects) now go 1.5 m above the surface.
+
+* **Corrected** ten sets of conflicting [manual](manual/index.md) instructions. These cover the Outliner and editor panels, area controls, hak changes, static placeables and previews, Verify, testing a module, Options, and the plugin API, settings and tests.
+
+* **Added** the module tree’s reference report to [Delete in the palette](manual/05-blueprints.md#the-right-click-menu). Check what else names a blueprint before deciding whether to keep its placed instances.
+
+* **Fixed** the Delete report missing an item in a placed store when the store and item blueprints were selected together.
+
+* **Changed** the [script editor](manual/07-scripts.md#the-script-editor) to use the Keyword color for `TRUE` and `FALSE` (#74).
+
+* **Fixed** missing empty `Comment` fields in new [area instance records](manual/05-blueprints.md#instances) (#75). As in Aurora, a new encounter has no comment field until you enter a note.
+
+* **Changed** the default [server run folders](manual/11-command-line.md#running-a-module-in-the-server) for `mg serve`, `mg test`, and `mg watch`. Each module reuses a folder in your Moonglow data folder. Concurrent runs take separate locks. If a lock fails, the command stops. Existing temporary folders and explicit `--dir` choices are unchanged.
+
 ## 2026-12-16
 
 * **Added** a filter to **Target area** in [Setup Area Transition](manual/05-blueprints.md#placeables-and-doors) for doors and area transition triggers. When the list has more than 30 areas, search by any part of the displayed name or ResRef.

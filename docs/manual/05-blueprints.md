@@ -3,10 +3,12 @@ type: Manual Page
 title: Blueprints
 description: Blueprints - the palettes in the Right Dock (types, Standard and Custom, search, List and Gallery, Group by, categories, the right-click menu), the Appearance Gallery, the blueprint editors (header with OK and Cancel, the page rail and pages on one scroll, sections in columns, each kind's pages including a creature's Sound set and Faction on Basic, the project's names, tooltips, and hidden fields, the project's variables as fields on the Project Variables page, pages that plugins add), the wizards, Update Instances, and instances in the Properties panel.
 tags: [manual, blueprints, palettes]
-generated: { by: codex/gpt-6.3-astra, at: 2026-12-17T01:51:55Z }
+generated: { by: codex/gpt-6.3-astra, at: 2026-12-18T07:07:06Z }
 status: stable
 stale_after: 2027-03-13T00:00:00Z
 sources:
+  - { id: delete, resource: crates/mg-ui/src/palette_delete.rs }
+  - { id: references, resource: crates/mg-ui/src/references.rs }
   - { id: choices, resource: crates/mg-ui/src/widgets.rs }
   - { id: transitions, resource: crates/mg-ui/src/blueprint/situated.rs }
   - { id: form, resource: crates/mg-ui/src/blueprint/mod.rs }
@@ -605,7 +607,15 @@ item says what the command leads to:
   selected: **Delete N**). This is one step that Undo takes back. If
   objects are placed from the blueprint, a window asks first. It lists
   them as [Update Instances](#update-instances) does, and says how many
-  there are in how many areas:
+  there are in how many areas.
+
+  Before either delete button becomes available, the window checks
+  what else in the module names the blueprints. It lists those places
+  and any script strings that spell the names, or tells you it found
+  none. For one blueprint with references, **Find References** opens
+  them in the References tab without deleting anything. You can
+  cancel while the check runs.
+
   - **Delete, Keep Instances** (Enter) removes the blueprint and leaves
     its objects where they are, as before.
   - **Delete with N Instances** removes the objects too, in every area,
@@ -1546,7 +1556,8 @@ Shared parts:
   - Over the model is one header row: **Animation**, **Play** or
     **Pause**, **Frame**, the **Lights**, **Shadow**, and **Shaders**
     switches, and **Export Files…**. What has no space goes into its
-    **…** (More). **Pop Out** is always there.
+    **…** (More). To open the preview in its own tab or window, choose
+    **…** (More) › **Pop Out**, even on a wide panel.
   - The panel's own header says the model's name, its nodes, meshes,
     and parts, and its supermodel.
   - The Status Bar gives the ways to use the view beside it: Drag to
@@ -2512,7 +2523,11 @@ blueprint keeps its own comments.
 You can comment on any of the nine kinds of placed objects, including
 sounds and items on the ground. An item held in an inventory has no
 separate area comment. Moonglow keeps the notes in the area's `.gic`
-file. If the file is missing, you can still enter a note. Keep the file
+file. For a new object, Moonglow writes an empty `Comment` field even
+if you leave the note blank. An encounter gets the field when you add
+a note. Existing objects without the field can still take notes.
+
+If the file is missing, you can still enter a note. Keep the file
 with its area when you copy module files. A comment travels with its
 object when you cut or copy it and paste it into another area.
 
