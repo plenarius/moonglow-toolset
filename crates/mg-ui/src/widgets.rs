@@ -5829,6 +5829,9 @@ fn cancelled(ui: &Ui, clicked: bool) -> bool {
     // `should_close` reads it.)
     let modal_escape = || {
         ui.ctx().memory(|m| m.top_modal_layer()) == Some(layer)
+            // A dropdown in the body can already have closed on this
+            // Escape. It must not also cancel the form at its footer.
+            && !escape_closes_a_popup(ui.ctx())
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     };
@@ -5882,7 +5885,8 @@ pub(crate) fn wheel_pick(ui: &Ui, r: &egui::Response, rows: &[i64], current: i64
 ///   (unless [`ordered`](RowChoice::ordered)), a shorter one as given;
 /// - past [`FILTERED_CHOICES`] rows, a Filter field above them narrows
 ///   them by name (or by a row's number), the rows scrolling under it;
-/// - opened, the list is whole and begins at the chosen row;
+/// - opens at the chosen row, with a fresh filter unless the caller
+///   keeps it with [`RowChoice::show_retaining`];
 /// - with the box in focus, the arrow keys step through it, as in Aurora
 ///   ([`arrow_pick`]), in the order the list shows.
 ///
@@ -6100,6 +6104,16 @@ impl<'a> RowChoice<'a> {
     /// [`show`](Self::show), where the row of none may be chosen
     /// (`Some(None)`).
     pub(crate) fn show_optional(self, ui: &mut Ui) -> Option<Option<i64>> {
+        self.show_inner(ui, None)
+    }
+
+    /// Keep this form's filter across popup dismissal. The closed box
+    /// shows the query and steps through the same rows as the popup.
+    pub(crate) fn show_retaining(self, ui: &mut Ui, query: &mut String) -> Option<i64> {
+        self.show_inner(ui, Some(query)).flatten()
+    }
+
+    fn show_inner(self, ui: &mut Ui, mut retained: Option<&mut String>) -> Option<Option<i64>> {
         let RowChoice {
             id,
             choices: listed,
@@ -6144,6 +6158,46 @@ impl<'a> RowChoice<'a> {
             }
         }
         let mut pick: Option<Option<i64>> = None;
+        let keeping = retained.is_some();
+        if !long && let Some(query) = retained.as_deref_mut() {
+            query.clear();
+        }
+        // Both the open popup and a closed box with a query use this
+        // order. Recheck the list identity even while closed: the game
+        // data or the set of appearances with models can change.
+        let matching = |ui: &Ui, filter: &mg_core::text::Needle| {
+            type Kept = (ChoicesSig, bool, bool, String, std::sync::Arc<Vec<usize>>);
+            let kept_id = open_id.with("found");
+            let sig = sig_of(listed);
+            if let Some((s, sorted, nums, f, at)) = ui.data(|d| d.get_temp::<Kept>(kept_id))
+                && s == sig
+                && sorted == by_name
+                && nums == numbered
+                && f == filter.as_str()
+            {
+                return at;
+            }
+            let matches = |&i: &usize| {
+                let c = &choices[i];
+                filter.finds(&text(c, numbered)) || c.row.to_string() == filter.as_str()
+            };
+            let at: std::sync::Arc<Vec<usize>> = std::sync::Arc::new(if by_name {
+                cached_name_order(ui, listed).iter().copied().filter(matches).collect()
+            } else {
+                (0..choices.len()).filter(matches).collect()
+            });
+            let kept: Kept = (sig, by_name, numbered, filter.as_str().to_owned(), at.clone());
+            ui.data_mut(|d| d.insert_temp(kept_id, kept));
+            at
+        };
+        let clear = retained.as_deref().filter(|q| !q.trim().is_empty()).map(|query| {
+            let button = mg_uikit::IconButton::new(mg_uikit::Icon::Close, query.clone())
+                .name("Clear Appearance Filter")
+                .truncate();
+            let room = width.unwrap_or(ui.spacing().combo_width);
+            let w = button.width(ui).min(room * 0.38);
+            (button, w)
+        });
         // (Open until a choice is made or a click lands outside: a click in
         // its Filter field must not close it.)
         let mut combo = egui::ComboBox::from_id_salt(id)
@@ -6154,7 +6208,11 @@ impl<'a> RowChoice<'a> {
         if let Some(width) = width {
             let width = held_width(ui, width);
             wrap_for(ui, width);
-            combo = combo.width(width);
+            if let Some((_, w)) = &clear {
+                combo = combo.width((width - w - ui.spacing().item_spacing.x).max(40.0)).truncate();
+            } else {
+                combo = combo.width(width);
+            }
         }
         if long {
             // (Room for the Filter field over the rows' own scroll area,
@@ -6162,8 +6220,7 @@ impl<'a> RowChoice<'a> {
             let line = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().interact_size.y;
             combo = combo.height(ROWS_HEIGHT + 2.0 * line);
         }
-        // Just opened: the list is whole and begins at the one chosen, not
-        // at its top (a long list was searched for it every time).
+        // Open at the chosen row if it is among the matches.
         let opened = !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
         let list = combo_looks(ui, |ui| {
             combo.show_ui(ui, |ui| {
@@ -6221,27 +6278,30 @@ impl<'a> RowChoice<'a> {
                 // to the chosen row in the first pass that draws it.)
                 let go = !ui.is_sizing_pass()
                     && ui.data_mut(|d| d.remove_temp::<bool>(open_id.with("go"))).is_some();
-                let mut filter: String = ui.data(|d| d.get_temp(filter_id)).unwrap_or_default();
+                let mut local;
+                let filter = match retained.as_deref_mut() {
+                    Some(query) => query,
+                    None => {
+                        local = ui.data(|d| d.get_temp(filter_id)).unwrap_or_default();
+                        &mut local
+                    }
+                };
                 // (What is typed narrows the list from its top, wherever it
                 // had been scrolled to.)
                 let mut narrowed = false;
                 if long {
                     // (Escape clears what is typed, then closes the list.)
                     let before = filter.clone();
-                    let searched = SearchField::new(filter_id.with("field"), &mut filter)
-                        .hint("Filter")
-                        .show(ui);
-                    narrowed = filter != before;
+                    let searched =
+                        SearchField::new(filter_id.with("field"), filter).hint("Filter").show(ui);
+                    narrowed = *filter != before;
                     if searched.left == Some(FilterLeft::Escape) {
                         ui.close();
                     }
-                    ui.data_mut(|d| d.insert_temp(filter_id, filter.clone()));
+                    if !keeping {
+                        ui.data_mut(|d| d.insert_temp(filter_id, filter.clone()));
+                    }
                 }
-                // (Case and accents aside: `arbol` finds `Árbol`.)
-                let filter = mg_core::text::Needle::new(&filter);
-                let matches = |c: &mg_rules::Choice| {
-                    filter.finds(&text(c, numbered)) || c.row.to_string() == filter.as_str()
-                };
                 let chosen = |c: Option<&mg_rules::Choice>| match c {
                     Some(c) => current == Some(c.row as i64),
                     None => current.is_none(),
@@ -6264,34 +6324,7 @@ impl<'a> RowChoice<'a> {
                     }
                 };
                 if long {
-                    // (Of a long list, found once while it is open and kept until
-                    // the filter changes: not sorted and searched every frame.)
-                    type Kept = (ChoicesSig, bool, String, std::sync::Arc<Vec<usize>>);
-                    let kept_id = open_id.with("found");
-                    let sig = sig_of(listed);
-                    let kept = ui.data(|d| d.get_temp::<Kept>(kept_id));
-                    let at = match kept {
-                        Some((s, ordered_name, f, at))
-                            if !opened
-                                && s == sig
-                                && ordered_name == by_name
-                                && f.as_str() == filter.as_str() =>
-                        {
-                            at
-                        }
-                        _ => {
-                            let at: Vec<usize> = if by_name {
-                                let order = cached_name_order(ui, listed);
-                                order.iter().copied().filter(|&i| matches(&choices[i])).collect()
-                            } else {
-                                (0..choices.len()).filter(|&i| matches(&choices[i])).collect()
-                            };
-                            let at = std::sync::Arc::new(at);
-                            let kept: Kept = (sig, by_name, filter.as_str().to_owned(), at.clone());
-                            ui.data_mut(|d| d.insert_temp(kept_id, kept));
-                            at
-                        }
-                    };
+                    let at = matching(ui, &mg_core::text::Needle::new(filter));
                     let none_off = usize::from(none.is_some());
                     let shown_len = none_off + at.len();
                     let shown_at = |idx: usize| -> Option<&mg_rules::Choice> {
@@ -6325,6 +6358,8 @@ impl<'a> RowChoice<'a> {
                         if let Some(pos) = target {
                             let offset = pos as f32 * step + height / 2.0 - ROWS_HEIGHT / 2.0;
                             area = area.vertical_scroll_offset(offset.max(0.0));
+                        } else if keeping {
+                            area = area.vertical_scroll_offset(0.0);
                         }
                     }
                     area.show_rows(ui, height, shown_len, |ui, range| {
@@ -6336,13 +6371,27 @@ impl<'a> RowChoice<'a> {
                     if none.is_some() {
                         row(ui, None, true);
                     }
-                    for c in in_order().iter().filter(|c| matches(c)) {
+                    for c in in_order() {
                         row(ui, Some(c), true);
                     }
                 }
             })
         });
         let r = &list.response;
+        if let Some(query) = retained.as_deref_mut() {
+            if pick.is_some() {
+                r.request_focus();
+            }
+            if let Some((button, w)) = clear
+                && ui
+                    .add_sized([w, r.rect.height()], button)
+                    .on_hover_text(format!("Clear the appearance filter “{query}”"))
+                    .clicked()
+            {
+                query.clear();
+                r.request_focus();
+            }
+        }
         // (In use once a click has opened it, before it is drawn open, or
         // with the keys; and where its box was, for the pointer: see
         // `in_use`.)
@@ -6376,7 +6425,13 @@ impl<'a> RowChoice<'a> {
                     i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. }))
                 });
             if nav_key || wheel_moved {
-                let rows: Vec<i64> = if by_name {
+                let rows: Vec<i64> = if let Some(query) = retained.filter(|q| !q.trim().is_empty())
+                {
+                    matching(ui, &mg_core::text::Needle::new(query))
+                        .iter()
+                        .map(|&i| choices[i].row as i64)
+                        .collect()
+                } else if by_name {
                     let order = cached_name_order(ui, listed);
                     (none.map(|_| NO_ROW).into_iter())
                         .chain(order.iter().map(|&i| choices[i].row as i64))
@@ -6830,6 +6885,54 @@ impl Dropdown {
         r
     }
 
+    /// One choice from a long list. When closed, the arrows still pick
+    /// directly. In the open list the keys move a cursor among matches
+    /// until a click or Enter confirms one. Return the original index.
+    pub(crate) fn show_filtered_choice<T>(
+        mut self,
+        ui: &mut Ui,
+        options: &[T],
+        current: Option<usize>,
+        name: impl Fn(&T) -> &str,
+        row: impl Fn(&mut Ui, &T, bool) -> egui::Response,
+    ) -> (egui::Response, Option<usize>) {
+        let mut pick = None;
+        // One long option must not push the clear button or the
+        // dropdown arrow off the screen. Still search the whole label.
+        let room = ui.available_width();
+        self.combo = self.combo.truncate();
+        let r = self.filtered(true).menu(ui, false, |ui, keys| {
+            let most = (ui.ctx().content_rect().width() - 40.0).min(ui.spacing().menu_width);
+            ui.set_max_width(most.max(ui.available_width()));
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            for (i, option) in options.iter().enumerate() {
+                if keys.shows(name(option)) {
+                    let r = row(ui, option, current == Some(i));
+                    if keys.row(&r) || r.clicked() {
+                        pick = Some(i);
+                    }
+                    if r.rect.width() >= most {
+                        r.on_hover_text(name(option));
+                    }
+                }
+            }
+        });
+        if pick.is_some() {
+            r.request_focus();
+        } else if r.has_focus()
+            && !egui::ComboBox::is_open(ui.ctx(), r.id)
+            && let Some(by) = crate::list_keys::take_move(ui)
+        {
+            let page = crate::list_keys::page_rows(ROWS_HEIGHT, mg_uikit::row_pitch(ui));
+            pick = crate::list_keys::step(current, options.len(), by, page);
+        }
+        let r = match current.and_then(|i| options.get(i)) {
+            Some(c) if r.rect.width() >= room => r.on_hover_text(name(c)),
+            _ => r,
+        };
+        (r, pick)
+    }
+
     /// A dropdown of commands (Add hak…) or of
     /// ticks (the 2DA editor's flags), not one choice: once its box is
     /// clicked or reached with Tab, Up and Down open it and move a cursor
@@ -6841,13 +6944,25 @@ impl Dropdown {
         ui: &mut Ui,
         contents: impl FnOnce(&mut Ui, &mut MenuKeys),
     ) -> egui::Response {
+        self.menu(ui, true, contents)
+    }
+
+    fn menu(
+        self,
+        ui: &mut Ui,
+        open_on_arrows: bool,
+        contents: impl FnOnce(&mut Ui, &mut MenuKeys),
+    ) -> egui::Response {
         let state_id = ui.make_persistent_id(("menu-keys", self.salt));
         let mut state: MenuState = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
         let focused = state.button.is_some_and(|b| ui.memory(|m| m.has_focus(b)));
         let popup = state.button.map(|b| b.with("popup"));
         let open = popup.is_some_and(|p| egui::Popup::is_id_open(ui.ctx(), p));
         let mut pressed = None;
-        if focused && let Some(popup) = popup {
+        if focused
+            && (open || open_on_arrows)
+            && let Some(popup) = popup
+        {
             let none = egui::Modifiers::NONE;
             let key = |k| ui.input_mut(|i| i.consume_key(none, k));
             let last = state.rows.saturating_sub(1);
@@ -6883,6 +6998,7 @@ impl Dropdown {
             true => ui.data(|d| d.get_temp(filter_id)).unwrap_or_default(),
             false => String::new(),
         };
+        let before = filter.clone();
         // (Letters typed while the rows or buttons have focus go to the filter field.)
         if self.filtered && open && !ui.memory(|m| m.has_focus(field_id)) {
             if !filter.is_empty()
@@ -6945,7 +7061,6 @@ impl Dropdown {
                 if !open && keys.cursor.is_none() {
                     ui.memory_mut(|m| m.request_focus(field_id));
                 }
-                let before = filter.clone();
                 let searched =
                     SearchField::new(field_id, &mut filter).hint("Filter").down().show(ui);
                 let entered =
@@ -6962,11 +7077,13 @@ impl Dropdown {
                     None if entered => keys.pressed = Some(keys.cursor.unwrap_or(0)),
                     None => {}
                 }
+                let mut area = egui::ScrollArea::vertical().max_height(ROWS_HEIGHT);
                 if filter != before {
                     keys.cursor = None;
                     keys.filter = mg_core::text::Needle::new(&filter);
+                    area = area.vertical_scroll_offset(0.0);
                 }
-                egui::ScrollArea::vertical().max_height(ROWS_HEIGHT).show(ui, |ui| {
+                area.show(ui, |ui| {
                     contents(ui, &mut keys);
                     if keys.rows == 0 {
                         ui.weak("Nothing matches the filter");

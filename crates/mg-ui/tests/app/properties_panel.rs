@@ -239,6 +239,59 @@ fn several_of_one_type_edit_together() {
     }
 }
 
+#[test]
+fn appearance_filter_steps_for_the_group_and_resets_with_the_selection() {
+    let Some((mut h, area)) = props_area("props-creature-filter", Mode::Tabs, 1600.0) else {
+        return;
+    };
+    let both = [(ObjectKind::Creature, 0), (ObjectKind::Creature, 1)];
+    select(&mut h, area, &both);
+    let values = |h: &mut Harness<'_, Moonglow>| {
+        let git = field(h, &ResKey::new(area, ResType::GIT));
+        git.list(ObjectKind::Creature.list())
+            .unwrap()
+            .iter()
+            .map(|c| c.integer("Appearance_Type").unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = values(&mut h);
+    h.get_by_label("Gallery…").scroll_to_me();
+    settle(&mut h);
+    let appearance =
+        egui_kittest::kittest::by().role(egui::accesskit::Role::ComboBox).value("Human, Male 03");
+    h.get(appearance.clone()).click();
+    settle(&mut h);
+    type_into_hint(&mut h, "Filter", "minot");
+    h.get_by_label("Minotaur");
+    h.get(appearance).click();
+    settle(&mut h);
+    assert!(h.query_by_label("Minotaur").is_none(), "list closed");
+    assert_eq!(values(&mut h), before);
+    h.key_press(egui::Key::ArrowDown);
+    settle(&mut h);
+    assert_eq!(values(&mut h), [120, 120], "first match when the current row is outside the list");
+    h.get_by_label("Clear Appearance Filter");
+    let selected =
+        egui_kittest::kittest::by().role(egui::accesskit::Role::ComboBox).value("Minotaur");
+    assert!(h.get(selected).is_focused());
+    h.key_press(egui::Key::ArrowDown);
+    settle(&mut h);
+    let next = values(&mut h);
+    assert_ne!(next[0], 120);
+    assert_eq!(next[0], next[1]);
+    h.state_mut().actions.push(mg_ui::Action::Undo);
+    settle(&mut h);
+    assert_eq!(values(&mut h), [120, 120]);
+    h.state_mut().actions.push(mg_ui::Action::Undo);
+    settle(&mut h);
+    assert_eq!(values(&mut h), before);
+    h.get_by_label("Clear Appearance Filter");
+    select(&mut h, area, &both[..1]);
+    assert!(h.query_by_label("Clear Appearance Filter").is_none());
+    select(&mut h, area, &both);
+    assert!(h.query_by_label("Clear Appearance Filter").is_none());
+}
+
 /// The panel keeps the objects' places only while the selection is the
 /// same: a change typed after it changes goes to the new selection alone,
 /// and the same objects in another order are shown by their new first.
@@ -1840,12 +1893,18 @@ fn instance_comments_in_the_panel_edit_each_kind_together() {
 
 #[test]
 fn instance_comments_cancel_after_blur_restores_missing_or_short_file() {
-    for (absent, blur) in [(true, false), (true, true), (false, true)] {
+    // Index 0 also exercises an existing row with no Comment field.
+    for (absent, blur, index) in
+        [(true, false, 1), (true, true, 1), (false, true, 1), (false, true, 0)]
+    {
         let Some((mut h, area)) = area_ui_harness("props-comments-cancel") else { return };
         let gic = ResKey::new(area, ResType::GIC);
         let mut file = Gff::new(*b"GIC ");
         let mut row = mg_gff::Struct::new(5);
-        row.set("Comment", mg_gff::Value::String(b"keep".to_vec()));
+        row.set("Plugin", mg_gff::Value::Int(42));
+        if index == 1 {
+            row.set("Comment", mg_gff::Value::String(b"keep".to_vec()));
+        }
         file.root.set("WaypointList", mg_gff::Value::List(vec![row]));
         let before = (!absent).then(|| file.to_bytes().unwrap());
         let ws = h.state_mut().ws.as_mut().unwrap();
@@ -1854,7 +1913,7 @@ fn instance_comments_cancel_after_blur_restores_missing_or_short_file() {
             vec![mg_edit::Edit::SetResource { key: gic, data: before.clone() }],
         ))
         .unwrap();
-        let path = mg_edit::GffPath::root().item("WaypointList", 1);
+        let path = mg_edit::GffPath::root().item("WaypointList", index);
         h.state_mut()
             .actions
             .push(mg_ui::Action::OpenTab(Tab::Instance { area, path: path.clone() }));
