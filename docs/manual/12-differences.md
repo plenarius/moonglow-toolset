@@ -3,7 +3,7 @@ type: Manual Page
 title: Differences from Aurora
 description: Where Moonglow deliberately departs from Aurora.
 tags: [manual, aurora, differences]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-09T01:40:39Z }
+generated: { by: codex/gpt-6.3-astra, at: 2026-12-18T06:50:26Z }
 ---
 
 # Differences from Aurora
@@ -90,6 +90,10 @@ Moonglow is different, it is different on purpose:
   the tile or group, as before. The painting brushes (terrains, crossers,
   Raise/Lower) take every press, as Aurora's brushes do
   ([Areas](04-areas.md)).
+- **Rotate Area** turns the module's start location and facing with
+  the area. In Aurora, turning a rectangular area can leave the start
+  outside the new boundaries and prevent saving. See
+  [Areas](04-areas.md#tiles).
 - **Doors go anywhere.** Aurora places a door only on the door hook of a
   tile. Moonglow puts a door on the hook within 4 m, as Aurora does. If no
   hook is in reach, or if you hold **Alt**, Moonglow puts the door where
@@ -187,13 +191,6 @@ Moonglow is different, it is different on purpose:
     specular maps show only with a render hint; the transparent texels of
     a DXT1 are black.
 
-- **Static keeps a placeable's visual transform.** Aurora takes off the
-  visual transform of a placeable when you check **Static**. Moonglow's
-  Properties keep the transform in the file, so that it comes back when
-  you uncheck Static. Either way, the game draws a static placeable
-  without the transform. Adjust Location and Verify tell you so.
-  (**Make Static** in the area view takes the transform off, as Aurora
-  does.)
 - **A pasted trigger lands on the ground.** Aurora's paste sets the height
   of the copy to the height of the ground where you put it down. It also
   keeps the heights of the corners, which already were the ground's. Thus
