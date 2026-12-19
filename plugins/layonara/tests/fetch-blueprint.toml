@@ -1,0 +1,114 @@
+# Fetch Blueprint: one live blueprint into the module, its revision recorded for Send for Review.
+module = "blueprints"
+root = false
+
+[[test]]
+name = "a new creature: written, its revision recorded as utc:<resref>"
+command = "fetch-blueprint"
+signed_in = "alice"
+answers = { resref = "CR_Bandit" }
+log = ["cr_bandit.utc: fetched, live's revision 3", "live's is in the hak l64_creatures"]
+resources = ["cr_bandit.utc", "module.ifo"]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/utc/cr_bandit"
+file = "replies/bp-bandit.json"
+[[test.request]]
+method = "GET"
+url = "https://builders.layonara.com/api/v1/builder/res/utc/cr_bandit"
+signin = true
+[[test.field]]
+resource = "cr_bandit.utc"
+field = "Tag"
+value = "CR_BANDIT"
+[[test.field]]
+resource = "module.ifo"
+field = "/VarTable[1]/Value"
+value = '{"uti:it_sword":4,"utc:cr_bandit":3}'
+
+[[test]]
+name = "a resref typed with its extension takes that kind over the one chosen"
+command = "fetch-blueprint"
+signed_in = "alice"
+answers = { kind = "Item (uti)", resref = "cr_bandit.utc" }
+log = ["cr_bandit.utc: fetched"]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/utc/cr_bandit"
+file = "replies/bp-bandit.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/res/utc/cr_bandit"
+
+[[test]]
+name = "not live (never published, or retired): said plainly, nothing written"
+command = "fetch-blueprint"
+signed_in = "alice"
+answers = { resref = "cr_gone" }
+log = ["cr_gone.utc is not live on Layonara: it was never published, or it was retired"]
+edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/utc/cr_gone"
+status = 404
+json = { detail = "cr_gone.utc is not a live blueprint.", kind = "utc", key = "cr_gone" }
+
+[[test]]
+name = "the service closed (a bare Not Found) is not taken for a missing blueprint"
+command = "fetch-blueprint"
+signed_in = "alice"
+answers = { resref = "cr_bandit" }
+log = ["Layonara's builder service is not open now"]
+edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/utc/cr_bandit"
+status = 404
+json = { detail = "Not Found" }
+
+[[test]]
+name = "no resref: nothing asked of the service"
+command = "fetch-blueprint"
+signed_in = "alice"
+answers = { resref = "bad name!" }
+log = ["bad name! is no resref"]
+request = []
+
+[[test]]
+name = "the selected blueprint is the default, and the module's copy is live's already"
+command = "fetch-blueprint"
+select = ["it_sword.uti"]
+signed_in = "alice"
+log = ["it_sword.uti: your copy is live's revision 4 already"]
+edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/uti/it_sword"
+file = "replies/bp-sword-same.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/res/uti/it_sword"
+
+[[test]]
+name = "a copy that differs is replaced only when the builder says yes"
+command = "fetch-blueprint"
+signed_in = "alice"
+answers = { kind = "Item (uti)", resref = "it_old" }
+yes = true
+log = ["it_old.uti: replaced with live's revision 7"]
+resources = ["it_old.uti", "module.ifo"]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/uti/it_old"
+file = "replies/bp-old-live.json"
+[[test.field]]
+resource = "it_old.uti"
+field = "Cost"
+value = 12
+[[test.field]]
+resource = "module.ifo"
+field = "/VarTable[1]/Value"
+value = '{"uti:it_sword":4,"uti:it_old":7}'
+
+[[test]]
+name = "a copy that differs is kept when the builder says no"
+command = "fetch-blueprint"
+signed_in = "alice"
+answers = { kind = "Item (uti)", resref = "it_old" }
+log = ["it_old.uti: kept your copy"]
+edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/uti/it_old"
+file = "replies/bp-old-live.json"
