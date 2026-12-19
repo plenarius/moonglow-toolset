@@ -928,11 +928,20 @@ mod tests {
     use mg_module::ModuleLocation;
     use mg_resman::ResKey;
 
+    /// Held by the tests that start a server or read [`SERVING`] and
+    /// [`INTERRUPTED`]: a server started is counted there, and until it
+    /// execs it holds a copy of every open run folder lock.
+    fn process_wide() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Ctrl+C under nested servers (`mg watch --serve --test` runs the
     /// tests' server inside the served one) and across a restart: one
     /// test, since the guard is process-wide.
     #[test]
     fn ctrl_c_is_kept_for_the_outer_server_and_across_a_restart() {
+        let _alone = process_wide();
         let serving = || SERVING.load(Ordering::SeqCst) > 0;
         // A nested guard ending keeps the outer one serving.
         let outer = Serving::start();
@@ -1670,6 +1679,7 @@ mod tests {
 
     #[test]
     fn concurrent_runs_hold_separate_folders_and_reuse_the_first_free_one() {
+        let _alone = process_wide();
         let data = mg_testkit::scratch_dir("mg-run-concurrent");
         let take = || run_dir_in(&data, "serve", Path::new("a.mod")).unwrap();
         let first = take();
@@ -1975,6 +1985,7 @@ mod tests {
     #[test]
     fn a_served_module_gets_what_it_is_given_alone() {
         use std::os::unix::fs::PermissionsExt;
+        let _alone = process_wide();
         let dir = mg_testkit::scratch_dir("mg-serve-env-given-alone");
         let Some(lib) = a_real_library(&dir.join("lib"), "libextra.so") else { return };
         let root = dir.join("root");
