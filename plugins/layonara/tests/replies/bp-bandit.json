@@ -1,0 +1,35 @@
+{
+  "kind": "utc",
+  "key": "cr_bandit",
+  "rev": 3,
+  "sha": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "origin": "hak:l64_creatures",
+  "source": "web",
+  "docs": {
+    "utc": {
+      "__data_type": "UTC ",
+      "Tag": {
+        "type": "cexostring",
+        "value": "CR_BANDIT"
+      },
+      "TemplateResRef": {
+        "type": "resref",
+        "value": "cr_bandit"
+      },
+      "FirstName": {
+        "type": "cexolocstring",
+        "value": {
+          "0": "Bandit"
+        }
+      },
+      "Appearance_Type": {
+        "type": "word",
+        "value": 4
+      },
+      "PaletteID": {
+        "type": "byte",
+        "value": 5
+      }
+    }
+  }
+}

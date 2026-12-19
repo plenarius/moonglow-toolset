@@ -11,7 +11,7 @@ res.KINDS = {
   area = { name = "area", parts = { "are", "git", "gic" }, optional = { gic = true }, listed = "Mod_Area_list" },
 }
 
--- Blueprints, by the selection's kind: Send for Review only.
+-- Blueprints, by the selection's kind: Fetch Blueprint and Send for Review (no merge, no trial).
 res.BLUEPRINTS = {
   creature = "utc", door = "utd", encounter = "ute", item = "uti", placeable = "utp",
   sound = "uts", store = "utm", trigger = "utt", waypoint = "utw",
