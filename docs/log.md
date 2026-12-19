@@ -1,5 +1,9 @@
 # Update log
 
+## 2026-12-19
+
+* **Update** (Layonara's fork): the version `5.32.0-layonara.2`, for the Layonara plugin's Fetch Blueprint… (plugin 1.6.0).
+
 ## 2026-12-18
 
 * **Update** (Layonara's fork): Upstream Moonglow 5.32.0 merged in, the version `5.32.0-layonara.1` (`Cargo.toml`). `Cargo.lock` is upstream's with the fork's crates added.
