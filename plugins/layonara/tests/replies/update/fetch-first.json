@@ -1,0 +1,38 @@
+{
+  "missing": [],
+  "more": [
+    {
+      "kind": "uti",
+      "key": "it_live"
+    }
+  ],
+  "max_items": 500,
+  "max_bytes": 33554432,
+  "items": [
+    {
+      "kind": "utc",
+      "key": "cr_new",
+      "rev": 1,
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "module",
+      "source": "web",
+      "docs": {
+        "utc": {
+          "__data_type": "UTC ",
+          "Tag": {
+            "type": "cexostring",
+            "value": "CR_NEW"
+          },
+          "TemplateResRef": {
+            "type": "resref",
+            "value": "cr_new"
+          },
+          "Appearance_Type": {
+            "type": "word",
+            "value": 4
+          }
+        }
+      }
+    }
+  ]
+}

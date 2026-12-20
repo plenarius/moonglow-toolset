@@ -1,0 +1,48 @@
+{
+  "__data_type": "IFO ",
+  "Mod_Name": {
+    "type": "cexolocstring",
+    "value": {
+      "0": "Layonara fixture"
+    }
+  },
+  "Mod_Area_list": {
+    "type": "list",
+    "value": []
+  },
+  "VarTable": {
+    "type": "list",
+    "value": [
+      {
+        "__struct_id": 0,
+        "Name": {
+          "type": "cexostring",
+          "value": "LAYO_EXPORT_REVS"
+        },
+        "Type": {
+          "type": "dword",
+          "value": 3
+        },
+        "Value": {
+          "type": "cexostring",
+          "value": "{\"uti:it_same\":1,\"uti:it_live\":1,\"uti:it_mine\":1,\"uti:it_both\":1,\"uti:it_gone\":1,\"uti:it_base\":2}"
+        }
+      },
+      {
+        "__struct_id": 0,
+        "Name": {
+          "type": "cexostring",
+          "value": "LAYO_BP_SEEN"
+        },
+        "Type": {
+          "type": "dword",
+          "value": 3
+        },
+        "Value": {
+          "type": "cexostring",
+          "value": "{\"uti:it_same\":\"aaaaaaaaaaaaaaaa70a340ec59bcf0be\",\"uti:it_live\":\"1111111111111111a38fc7c4edd8b038\",\"uti:it_mine\":\"33333333333333330000000000000000\",\"uti:it_both\":\"44444444444444440000000000000000\",\"uti:it_gone\":\"666666666666666670518c8c03b5b4b6\"}"
+        }
+      }
+    ]
+  }
+}

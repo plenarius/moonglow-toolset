@@ -203,4 +203,75 @@ function res.record(ctx, kind: string, key: string, rev: number)
   res.write_var(ctx, res.REVS, revs, at)
 end
 
+-- What each fetched blueprint was (module.ifo's LAYO_BP_SEEN), for Update Blueprints to tell live's changes from the
+-- builder's: live's sha (16 hex) then the hash of the copy written (16 hex), or "*" (the builder's edit of that
+-- revision) or "?" (it differed from live's with nothing to say whose).
+res.SEEN = "LAYO_BP_SEEN"
+
+-- A hash of text (two 32-bit lanes); it never leaves the module, so it needs only to notice an edit.
+function res.hash(text: string): string
+  local b = buffer.fromstring(text)
+  local n = buffer.len(b)
+  local a, c = 2166136261, 5381
+  local words = n // 4
+  local function mix(w: number)
+    local x = bit32.bxor(a, w)
+    a = (x * 403 + bit32.lshift(x, 24)) % 4294967296
+    c = (c * 65599 + w) % 4294967296
+  end
+  for i = 0, words - 1 do
+    mix(buffer.readu32(b, i * 4))
+  end
+  for i = words * 4, n - 1 do
+    mix(buffer.readu8(b, i))
+  end
+  return string.format("%08x%08x", bit32.bxor(a, n % 4294967296), c)
+end
+
+-- The hash of the module's copy of a blueprint, as its JSON.
+function res.hash_of(ctx, kind: string, key: string): string
+  return res.hash(ctx.module:json(key .. "." .. kind))
+end
+
+-- The revisions and what was seen, read once and written once by `res.save` (thousands of blueprints at a time).
+function res.book(ctx)
+  local revs, rat = res.read_var(ctx, res.REVS)
+  local seen, sat = res.read_var(ctx, res.SEEN)
+  return { revs = revs, rat = rat, seen = seen, sat = sat, changed = false }
+end
+
+-- A blueprint's record in the book: its revision (0: none) and what was seen of it (nil: nothing).
+function res.seen(book, kind: string, key: string): (number, string?)
+  local name = rev_name(kind, key)
+  local s = book.seen[name]
+  return tonumber(book.revs[name]) or 0, if type(s) == "string" then s else nil
+end
+
+-- Records a blueprint: the revision its copy is from (nil: as it was), live's sha and the copy's hash (or "*", "?").
+function res.keep(book, kind: string, key: string, rev: number?, sha: string, hash: string)
+  local name = rev_name(kind, key)
+  local seen = string.sub(sha, 1, 16) .. hash
+  if rev and tonumber(book.revs[name]) ~= rev then
+    book.revs[name] = rev
+    book.changed = true
+  end
+  if book.seen[name] ~= seen then
+    book.seen[name] = seen
+    book.changed = true
+  end
+end
+
+-- Writes the book into module.ifo if it changed: whether it did.
+function res.save(ctx, book): boolean
+  if not book.changed then
+    return false
+  end
+  res.write_var(ctx, res.REVS, book.revs, book.rat)
+  res.write_var(ctx, res.SEEN, book.seen, book.sat)
+  book.rat = select(2, res.read_var(ctx, res.REVS))
+  book.sat = select(2, res.read_var(ctx, res.SEEN))
+  book.changed = false
+  return true
+end
+
 return res

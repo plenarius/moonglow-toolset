@@ -1,0 +1,127 @@
+{
+  "missing": [],
+  "more": [],
+  "max_items": 500,
+  "max_bytes": 33554432,
+  "items": [
+    {
+      "kind": "utc",
+      "key": "cr_new",
+      "rev": 1,
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "module",
+      "source": "web",
+      "docs": {
+        "utc": {
+          "__data_type": "UTC ",
+          "Tag": {
+            "type": "cexostring",
+            "value": "CR_NEW"
+          },
+          "TemplateResRef": {
+            "type": "resref",
+            "value": "cr_new"
+          },
+          "Appearance_Type": {
+            "type": "word",
+            "value": 4
+          }
+        }
+      }
+    },
+    {
+      "kind": "uti",
+      "key": "it_live",
+      "rev": 2,
+      "sha": "2222222222222222222222222222222222222222222222222222222222222222",
+      "origin": "module",
+      "source": "web",
+      "docs": {
+        "uti": {
+          "__data_type": "UTI ",
+          "BaseItem": {
+            "type": "int",
+            "value": 1
+          },
+          "Cost": {
+            "type": "dword",
+            "value": 21
+          },
+          "LocalizedName": {
+            "type": "cexolocstring",
+            "value": {
+              "0": "it_live"
+            }
+          },
+          "PaletteID": {
+            "type": "byte",
+            "value": 1
+          },
+          "StackSize": {
+            "type": "word",
+            "value": 1
+          },
+          "Tag": {
+            "type": "cexostring",
+            "value": "IT_LIVE"
+          },
+          "TemplateResRef": {
+            "type": "resref",
+            "value": "it_live"
+          },
+          "PropertiesList": {
+            "type": "list",
+            "value": []
+          }
+        }
+      }
+    },
+    {
+      "kind": "uti",
+      "key": "it_mine",
+      "rev": 1,
+      "sha": "3333333333333333333333333333333333333333333333333333333333333333",
+      "origin": "module",
+      "source": "web",
+      "docs": {
+        "uti": {
+          "__data_type": "UTI ",
+          "BaseItem": {
+            "type": "int",
+            "value": 1
+          },
+          "Cost": {
+            "type": "dword",
+            "value": 31
+          },
+          "LocalizedName": {
+            "type": "cexolocstring",
+            "value": {
+              "0": "it_mine"
+            }
+          },
+          "PaletteID": {
+            "type": "byte",
+            "value": 1
+          },
+          "StackSize": {
+            "type": "word",
+            "value": 1
+          },
+          "Tag": {
+            "type": "cexostring",
+            "value": "IT_MINE"
+          },
+          "TemplateResRef": {
+            "type": "resref",
+            "value": "it_mine"
+          },
+          "PropertiesList": {
+            "type": "list",
+            "value": []
+          }
+        }
+      }
+    }
+  ]
+}

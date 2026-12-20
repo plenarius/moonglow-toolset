@@ -24,6 +24,10 @@ value = "CR_BANDIT"
 resource = "module.ifo"
 field = "/VarTable[1]/Value"
 value = '{"uti:it_sword":4,"utc:cr_bandit":3}'
+[[test.field]]
+resource = "module.ifo"
+field = "/VarTable[2]/Value"
+value = '{"utc:cr_bandit":"cccccccccccccccc4c40bd45c9fdd28e"}'
 
 [[test]]
 name = "a resref typed with its extension takes that kind over the one chosen"
@@ -75,12 +79,16 @@ command = "fetch-blueprint"
 select = ["it_sword.uti"]
 signed_in = "alice"
 log = ["it_sword.uti: your copy is live's revision 4 already"]
-edits = 0
+resources = ["module.ifo"]
 [[test.reply]]
 url = "https://builders.layonara.com/api/v1/builder/res/uti/it_sword"
 file = "replies/bp-sword-same.json"
 [[test.request]]
 url = "https://builders.layonara.com/api/v1/builder/res/uti/it_sword"
+[[test.field]]
+resource = "module.ifo"
+field = "/VarTable[2]/Value"
+value = '{"uti:it_sword":"aaaaaaaaaaaaaaaadaf12448631ed812"}'
 
 [[test]]
 name = "a copy that differs is replaced only when the builder says yes"

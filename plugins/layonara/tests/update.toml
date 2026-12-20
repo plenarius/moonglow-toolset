@@ -1,0 +1,354 @@
+# Update Blueprints: every live blueprint compared with the module's copy, what the builder ticks fetched in bulk.
+module = "update"
+root = false
+
+[[test]]
+name = "each category found; new and changed on live fetched, the builder's own work left unticked"
+command = "update-blueprints"
+signed_in = "alice"
+yes = true
+log = [
+  "cr_new.utc: new on live",
+  "it_live.uti: changed on live",
+  "it_mine.uti: changed by you (live's is the revision yours came from)",
+  "it_both.uti: changed by you and on live since",
+  "No longer live (retired), kept as they are: it_gone.uti",
+  "1 of the 3 with no record are live's already, recorded so",
+  "cr_new.utc: live's revision 1",
+  "it_live.uti: live's revision 2",
+  "2 of 2 chosen blueprints are live's now. 4 left as they are.",
+]
+resources = ["cr_new.utc", "it_live.uti", "module.ifo"]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/uti"
+file = "replies/update/list-uti.json"
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/utc"
+file = "replies/update/list-utc.json"
+[[test.reply]]
+method = "GET"
+url = "https://builders.layonara.com/api/v1/builder/res/ut*"
+again = true
+json = { items = [] }
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+file = "replies/update/compare.json"
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+file = "replies/update/fetch.json"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/res/utc"
+signin = true
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/res/uti"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/res/utp"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/res/utd"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/res/ute"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/res/utm"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/res/uts"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/res/utt"
+[[test.request]]
+url = "https://builders.layonara.com/api/v1/builder/res/utw"
+[[test.request]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+has = ['"key":"it_base"', '"key":"it_diff"', '"key":"it_plain"']
+[[test.request]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+has = ['{"items":[{"key":"cr_new","kind":"utc"},{"key":"it_live","kind":"uti"}]}']
+[[test.field]]
+resource = "cr_new.utc"
+field = "Tag"
+value = "CR_NEW"
+[[test.field]]
+resource = "it_live.uti"
+field = "Cost"
+value = 21
+[[test.field]]
+resource = "it_mine.uti"
+field = "Cost"
+value = 30
+[[test.field]]
+resource = "it_diff.uti"
+field = "Cost"
+value = 70
+[[test.field]]
+resource = "module.ifo"
+field = "/VarTable[0]/Value"
+value = '{"uti:it_same":1,"uti:it_live":2,"uti:it_mine":1,"uti:it_both":1,"uti:it_gone":1,"uti:it_base":2,"utc:cr_new":1,"uti:it_plain":3}'
+[[test.field]]
+resource = "module.ifo"
+field = "/VarTable[1]/Value"
+value = '{"uti:it_same":"aaaaaaaaaaaaaaaa70a340ec59bcf0be","uti:it_live":"2222222222222222c53d26c4747eb138","uti:it_mine":"33333333333333330000000000000000","uti:it_both":"44444444444444440000000000000000","uti:it_gone":"666666666666666670518c8c03b5b4b6","utc:cr_new":"bbbbbbbbbbbbbbbbea8b19ecff1345d2","uti:it_base":"9999999999999999*","uti:it_diff":"8888888888888888?","uti:it_plain":"777777777777777729064a4dc2244aae"}'
+
+[[test]]
+name = "the builder's own work, ticked, is replaced: one compared already costs no fetch, the rest go in one call"
+command = "update-blueprints"
+signed_in = "alice"
+yes = true
+answers = { "mine:uti:it_mine" = true, "mine:uti:it_base" = true, "unknown:uti:it_diff" = true }
+log = [
+  "it_diff.uti: replaced with live's revision 4 (your changes to it are gone; Undo brings them back)",
+  "it_base.uti: replaced with live's revision 2",
+  "it_mine.uti: replaced with live's revision 1",
+  "5 of 5 chosen blueprints are live's now. 3 of them had your changes, now replaced (in the log). 1 left as they are.",
+]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/uti"
+file = "replies/update/list-uti.json"
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/utc"
+file = "replies/update/list-utc.json"
+[[test.reply]]
+method = "GET"
+url = "https://builders.layonara.com/api/v1/builder/res/ut*"
+again = true
+json = { items = [] }
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+file = "replies/update/compare.json"
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+file = "replies/update/fetch-mine.json"
+[[test.field]]
+resource = "it_mine.uti"
+field = "Cost"
+value = 31
+[[test.field]]
+resource = "it_diff.uti"
+field = "Cost"
+value = 71
+[[test.field]]
+resource = "it_base.uti"
+field = "Cost"
+value = 81
+[[test.field]]
+resource = "it_both.uti"
+field = "Cost"
+value = 40
+
+[[test]]
+name = "a response's more is asked for again, and a missing key is said by its key"
+command = "update-blueprints"
+signed_in = "alice"
+yes = true
+log = ["cr_new.utc: live's revision 1", "it_live.uti: live's revision 2", "2 of 2 chosen blueprints are live's now."]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/uti"
+file = "replies/update/list-uti.json"
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/utc"
+file = "replies/update/list-utc.json"
+[[test.reply]]
+method = "GET"
+url = "https://builders.layonara.com/api/v1/builder/res/ut*"
+again = true
+json = { items = [] }
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+json = { items = [], missing = [{ kind = "uti", key = "it_plain", status = 404, reason = "retired", detail = "it_plain.uti was retired." }, { kind = "uti", key = "it_diff", status = 404, reason = "missing", detail = "it_diff.uti was never published." }, { kind = "uti", key = "it_base", status = 404, reason = "missing", detail = "x" }], more = [] }
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+file = "replies/update/fetch-first.json"
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+file = "replies/update/fetch-rest.json"
+
+[[test]]
+name = "a key live can't give is reported by its key, the rest written"
+command = "update-blueprints"
+signed_in = "alice"
+yes = true
+resources = ["it_live.uti", "module.ifo"]
+log = ["it_plain.uti: not compared, it_plain.uti was retired.", "cr_new.utc: not fetched, cr_new.utc was retired.", "it_live.uti: live's revision 2", "1 of 2 chosen blueprints are live's now. 1 couldn't be fetched (in the log)."]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/uti"
+file = "replies/update/list-uti.json"
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/utc"
+file = "replies/update/list-utc.json"
+[[test.reply]]
+method = "GET"
+url = "https://builders.layonara.com/api/v1/builder/res/ut*"
+again = true
+json = { items = [] }
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+json = { items = [], missing = [{ kind = "uti", key = "it_plain", status = 404, reason = "retired", detail = "it_plain.uti was retired." }], more = [] }
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+file = "replies/update/fetch-missing.json"
+
+[[test]]
+name = "a refusal partway (the day's fetches used) keeps what came, and says when to try again"
+command = "update-blueprints"
+signed_in = "alice"
+yes = true
+log = ["cr_new.utc: live's revision 1", "It stopped early: Daily limit reached (try again in 3600 s)"]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/uti"
+file = "replies/update/list-uti.json"
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/utc"
+file = "replies/update/list-utc.json"
+[[test.reply]]
+method = "GET"
+url = "https://builders.layonara.com/api/v1/builder/res/ut*"
+again = true
+json = { items = [] }
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+file = "replies/update/compare.json"
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+file = "replies/update/fetch-first.json"
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+status = 429
+headers = { "retry-after" = "3600" }
+json = { detail = "Daily limit reached" }
+[[test.field]]
+resource = "cr_new.utc"
+field = "Tag"
+value = "CR_NEW"
+[[test.field]]
+resource = "it_live.uti"
+field = "Cost"
+value = 20
+
+[[test]]
+name = "declining all of it: nothing fetched, what comparing learned recorded"
+command = "update-blueprints"
+signed_in = "alice"
+yes = true
+answers = { "new:utc" = false, "live:uti" = false }
+log = ["Nothing fetched: the 6 that differ from live's are left as they are."]
+resources = ["module.ifo"]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/uti"
+file = "replies/update/list-uti.json"
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/utc"
+file = "replies/update/list-utc.json"
+[[test.reply]]
+method = "GET"
+url = "https://builders.layonara.com/api/v1/builder/res/ut*"
+again = true
+json = { items = [] }
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+file = "replies/update/compare.json"
+
+[[test]]
+name = "declining the comparison: copies with no record are left alone and cost no fetch"
+command = "update-blueprints"
+signed_in = "alice"
+answers = { "new:utc" = false, "live:uti" = false }
+log = ["3 with no record were not compared", "Nothing fetched: the 4 that differ from live's are left as they are."]
+edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/uti"
+file = "replies/update/list-uti.json"
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/utc"
+file = "replies/update/list-utc.json"
+[[test.reply]]
+method = "GET"
+url = "https://builders.layonara.com/api/v1/builder/res/ut*"
+again = true
+json = { items = [] }
+
+[[test]]
+name = "501 new blueprints go in two calls of 500 and 1"
+command = "update-blueprints"
+module = "bare"
+signed_in = "alice"
+log = ["501 of 501 chosen blueprints are live's now."]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/utc"
+file = "replies/update/list-utc-501.json"
+[[test.reply]]
+method = "GET"
+url = "https://builders.layonara.com/api/v1/builder/res/ut*"
+again = true
+json = { items = [] }
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+file = "replies/update/fetch-500.json"
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+file = "replies/update/fetch-501.json"
+[[test.field]]
+resource = "cr_n500.utc"
+field = "Tag"
+value = "CR_N500"
+
+[[test]]
+name = "a module made before Update Blueprints: compared by content, the same recorded, one that differs left unticked"
+command = "update-blueprints"
+module = "blueprints"
+signed_in = "alice"
+yes = true
+log = ["it_old.uti: differ from live's, with no record", "1 of the 2 with no record are live's already, recorded so", "Nothing fetched: the 1 that differ from live's are left as they are."]
+resources = ["module.ifo"]
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/uti"
+file = "replies/update/list-uti-blueprints.json"
+[[test.reply]]
+method = "GET"
+url = "https://builders.layonara.com/api/v1/builder/res/ut*"
+again = true
+json = { items = [] }
+[[test.reply]]
+method = "POST"
+url = "https://builders.layonara.com/api/v1/builder/res/fetch"
+file = "replies/update/compare-blueprints.json"
+[[test.field]]
+resource = "it_old.uti"
+field = "Cost"
+value = 9
+[[test.field]]
+resource = "module.ifo"
+field = "/VarTable[1]/Value"
+value = '{"uti:it_sword":4}'
+[[test.field]]
+resource = "module.ifo"
+field = "/VarTable[2]/Value"
+value = '{"uti:it_old":"eeeeeeeeeeeeeeee?","uti:it_sword":"dddddddddddddddddaf12448631ed812"}'
+
+[[test]]
+name = "nothing differs: said so, nothing written"
+command = "update-blueprints"
+signed_in = "alice"
+log = ["The module's blueprints are live's already (1)."]
+edits = 0
+[[test.reply]]
+url = "https://builders.layonara.com/api/v1/builder/res/uti"
+json = { kind = "uti", items = [{ key = "it_same", rev = 1, sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", origin = "module" }] }
+[[test.reply]]
+method = "GET"
+url = "https://builders.layonara.com/api/v1/builder/res/ut*"
+again = true
+json = { items = [] }

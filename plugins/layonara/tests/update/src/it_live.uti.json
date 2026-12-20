@@ -1,0 +1,37 @@
+{
+  "__data_type": "UTI ",
+  "BaseItem": {
+    "type": "int",
+    "value": 1
+  },
+  "Cost": {
+    "type": "dword",
+    "value": 20
+  },
+  "LocalizedName": {
+    "type": "cexolocstring",
+    "value": {
+      "0": "it_live"
+    }
+  },
+  "PaletteID": {
+    "type": "byte",
+    "value": 1
+  },
+  "StackSize": {
+    "type": "word",
+    "value": 1
+  },
+  "Tag": {
+    "type": "cexostring",
+    "value": "IT_LIVE"
+  },
+  "TemplateResRef": {
+    "type": "resref",
+    "value": "it_live"
+  },
+  "PropertiesList": {
+    "type": "list",
+    "value": []
+  }
+}

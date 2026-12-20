@@ -8,6 +8,7 @@ local tiles = require("tiles")
 local newmodule = require("newmodule")
 local haks = require("haks")
 local blueprint = require("blueprint")
+local update = require("update")
 
 local KEEP_LIVE, TAKE_MINE = "Keep live's", "Take mine"
 local UPDATE, ANYWAY, CANCEL =
@@ -213,6 +214,8 @@ mg.command("fetch", api.command(function(ctx)
 end))
 
 mg.command("fetch-blueprint", api.command(blueprint.fetch))
+
+mg.command("update-blueprints", api.command(update.command))
 
 mg.command("forge", api.command(forge.fetch))
 
