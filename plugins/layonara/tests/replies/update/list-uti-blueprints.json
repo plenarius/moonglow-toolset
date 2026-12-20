@@ -1,0 +1,17 @@
+{
+  "kind": "uti",
+  "items": [
+    {
+      "key": "it_sword",
+      "rev": 4,
+      "sha": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "origin": "module"
+    },
+    {
+      "key": "it_old",
+      "rev": 7,
+      "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "origin": "module"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "kind": "utc",
+  "items": [
+    {
+      "key": "cr_new",
+      "rev": 1,
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "hak:l64_creatures"
+    }
+  ]
+}

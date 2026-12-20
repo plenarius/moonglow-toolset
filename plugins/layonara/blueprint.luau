@@ -6,10 +6,24 @@ local blueprint = {}
 
 -- The kinds in the form's order, with their names.
 local KINDS = {
-  { ext = "utc", name = "Creature" }, { ext = "uti", name = "Item" }, { ext = "utp", name = "Placeable" },
-  { ext = "utd", name = "Door" }, { ext = "ute", name = "Encounter" }, { ext = "utm", name = "Store" },
-  { ext = "uts", name = "Sound" }, { ext = "utt", name = "Trigger" }, { ext = "utw", name = "Waypoint" },
+  { ext = "utc", name = "Creature", names = "Creatures" }, { ext = "uti", name = "Item", names = "Items" },
+  { ext = "utp", name = "Placeable", names = "Placeables" }, { ext = "utd", name = "Door", names = "Doors" },
+  { ext = "ute", name = "Encounter", names = "Encounters" }, { ext = "utm", name = "Store", names = "Stores" },
+  { ext = "uts", name = "Sound", names = "Sounds" }, { ext = "utt", name = "Trigger", names = "Triggers" },
+  { ext = "utw", name = "Waypoint", names = "Waypoints" },
 }
+blueprint.KINDS = KINDS
+
+-- Records a live blueprint the module's copy now is (as a fetch answered it), for Send for Review and Update Blueprints.
+function blueprint.keep(ctx, book, ext: string, key: string, live)
+  res.keep(book, ext, key, tonumber(live.rev) or 0, tostring(live.sha or ""), res.hash_of(ctx, ext, key))
+end
+
+-- Writes a live blueprint (as a fetch answered it) into the module and records it.
+function blueprint.take(ctx, book, ext: string, key: string, live)
+  res.write(ctx, ext, key, live.docs)
+  blueprint.keep(ctx, book, ext, key, live)
+end
 
 local function choice(k): string
   return `{k.name} ({k.ext})`
@@ -70,14 +84,15 @@ function blueprint.fetch(ctx)
     api.stop(`{file}: Layonara's builder service answered no blueprint`)
   end
   local rev = tonumber(live.rev) or 0
-  local base = res.base(ctx, ext, key)
+  local book = res.book(ctx)
+  local base = res.seen(book, ext, key)
   if res.has(ctx, ext, key) then
     if res.same(ctx, ext, key, live.docs) then
-      if base ~= rev then
-        res.record(ctx, ext, key, rev)
-      end
+      blueprint.keep(ctx, book, ext, key, live)
+      local changed = book.changed
+      res.save(ctx, book)
       ctx.log:info(`{file}: your copy is live's revision {rev} already`)
-      return if base ~= rev then { label = `Fetch Blueprint {file}` } else nil
+      return if changed then { label = `Fetch Blueprint {file}` } else nil
     end
     local from = if base == 0
       then "has no record of the revision it came from"
@@ -89,8 +104,8 @@ function blueprint.fetch(ctx)
     end
   end
   local had = res.has(ctx, ext, key)
-  res.write(ctx, ext, key, live.docs)
-  res.record(ctx, ext, key, rev)
+  blueprint.take(ctx, book, ext, key, live)
+  res.save(ctx, book)
   ctx.log:info(`{file}: {if had then "replaced with" else "fetched,"} live's revision {rev}`)
   if type(live.origin) == "string" and string.sub(live.origin, 1, 4) == "hak:" then
     ctx.log:info(`{file}: live's is in the hak {string.sub(live.origin, 5)}; the module's copy now comes before it`)
