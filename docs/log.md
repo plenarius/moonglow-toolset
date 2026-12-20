@@ -2,6 +2,8 @@
 
 ## 2026-12-19
 
+* **Update** (Layonara's fork): the version `5.32.0-layonara.3`, for the Layonara plugin's Update Blueprints… (plugin 1.7.0).
+
 * **Update** (Layonara's fork): the version `5.32.0-layonara.2`, for the Layonara plugin's Fetch Blueprint… (plugin 1.6.0).
 
 ## 2026-12-18
