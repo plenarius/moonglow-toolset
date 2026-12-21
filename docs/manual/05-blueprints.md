@@ -3,10 +3,12 @@ type: Manual Page
 title: Blueprints
 description: Blueprints - the palettes in the Right Dock (types, Standard and Custom, search, List and Gallery, Group by, categories, the right-click menu), the Appearance Gallery, the blueprint editors (header with OK and Cancel, the page rail and pages on one scroll, sections in columns, each kind's pages including a creature's Sound set and Faction on Basic, the project's names, tooltips, and hidden fields, the project's variables as fields on the Project Variables page, pages that plugins add), the wizards, Update Instances, and instances in the Properties panel.
 tags: [manual, blueprints, palettes]
-generated: { by: codex/gpt-6.3-astra, at: 2026-12-18T07:07:06Z }
+generated: { by: codex/gpt-6.3-astra, at: 2026-12-19T06:42:15Z }
 status: stable
 stale_after: 2027-03-13T00:00:00Z
 sources:
+  - { id: creature, resource: crates/mg-ui/src/blueprint/creature.rs }
+  - { id: parts, resource: crates/mg-ui/src/blueprint/part_gallery.rs }
   - { id: delete, resource: crates/mg-ui/src/palette_delete.rs }
   - { id: references, resource: crates/mg-ui/src/references.rs }
   - { id: choices, resource: crates/mg-ui/src/widgets.rs }
@@ -1415,14 +1417,18 @@ Shared parts:
     - Moonglow keeps a replacement of a texture that the model does not
       have, and shows it *(not in the model)*. **Any name** adds a
       replacement for any two names.
-    - The area view and the model viewer show the replacements as the
-      game draws them. A replacement changes only a mesh's own texture,
-      not the textures of its material. If the new name is a material
-      (an MTR), the mesh is drawn with that material. If the mesh has a
-      material with the same name as its texture, and that material
-      gives a texture, the material's texture is drawn, and the
-      replacement shows nothing. A material that a mesh names with
-      `materialname` is lost when the object has any replacement.
+    - A static placeable keeps its original appearance. You can store
+      texture replacements on it. To see them in the game or in
+      Moonglow, clear **Static**.
+    - On other objects a replacement changes the mesh's own texture.
+      If the new name is a material (an MTR), it brings its maps and
+      settings. If that material gives no first texture, the mesh keeps
+      its original image. If the new name is a picture, a material named
+      like the old texture can still cover it with its own first texture.
+    - A replacement can also affect other meshes on the same object.
+      Even a replacement for a name the model does not use removes the
+      materials the meshes name with `materialname`. A material named
+      like the mesh's texture can then take over.
     - A placeable's or a door's textures are its model's. An item's
       textures are those of the models that its base item and parts
       give it.
@@ -1880,7 +1886,19 @@ that portraits.2da does not have, the portrait stays as it is.
 - **Appearance** has the creature's wings, tail, colors, and body parts.
   The creature's model, as it looks now, is in the Preview panel beside
   the editor. Thus a change shows as you make it.
-  - A body part can be **0 (none)**, which draws nothing.
+  - For a creature made of parts, go to **Body Parts**. Under
+    **Pictures of**, choose a part such as **Head** or **Torso**.
+    The pictures show that part alone, in the creature's colors, even
+    if armor covers it in Preview. The lists offer the same choices.
+  - Click a picture to use it. With the gallery in focus, use the arrow
+    keys to browse and press **Enter** or **Space** to choose. The two
+    sides are independent. For example, changing the right hand leaves
+    the left hand as it was. Choose **0 (none)** to leave a part out.
+  - In a wide window the gallery fills the space beside the lists down
+    to the last part. In a narrow window it sits above the lists.
+  - If you edit several creatures together, the pictures use the first
+    creature's body and colors. Your choice applies to the group in one
+    Undo step.
   - Wings or a tail that are an effect (CEP's `@VFX` rows) show their
     particles, as a held torch shows its flame.
   - Each part's list offers the numbers that the creature's phenotype
