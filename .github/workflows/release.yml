@@ -24,6 +24,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The commit a report from Help › Report a Problem names.
+  MOONGLOW_COMMIT: ${{ github.sha }}
 
 # Caches are saved by develop (a fork's: layonara) alone (as ci.yml's):
 # a tag's could only be read by that tag's runs again, and GitHub keeps

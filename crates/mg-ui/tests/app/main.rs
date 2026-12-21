@@ -114,6 +114,7 @@ mod quick_open;
 mod read_only;
 mod recent_modules;
 mod renderer_check;
+mod report_problem;
 mod resize_area;
 mod resources;
 mod resources_panel;

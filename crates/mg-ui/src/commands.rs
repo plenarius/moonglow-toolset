@@ -134,6 +134,8 @@ pub enum Id {
     QuickOpen,
     /// Asks GitHub whether a newer Moonglow is out (`updates`).
     CheckUpdates,
+    /// Help › Report a Problem… (Layonara's build): `report`.
+    ReportProblem,
     About,
     /// Tools › Preview: the Right Dock shown on its Preview panel, as
     /// Tools › Palettes shows it on the Palette (the Preview window's
@@ -369,6 +371,7 @@ pub const MENUS: [(&str, &[Item]); 8] = [
             Do(Id::CommandPalette),
             Separator,
             Do(Id::CheckUpdates),
+            Do(Id::ReportProblem),
             Do(Id::About),
         ],
     ),
@@ -740,6 +743,11 @@ impl Id {
                 "Check for Updates…",
                 "Ask GitHub whether a newer Moonglow is out (nothing is downloaded)",
             ),
+            Id::ReportProblem => (
+                "report-problem",
+                "Report a Problem…",
+                "Open Layonara's report form in your browser, with Moonglow's version and recent log",
+            ),
             Id::About => ("about", "About Moonglow Toolset", ""),
             // (The Preview window's id, and so a key given it, as before.)
             Id::PreviewWindow => (
@@ -924,6 +932,7 @@ impl Id {
             | Id::CommandPalette
             | Id::QuickOpen
             | Id::CheckUpdates
+            | Id::ReportProblem
             | Id::About
             | Id::PreviewWindow
             | Id::FullScreen
@@ -1303,6 +1312,7 @@ impl Id {
                 return;
             }
             Id::CheckUpdates => return crate::updates::check_now(app),
+            Id::ReportProblem => return crate::report::open(app, ctx),
             Id::GoToStart => {
                 crate::area_view::go_to_start(app);
                 return;
