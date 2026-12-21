@@ -1,5 +1,9 @@
 # Update log
 
+## 2026-12-20
+
+* **Added** (Layonara's fork): [Help › Report a Problem…](manual/02-main-window.md#menus), which opens Layonara's report form in the browser with the version, system, open module and resource and the log's last lines filled in.
+
 ## 2026-12-19
 
 * **Update** (Layonara's fork): the version `5.32.0-layonara.3`, for the Layonara plugin's Update Blueprints… (plugin 1.7.0).

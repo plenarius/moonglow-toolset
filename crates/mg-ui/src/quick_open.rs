@@ -1240,6 +1240,7 @@ pub(crate) fn runs_from_field(id: Id) -> bool {
         | Id::CommandPalette
         | Id::QuickOpen
         | Id::CheckUpdates
+        | Id::ReportProblem
         | Id::About
         | Id::FullScreen
         | Id::ViewTree

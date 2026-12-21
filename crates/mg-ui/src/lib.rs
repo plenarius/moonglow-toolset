@@ -108,6 +108,7 @@ pub mod quick_open;
 pub mod recovery;
 pub mod references;
 pub mod renderer_check;
+mod report;
 mod report_table;
 mod ro_gff;
 pub mod row_copy;
