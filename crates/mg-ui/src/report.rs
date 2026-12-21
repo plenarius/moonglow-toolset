@@ -74,10 +74,9 @@ impl Facts {
                     Level::Warning => "warning: ",
                     Level::Error => "error: ",
                 };
-                let line = app.log.shown(i);
                 let line = match app.log.times.get(i) {
-                    Some(at) => line.replacen(at, &format!("{at} {mark}"), 1),
-                    None => format!("{mark}{line}"),
+                    Some(at) => format!("{at} {mark}{}", entries[i].1),
+                    None => format!("{mark}{}", entries[i].1),
                 };
                 line.trim_end().to_string()
             })
