@@ -3662,6 +3662,50 @@ fn armor_part_pictures() {
     shoot(&mut h, &dir, &named("armor-parts-shoulder"));
 }
 
+/// A human commoner's body parts on the Appearance page.
+#[test]
+#[ignore]
+fn creature_part_pictures() {
+    mg_testkit::gpu::hold();
+    let root = mg_testkit::corpus!();
+    let dir = mg_testkit::output_dir("screens");
+    let key = ResKey::parse("nw_commale", ResType::UTC).unwrap();
+    let size = egui::vec2(1340.0, 1240.0);
+    let mut h = pictured_blueprint(&root, &dir, ("nw_commale", ResType::UTC), "Appearance", size);
+    let fields = [
+        ("Appearance_Type", mg_gff::Value::Word(6)),
+        ("Appearance_Head", mg_gff::Value::Byte(2)),
+        ("BodyPart_Torso", mg_gff::Value::Byte(1)),
+        ("Color_Skin", mg_gff::Value::Byte(3)),
+        ("Color_Hair", mg_gff::Value::Byte(13)),
+        ("Color_Tattoo1", mg_gff::Value::Byte(30)),
+        ("Color_Tattoo2", mg_gff::Value::Byte(47)),
+    ];
+    let edits = fields
+        .into_iter()
+        .map(|(label, value)| mg_edit::Edit::SetField {
+            key,
+            path: GffPath::root(),
+            label: label.into(),
+            value: Some(value),
+        })
+        .collect();
+    h.state_mut().actions.push(mg_ui::Action::Apply(mg_edit::Command::new("Human", edits)));
+    place(&mut h, &mg_ui::Tab::Blueprint(key), (20.0, 40.0), (size.x - 40.0, size.y - 50.0));
+    h.run_steps(60);
+    shoot(&mut h, &dir, "creature-parts");
+    h.get_by(|n| {
+        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Torso")
+    })
+    .click();
+    h.run_steps(60);
+    shoot(&mut h, &dir, "creature-parts-torso");
+    h.set_size(egui::vec2(740.0, 1040.0));
+    place(&mut h, &mg_ui::Tab::Blueprint(key), (20.0, 40.0), (440.0, 970.0));
+    h.run_steps(60);
+    shoot(&mut h, &dir, "creature-parts-narrow");
+}
+
 /// A creature's appearances as pictures: the bandit as it is (its head,
 /// colors, armor and sword) in another appearance, beside the row the
 /// pointer rests on in its Appearance list, and in the Appearance Gallery
@@ -5333,6 +5377,7 @@ fn script_editor() {
     string sLabel = "effect event";
     int bReady = TRUE;
     int bDone = FALSE;
+    object oSelf = OBJECT_SELF;
     // TRUE and FALSE stay plain here
     string sText = "TRUE FALSE";
     int TRUE_COUNT;
@@ -5367,6 +5412,11 @@ fn script_editor() {
     h.run();
     h.run();
     shoot(&mut h, &dir, "script-editor");
+    // Give Keyword and Constant distinct colors for comparison with OBJECT_SELF.
+    h.state_mut().settings.script_style.colors[3] = Some([90, 200, 255]);
+    h.state_mut().settings.script_style.colors[6] = Some([255, 155, 220]);
+    h.run();
+    shoot(&mut h, &dir, "script-constants");
 }
 
 /// The script's Reference and Help where no board draws them (M4's U12):
@@ -9562,6 +9612,81 @@ fn plugin_kinds() {
     h.get_by_label("Panel: Module Overview").scroll_to_me();
     h.run_steps(3);
     shoot(&mut h, &dir, "plugin-kinds-window");
+}
+
+/// The question about an external program and the Plugins tab with one, in
+/// `target/test-output/screens-programs/`, at a usual and at the least
+/// size: a project with a script and a program of its own (the scripts'
+/// question, then the program's), then installed ones, one whose
+/// interpreter is not there. Nothing is allowed, so no program starts.
+#[test]
+#[ignore]
+fn external_programs() {
+    mg_testkit::gpu::hold();
+    let dir = mg_testkit::scratch_dir("screens-programs");
+    let project = dir.join("project");
+    let mut m = mg_module::Module::new();
+    m.set_info(&mg_gff::Gff::new(*b"IFO ")).unwrap();
+    m.save_as(&mg_module::ModuleLocation::Folder(project.clone())).unwrap();
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/plugins/examples/builder-tags");
+    let script = project.join("plugins/builder-tags");
+    std::fs::create_dir_all(&script).unwrap();
+    for file in ["plugin.cfg", "main.luau"] {
+        std::fs::copy(example.join(file), script.join(file)).unwrap();
+    }
+    let program = |at: std::path::PathBuf, id: &str, name: &str, interpreter: &str| {
+        std::fs::create_dir_all(at.join("files")).unwrap();
+        let cfg = format!(
+            "[plugin]\nid = \"{id}\"\nname = \"{name}\"\nversion = \"1.2.0\"\napi = \"0.17\"\n\
+             license = \"GPL-3.0-or-later\"\ndescription = \"Makes the server's loot tables \
+             from the team's spreadsheet.\"\nruntime = \"external\"\n\
+             program = \"files/loot.py\"\ninterpreter = \"{interpreter}\"\n\n\
+             [command]\nid = \"make\"\ntitle = \"Make Loot Tables\"\n\n\
+             [event]\nid = \"opened\"\non = \"module-opened\"\n"
+        );
+        std::fs::write(at.join("plugin.cfg"), cfg).unwrap();
+        std::fs::write(at.join("files/loot.py"), "raise SystemExit(1)\n").unwrap();
+    };
+    program(project.join("plugins/loot"), "test.loot", "Loot Tables", "python3");
+    program(dir.join("plugins/loot"), "test.installed-loot", "Loot Tables", "python3");
+    program(dir.join("plugins/lost"), "test.lost", "Lost Tables", "mg-no-such-interpreter");
+    for (size, word) in
+        [(egui::vec2(1100.0, 800.0), "normal"), (mg_ui::LEAST_WINDOW_SIZE, "narrow")]
+    {
+        let mut app = Moonglow::new(None, Box::new(NoDialogs::default()));
+        app.plugin_dir = Some(dir.join("plugins"));
+        app.plugin_answers = Some(dir.join(format!("{word}-scripts.toml")));
+        app.program_answers = Some(dir.join(format!("{word}-programs.toml")));
+        app.load_plugins();
+        app.open_module(&project);
+        app.palette_dock = false;
+        let mut h = Harness::builder()
+            .with_size(size)
+            .wgpu()
+            .build_ui_state(|ui, app: &mut Moonglow| app.ui(ui), app);
+        h.run();
+        shoot(&mut h, &dir, &format!("{word}-project-scripts"));
+        h.get_by_label("Decide Later").click();
+        h.run();
+        shoot(&mut h, &dir, &format!("{word}-project-program"));
+        h.get_by_label("Decide Later").click();
+        h.run();
+        h.state_mut().actions.push(mg_ui::Action::OpenTab(mg_ui::Tab::Plugins));
+        h.run_steps(4);
+        shoot(&mut h, &dir, &format!("{word}-manage-plugins"));
+        h.get_by_label("This Project's Plugins").scroll_to_me();
+        h.run_steps(4);
+        shoot(&mut h, &dir, &format!("{word}-manage-project-plugins"));
+        for (id, name) in [("test.installed-loot", "installed"), ("test.lost", "no-interpreter")] {
+            h.state_mut().enable_plugin(id, true);
+            h.run();
+            shoot(&mut h, &dir, &format!("{word}-question-{name}"));
+            h.get_by_label("Decide Later").click();
+            h.run();
+        }
+        assert!(h.state().enabled_plugins().is_empty(), "nothing was allowed");
+    }
 }
 
 /// A project's plugins (the builder-tags example in a project's
@@ -23720,6 +23845,7 @@ fn context_menu_gallery() {
     let git_key = ResKey::new(area, ResType::GIT);
     let mut git = m.gff(&git_key).unwrap().unwrap();
     let mut placeable = place(ResType::UTP, "plc_chest1", [8.0, 8.0]);
+    placeable.set("Tag", mg_gff::Value::String(b"GalleryChest".to_vec()));
     placeable.set("Static", mg_gff::Value::Byte(0));
     git.root.set("Placeable List", mg_gff::Value::List(vec![placeable]));
     let door = place(ResType::UTD, "nw_door_normal", [20.0, 8.0]);
@@ -23870,6 +23996,24 @@ fn context_menu_gallery() {
         gallery_right_click(&mut h, tab.center());
         gallery_shot(&mut h, &dir, "tab");
     });
+    menu!(h, "tab-key", {
+        h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F10);
+        h.run_steps(4);
+        gallery_shot(&mut h, &dir, "tab-key");
+    });
+
+    // Advertise a Viewer for the two row menus without running it.
+    let old = h.state().settings.moonglow_viewer.clone();
+    h.state_mut().settings.moonglow_viewer = Some(std::env::current_exe().unwrap());
+    h.state_mut().find_viewer();
+    unfold_left_dock(&mut h);
+    menu!(h, "viewer-outliner", {
+        select(&mut h, vec![(ObjectKind::Placeable, 0)]);
+        h.run_steps(15);
+        let row = h.get_by_label(mg_ui::OUTLINER).get_by_label_contains("GalleryChest").rect();
+        gallery_right_click(&mut h, row.center());
+        gallery_shot(&mut h, &dir, "viewer-outliner");
+    });
 
     // The module tree.
     unfold_left_dock(&mut h);
@@ -23933,6 +24077,16 @@ fn context_menu_gallery() {
         gallery_right_click(&mut h, row.center());
         gallery_shot(&mut h, &dir, "tree-placed-object");
     });
+    menu!(h, "viewer-tree", {
+        h.state_mut().settings.tree_tags = true;
+        h.get_by_label("Module Tree Rows").get_by_label("Placeables (1)").click();
+        h.run_steps(20);
+        let row = h.get_by_label("Module Tree Rows").get_by_label_contains("GalleryChest").rect();
+        gallery_right_click(&mut h, row.center());
+        gallery_shot(&mut h, &dir, "viewer-tree");
+    });
+    h.state_mut().settings.moonglow_viewer = old;
+    h.state_mut().find_viewer();
 
     // The palette.
     {
