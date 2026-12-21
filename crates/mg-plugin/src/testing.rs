@@ -1278,6 +1278,7 @@ fn held(
         };
     }
     let input = Input {
+        budget: plugin.manifest.is_external().then_some(crate::external::BATCH_BUDGET),
         selection,
         settings: Some(settings),
         values,
@@ -1475,7 +1476,10 @@ fn held(
         fixture.data.invalidate();
         let after = match (&t.check, &run) {
             (Some(id), _) => {
-                let input = Input::new(ws.module.clone(), game);
+                let input = Input {
+                    budget: plugin.manifest.is_external().then_some(crate::external::BATCH_BUDGET),
+                    ..Input::new(ws.module.clone(), game)
+                };
                 crate::run_check(plugin, id, input, host.clone())
             }
             (None, Run::Builtin(b)) => Ok(run_builtin(b, &ws.module, fixture)),

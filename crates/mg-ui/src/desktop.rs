@@ -634,6 +634,7 @@ impl Moonglow {
                 );
             }
         }
+        widgets::routed_paste_arrives(&ctx, focused && !blocked);
         let mut input = self.desktop.inputs.remove(&w.id).unwrap_or_default();
         input.exchange(self);
         let bars = std::mem::replace(&mut self.pointer_on_bars, false);
@@ -676,6 +677,7 @@ impl Moonglow {
         ui.spacing_mut().window_margin = egui::Margin::ZERO;
         let mut dock = std::mem::replace(&mut self.dock, DockState::new(vec![]));
         DockArea::new(&mut dock)
+            .tab_context_menus(false)
             .id(w.id.0)
             .style(mg_uikit::dock::doc_tabs_style(ui))
             .show_close_buttons(false)

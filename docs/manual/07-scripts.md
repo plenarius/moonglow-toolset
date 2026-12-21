@@ -3,8 +3,12 @@ type: Manual Page
 title: Scripts
 description: Scripts - the script editor, finding your way in code, the compiler, and script fields (the drop list, Select Resource, Edit on an empty field or on a game script).
 tags: [manual, scripts, nwscript]
-generated: { by: codex/gpt-6.3-astra, at: 2026-12-18T06:35:24Z }
+generated: { by: codex/gpt-6.3-astra, at: 2026-12-19T03:09:27Z }
 sources:
+  - id: nwnsc-115
+    resource: "https://github.com/nwneetools/nwnsc/releases/tag/v1.1.5"
+  - id: external-compiler
+    resource: "crates/mg-module/src/external_compiler.rs, ExternalCompiler and collect_messages"
   - id: script-colors
     resource: "crates/mg-ui/src/script_view.rs, element and highlight"
   - id: engine-types
@@ -32,10 +36,10 @@ the same untitled script.
 
 The editor uses the **Keyword** color for NWScript types such as `int`
 and `object`, including the eight engine types `effect`, `event`, `location`,
-`talent`, `itemproperty`, `sqlquery`, `cassowary`, and `json`. The constants
-`TRUE` and `FALSE` use the same color. These names are case-sensitive.
-You can change the color in **Tools › Options › Script Editor › Font
-and Colors**.
+`talent`, `itemproperty`, `sqlquery`, `cassowary`, and `json`. The editor
+uses the **Constant** color for `TRUE` and `FALSE`. These names are
+case-sensitive. You can change the two colors separately in **Tools ›
+Options › Script Editor › Font and Colors**.
 
 At 13 points, lines are 18 points apart. At other font sizes, the space
 between lines changes in proportion. The lines have numbers at the
@@ -693,6 +697,12 @@ from the module, its haks, and the game, in the game's order. Moonglow
 gives the program the scripts to compile and what they include, not the
 whole module. It gives the program nothing to read from the keyboard. If
 a run takes more than two minutes, Moonglow stops it and says so.
+
+With `nwnsc` 1.1.5, a dot in a script name can cause two scripts to
+write the same compiled file. The compiler takes `*` and `?` as wildcards.
+Moonglow leaves names with any of these characters out of the default
+`nwnsc` command. The dot in `.nss` is fine. If a script with an
+entry point has such a name, rename it or use the built-in compiler.
 
 **Build › Compile All Scripts** (F7, or **Compile** at the right end of
 the Top Bar) compiles every script in the module. The log lists the

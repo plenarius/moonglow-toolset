@@ -3566,7 +3566,7 @@ pub(crate) fn open_unless_escape<'a>(
 /// deletes. egui-winit does this on Windows alone (there the keys come as
 /// the events already); elsewhere they come as keys. A paste needs the
 /// clipboard, which the backend reads: Shift+Insert asks it to
-/// (`RequestPaste`), and the text comes as a Paste the next frame.
+/// ([`request_paste`]), and the text comes as a Paste in a later frame.
 pub(crate) fn clipboard_keys(ctx: &egui::Context) {
     use egui::{Event, Key, Modifiers};
     let mut paste = false;
@@ -3589,7 +3589,118 @@ pub(crate) fn clipboard_keys(ctx: &egui::Context) {
         }
     });
     if paste {
-        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        request_paste(ctx);
+    }
+}
+
+/// A desktop window's paste on its way through the main window
+/// ([`request_paste`]).
+#[derive(Clone)]
+struct RoutedPaste {
+    /// The window that asked. `None` once it lost the keys: the paste still
+    /// comes to the main window, which must not take it for its own.
+    host: Option<egui::ViewportId>,
+    /// The main window's frame it was asked in.
+    frame: u64,
+    came: Option<egui::Event>,
+}
+
+/// The main window's frames from a request to its paste: eframe queues the
+/// command as the asking frame ends, reads the clipboard once the next one
+/// is painted, and the event is the first of the one after.
+const ROUTED_PASTE_FRAMES: u64 = 2;
+
+fn routed_pastes_id() -> egui::Id {
+    egui::Id::unique("mg-routed-pastes")
+}
+
+/// Asks the backend for the clipboard as a Paste for the window being
+/// drawn. eframe (0.37) answers `RequestPaste` only for a window it draws
+/// itself: for a desktop window, drawn within the main one's frame
+/// (`show_viewport_immediate`), the request would stay queued for good. So
+/// the main window asks, [`routed_pastes_begin`] takes the answer from its
+/// events, and [`routed_paste_arrives`] gives it to the window that asked.
+pub(crate) fn request_paste(ctx: &egui::Context) {
+    use egui::{ViewportCommand, ViewportId};
+    let host = ctx.viewport_id();
+    if host == ViewportId::ROOT {
+        ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+        return;
+    }
+    // (The main window's count: each window has its own.)
+    let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
+    let asked = ctx.data_mut(|d| {
+        let routed = d.get_temp_mut_or_default::<Vec<RoutedPaste>>(routed_pastes_id());
+        // (One answer a frame, however many ask in it.)
+        let asked = routed.iter().any(|p| p.frame == frame);
+        if !asked {
+            routed.push(RoutedPaste { host: Some(host), frame, came: None });
+        }
+        asked
+    });
+    if !asked {
+        // (Minimized or covered, the main window reads the clipboard only
+        // in a frame it is told to paint all the same.)
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaste);
+    }
+}
+
+/// First in the main window's frame, before anything reads or clears its
+/// events: the paste a desktop window asked for ([`request_paste`]), kept
+/// for that window. Only the first event of the one frame it can come in is
+/// taken: an empty clipboard sends none, and a Ctrl+V in the main window is
+/// its own.
+pub(crate) fn routed_pastes_begin(ctx: &egui::Context) {
+    use egui::Event;
+    let id = routed_pastes_id();
+    let Some(mut routed) = ctx.data(|d| d.get_temp::<Vec<RoutedPaste>>(id)) else { return };
+    let now = ctx.cumulative_frame_nr();
+    routed.retain(|p| now <= p.frame + ROUTED_PASTE_FRAMES);
+    if let Some(p) = routed.iter_mut().find(|p| now == p.frame + ROUTED_PASTE_FRAMES)
+        && p.came.is_none()
+    {
+        p.came = ctx.input_mut(|i| {
+            matches!(i.events.first(), Some(Event::Paste(_) | Event::PasteImage(_)))
+                .then(|| i.events.remove(0))
+        });
+    }
+    if routed.is_empty() {
+        ctx.data_mut(|d| d.remove::<Vec<RoutedPaste>>(id));
+    } else {
+        ctx.data_mut(|d| d.insert_temp(id, routed));
+        ctx.request_repaint();
+    }
+}
+
+/// In a desktop window's frame, before anything reads its events: the paste
+/// it asked for, if it came, as the first of them. A window without the keys
+/// (`has_keys`), or that lost them since it asked, gets none.
+pub(crate) fn routed_paste_arrives(ctx: &egui::Context, has_keys: bool) {
+    let host = ctx.viewport_id();
+    let asked = paste_ids(ctx).0;
+    let lost = !has_keys
+        || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false))));
+    let came = ctx.data_mut(|d| {
+        // Don't let a button take the first Ctrl+V after focus returns.
+        if lost {
+            d.remove::<PasteAsked>(asked);
+        }
+        let mut routed = d.get_temp::<Vec<RoutedPaste>>(routed_pastes_id())?;
+        let mut came = None;
+        for p in routed.iter_mut().filter(|p| p.host == Some(host)) {
+            if lost {
+                p.host = None;
+            } else if p.came.is_some() {
+                p.host = None;
+                came = p.came.take();
+            }
+        }
+        d.insert_temp(routed_pastes_id(), routed);
+        came
+    });
+    if let Some(e) = came {
+        ctx.input_mut(|i| i.events.insert(0, e));
     }
 }
 
@@ -3606,18 +3717,18 @@ fn paste_ids(ctx: &egui::Context) -> (egui::Id, egui::Id) {
     (egui::Id::unique(("mg-paste-asked", viewport)), egui::Id::unique(("mg-paste-came", viewport)))
 }
 
-/// The passes an asked paste is waited for (the backend sends it the next
-/// frame; an empty clipboard sends nothing).
+/// How many passes a button waits for a paste. The backend sends it in a
+/// later frame. An empty clipboard sends nothing.
 const PASTE_WAIT: u64 = 10;
 
 /// A Paste button's press (Paste Set, Paste Color): asks the backend for
-/// the clipboard (`RequestPaste`), whose text comes as a later frame's
+/// the clipboard ([`request_paste`]), whose text comes as a later frame's
 /// Paste. That paste is the button's (`id`): [`pastes_begin`] takes it
 /// from the frame's events before anything else reads them (a
 /// conversation's Paste of lines, a focused field), and
 /// [`asked_paste`] gives it to the button.
 pub(crate) fn ask_paste(ctx: &egui::Context, id: egui::Id) {
-    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    request_paste(ctx);
     ctx.request_repaint();
     let pass = ctx.cumulative_pass_nr();
     let (asked, came) = paste_ids(ctx);
@@ -3921,7 +4032,10 @@ impl egui::Plugin for TextMenuInput {
 ///   whose release never comes.
 fn text_menu_input(ctx: &egui::Context, input: &mut egui::RawInput) {
     use egui::{Event, Key};
-    let mut m = text_menus(ctx);
+    // The hook runs before begin_pass switches to the incoming window.
+    // In a desktop window ctx.viewport_id() still names the main one.
+    let id = text_menus_id().with(input.viewport_id);
+    let Some(mut m) = ctx.data(|d| d.get_temp::<TextMenus>(id)) else { return };
     if m.open.is_none() && m.swallow.is_none() && !m.typed_away {
         return;
     }
@@ -4059,7 +4173,7 @@ fn text_menu_input(ctx: &egui::Context, input: &mut egui::RawInput) {
         }
     }
     m.typed_away = awaiting_text;
-    keep_text_menus(ctx, m);
+    ctx.data_mut(|d| d.insert_temp(id, m));
 }
 
 /// The next row on from `from` (down, or up), passing over rows that are
@@ -6104,16 +6218,27 @@ impl<'a> RowChoice<'a> {
     /// [`show`](Self::show), where the row of none may be chosen
     /// (`Some(None)`).
     pub(crate) fn show_optional(self, ui: &mut Ui) -> Option<Option<i64>> {
-        self.show_inner(ui, None)
+        self.show_inner(ui, None, false)
     }
 
     /// Keep this form's filter across popup dismissal. The closed box
     /// shows the query and steps through the same rows as the popup.
     pub(crate) fn show_retaining(self, ui: &mut Ui, query: &mut String) -> Option<i64> {
-        self.show_inner(ui, Some(query)).flatten()
+        self.show_inner(ui, Some(query), false).flatten()
     }
 
-    fn show_inner(self, ui: &mut Ui, mut retained: Option<&mut String>) -> Option<Option<i64>> {
+    /// For a mixed group, choosing the first object's row explicitly
+    /// gives it to the others too. Stepping at an endpoint never does.
+    pub(crate) fn show_group(self, ui: &mut Ui, mixed: bool) -> Option<i64> {
+        self.show_inner(ui, None, mixed).flatten()
+    }
+
+    fn show_inner(
+        self,
+        ui: &mut Ui,
+        mut retained: Option<&mut String>,
+        mixed: bool,
+    ) -> Option<Option<i64>> {
         let RowChoice {
             id,
             choices: listed,
@@ -6403,6 +6528,7 @@ impl<'a> RowChoice<'a> {
         });
         // The arrow keys step through it, as in Aurora (in the order
         // shown), and the wheel where asked.
+        let explicit = pick.is_some();
         let stepping = r.clicked() || r.has_focus() || (wheel && r.hovered());
         if pick.is_none() && stepping {
             let nav_key = (r.clicked() || r.has_focus())
@@ -6484,7 +6610,7 @@ impl<'a> RowChoice<'a> {
         if let (Some(about), Some(Ok(row))) = (about, current.map(usize::try_from)) {
             response.on_hover_ui(|ui| about(ui, row));
         }
-        pick.filter(|&p| p != current)
+        pick.filter(|&p| p != current || (mixed && explicit))
     }
 }
 
@@ -8505,52 +8631,55 @@ mod row_choice_tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 
-    /// The list of a dropdown of `count` rows (one of them long) open:
-    /// where its box is, and where its list is on each of the first 60
-    /// frames it is drawn.
-    fn open_list(count: usize, long_row: bool) -> (egui::Rect, Vec<egui::Rect>) {
-        struct State {
-            choices: Vec<mg_rules::Choice>,
-        }
+    fn list_box(
+        count: usize,
+        long_row: bool,
+        builder: egui_kittest::HarnessBuilder,
+    ) -> (egui::Rect, Harness<'static>) {
         let mut choices: Vec<_> = (0..count)
             .map(|row| mg_rules::Choice { row, text: format!("Choice {row:03}") })
             .collect();
         if long_row {
             choices[count / 2].text = "A choice with a name far longer than its box".into();
         }
-        let state = State { choices };
-        let mut h = Harness::builder()
-            .with_context_setup(mg_uikit::FieldLabels::install)
-            .with_size(egui::vec2(800.0, 600.0))
-            .build_ui_state(
-                |ui, s: &mut State| {
-                    // (The application's scroll bars: room of their own.)
-                    let bars = egui::style::ScrollStyle::solid();
-                    if ui.ctx().global_style().spacing.scroll != bars {
-                        ui.ctx().all_styles_mut(|s| s.spacing.scroll = bars);
-                    }
-                    let id = egui::Id::unique("list");
-                    ui.horizontal(|ui| {
-                        ui.add_space(100.0);
-                        super::row_choice(id, &s.choices, 3).name("List").width(160.0).show(ui);
-                    });
-                },
-                state,
-            );
+        let mut h = builder.with_size(egui::vec2(800.0, 600.0)).build_ui(move |ui| {
+            // (The application's scroll bars: room of their own.)
+            let bars = egui::style::ScrollStyle::solid();
+            if ui.ctx().global_style().spacing.scroll != bars {
+                ui.ctx().all_styles_mut(|s| s.spacing.scroll = bars);
+            }
+            let id = egui::Id::unique("list");
+            ui.horizontal(|ui| {
+                ui.add_space(100.0);
+                super::row_choice(id, &choices, 3).name("List").width(160.0).show(ui);
+            });
+        });
         h.run();
         let combo = egui_kittest::kittest::by().role(egui::accesskit::Role::ComboBox);
         let at = h.get(combo).rect();
         h.get(egui_kittest::kittest::by().role(egui::accesskit::Role::ComboBox)).click();
         // (Its first pass measures it, unseen.)
         h.step();
+        (at, h)
+    }
+
+    fn list_rect(h: &Harness<'_>) -> egui::Rect {
+        h.ctx
+            .memory(|m| {
+                let top = m.areas().top_layer_id(egui::Order::Foreground)?;
+                m.area_rect(top.id)
+            })
+            .expect("the list, open")
+    }
+
+    /// The box and its open list on each of the first 60 frames it is drawn.
+    fn open_list(count: usize, long_row: bool) -> (egui::Rect, Vec<egui::Rect>) {
+        let builder = Harness::builder().with_context_setup(mg_uikit::FieldLabels::install);
+        let (at, mut h) = list_box(count, long_row, builder);
         let mut lists = Vec::new();
         for _ in 0..60 {
             h.step();
-            let list = h.ctx.memory(|m| {
-                let top = m.areas().top_layer_id(egui::Order::Foreground)?;
-                m.area_rect(top.id)
-            });
-            lists.push(list.expect("the list, open"));
+            lists.push(list_rect(&h));
         }
         (at, lists)
     }
@@ -8575,6 +8704,49 @@ mod row_choice_tests {
         let (at, lists) = open_list(200, true);
         assert!(lists.iter().all(|l| *l == lists[0]), "{lists:?}");
         assert!(lists[0].width() > at.width() + 50.0, "{lists:?} beside {at:?}");
+    }
+
+    /// The reported growth took five to ten seconds. Exercise all ten at
+    /// a fractional display scale, including on Windows CI without a game.
+    #[test]
+    fn a_long_list_keeps_its_width_while_scrolled_and_filtered() {
+        // The Filter field reserves room for Clear using the application's
+        // button size and spacing.
+        let builder = Harness::builder()
+            .with_pixels_per_point(1.25)
+            .with_step_dt(1.0 / 144.0)
+            .with_context_setup(|ctx| {
+                mg_uikit::FieldLabels::install(ctx);
+                mg_uikit::apply(ctx, mg_uikit::Theme::Dark);
+            });
+        let (_, mut h) = list_box(200, true, builder);
+        h.step();
+        let list = list_rect(&h);
+        h.get_by_label("Choice 000");
+        for frame in 1..=1440 {
+            h.hover_at(list.center() + egui::vec2((frame % 7) as f32, 0.0));
+            if frame % 36 == 0 {
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -40.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            h.step();
+            assert_eq!(list_rect(&h).width(), list.width(), "frame {frame}");
+        }
+        assert!(h.query_by_label("Choice 000").is_none(), "scrolled past the first row");
+        h.get(egui_kittest::kittest::by().role(egui::accesskit::Role::TextInput)).click();
+        h.run_steps(2);
+        h.event(egui::Event::Text("199".into()));
+        for frame in 1..=60 {
+            h.step();
+            assert_eq!(list_rect(&h).width(), list.width(), "filtered frame {frame}");
+        }
+        h.get_by_label("Choice 199");
+        assert!(h.query_by_label("Choice 198").is_none(), "filtered to one row");
     }
 
     /// A question's "Always do this" box keeps its tick while the question
@@ -8814,6 +8986,33 @@ mod row_choice_tests {
 mod text_menu_tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
+
+    /// The window loses focus before a Paste Set answer arrives. A Ctrl+V
+    /// on the first frame back belongs to the focused field.
+    #[test]
+    fn an_interrupted_paste_button_leaves_the_next_paste_alone() {
+        use egui::{Event, RawInput, ViewportId};
+        let ctx = egui::Context::default();
+        let viewport_id = ViewportId::from_hash_of("variables");
+        let button = egui::Id::unique("var-set-paste");
+        for step in 0..3 {
+            let mut input = RawInput { viewport_id, focused: step != 1, ..Default::default() };
+            input.viewports.insert(viewport_id, Default::default());
+            if step == 2 {
+                input.events.push(Event::Paste("new text".into()));
+            }
+            let mut output = ctx.run_ui(input, |ui| {
+                super::routed_paste_arrives(ui.ctx(), step != 1);
+                if step == 0 {
+                    super::ask_paste(ui.ctx(), button);
+                } else if step == 2 {
+                    assert!(super::asked_paste(ui.ctx(), button).is_none());
+                    assert!(ui.input(|i| i.events.contains(&Event::Paste("new text".into()))));
+                }
+            });
+            output.textures_delta.clear();
+        }
+    }
 
     /// A text field whose text can't be changed (an immutable `&str`, as
     /// a text only looked at is shown) has Copy and Select All on its
