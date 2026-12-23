@@ -582,6 +582,9 @@ fn codepage(app: &Moonglow) -> mg_core::Codepage {
 fn open_doc(app: &mut Moonglow, key: ResKey, home: Home, edit: Editing, data: &[u8]) -> u32 {
     if let Some(d) = app.tables.iter().find(|d| d.key == key && d.home == home) {
         let id = d.id;
+        if edit.is_dirty() {
+            app.log.info(format!("{key} is already open. No copy was made."));
+        }
         app.actions.push(Action::OpenTab(Tab::Table(id)));
         return id;
     }
@@ -592,6 +595,10 @@ fn open_doc(app: &mut Moonglow, key: ResKey, home: Home, edit: Editing, data: &[
     take_bookmarks(&app.table_bookmarks, &mut doc, marks);
     doc.compact = is_compact(data);
     doc.read = Arc::from(data);
+    // Edit a Copy starts unsaved. It has no source to follow until Save.
+    if doc.edit.is_dirty() {
+        doc.read_at = f64::INFINITY;
+    }
     app.tables.push(doc);
     app.actions.push(Action::OpenTab(Tab::Table(id)));
     id
@@ -854,13 +861,7 @@ pub fn edit_copy(app: &mut Moonglow, key: ResKey, home: Home) -> Option<u32> {
         Ok(t) => {
             let mut edit = Editing::new(t);
             edit.mark_unsaved();
-            let id = open_doc(app, key, home, edit, &data);
-            // (Laid out as the game's copy, not read from its home: nothing
-            // there to follow until it is saved.)
-            if let Some(doc) = app.tables.iter_mut().find(|d| d.id == id) {
-                doc.read_at = f64::INFINITY;
-            }
-            Some(id)
+            Some(open_doc(app, key, home, edit, &data))
         }
         Err(e) => {
             app.log.error(e);
@@ -937,14 +938,43 @@ pub(crate) fn add_pending_lines(app: &mut Moonglow, at: usize) -> Result<(), Str
 
 /// Saves a table where it lives. Whether it was saved.
 pub fn save(app: &mut Moonglow, id: u32) -> bool {
-    let cp = codepage(app);
+    save_to(app, id, None)
+}
+
+fn save_to(app: &mut Moonglow, id: u32, file: Option<PathBuf>) -> bool {
     let Some(at) = app.tables.iter().position(|d| d.id == id) else { return false };
+    let doc = &app.tables[at];
+    // A background tab or an edit since the last poll may have missed
+    // the warning. Check the bytes before changing the talk table too.
+    let same = file
+        .as_ref()
+        .is_none_or(|to| matches!(&doc.home, Home::File(path) if crate::same_path(path, to)));
+    if same && doc.read_at != f64::INFINITY {
+        match changed_source(app, doc) {
+            Ok(Some(data)) => {
+                let key = doc.key;
+                source_changed(app, at, data);
+                if let Some(why) = &app.tables[at].problem {
+                    app.log.error(format!("{key} was not saved. {why}"));
+                    return false;
+                }
+                return true;
+            }
+            Err(e) => {
+                app.tables[at].problem = Some(format!("Not saved: {e}"));
+                return false;
+            }
+            Ok(None) => {}
+        }
+    }
+    let cp = codepage(app);
     if let Err(e) = add_pending_lines(app, at) {
         app.tables[at].problem = Some(format!("Not saved: {e}"));
         return false;
     }
     app.tables[at].commit();
-    let (key, home) = (app.tables[at].key, app.tables[at].home.clone());
+    let key = app.tables[at].key;
+    let home = file.map(Home::File).unwrap_or_else(|| app.tables[at].home.clone());
     let layout = match app.tables[at].compact {
         true => mg_2da::Layout::Compact,
         false => mg_2da::Layout::Aligned,
@@ -991,10 +1021,12 @@ pub fn save(app: &mut Moonglow, id: u32) -> bool {
             let where_ = home_text(app, &home);
             let doc = &mut app.tables[at];
             doc.edit.mark_saved();
+            doc.home = home;
+            doc.seen = None;
             doc.read = kept;
             doc.read_at = f64::NEG_INFINITY;
             doc.problem = None;
-            let more = match home {
+            let more = match &doc.home {
                 Home::Hak(_) => {
                     " (the hak's own Save writes its file; Tools › Reload Resources then \
                      shows the module the change)"
@@ -1021,16 +1053,7 @@ fn save_as_file(app: &mut Moonglow, id: u32) {
         return;
     };
     let path = if path.extension().is_some() { path } else { path.with_extension("2da") };
-    let Some(doc) = app.tables.iter_mut().find(|d| d.id == id) else { return };
-    let was = std::mem::replace(&mut doc.home, Home::File(path));
-    // (Its home once it is written there: a write that failed left a
-    // module's table pointing at a file that isn't there, and its next
-    // Save went there again, not into the module.)
-    if !save(app, id)
-        && let Some(doc) = app.tables.iter_mut().find(|d| d.id == id)
-    {
-        doc.home = was;
-    }
+    save_to(app, id, Some(path));
 }
 
 /// Where a table is, for its description to be looked for: what the
@@ -1058,7 +1081,11 @@ impl TableAt {
                 let hak = app.haks.iter().find(|d| d.id == *id)?;
                 let name = doc.key.to_string();
                 let beside = hak.hak.path.as_ref().map(|p| p.with_file_name(&name));
-                Some(TableAt::Hak { folder: hak.folder.clone(), beside, name })
+                (hak.folder.is_some() || beside.is_some()).then(|| TableAt::Hak {
+                    folder: hak.folder.clone(),
+                    beside,
+                    name,
+                })
             }
         }
     }
@@ -1103,7 +1130,7 @@ enum Looked {
 /// table's folder and read and parsed every description there: a hitch a
 /// second, with a folder of 20,000 files, while the tab was in front.
 fn look_for_description(
-    at: Option<TableAt>,
+    at: TableAt,
     had: Option<(PathBuf, Option<std::time::SystemTime>)>,
     walking: &std::sync::atomic::AtomicBool,
     hold: &std::sync::atomic::AtomicBool,
@@ -1112,7 +1139,7 @@ fn look_for_description(
     while hold.load(std::sync::atomic::Ordering::Relaxed) {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let Some(path) = at.and_then(|at| at.description()).filter(|p| p.is_file()) else {
+    let Some(path) = at.description().filter(|p| p.is_file()) else {
         return Looked::None;
     };
     let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
@@ -1126,15 +1153,28 @@ fn look_for_description(
     Looked::New(path, modified, files)
 }
 
-/// What the table was read from, as it is now: the module's resource (an
-/// Undo of the module may take its save back), the hak's (replaced in the
-/// hak editor) or the file's (changed outside). `None`: it is no more.
-fn source_now(app: &Moonglow, doc: &TableDoc) -> Option<Vec<u8>> {
-    match &doc.home {
-        Home::Module => Some(app.ws.as_ref()?.module.get(&doc.key)?.to_vec()),
-        Home::Hak(hak) => app.haks.iter().find(|d| d.id == *hak)?.hak.data(doc.key).ok(),
-        Home::File(path) => std::fs::read(path).ok(),
-    }
+/// New bytes since the last read or warning. Undo in the module or a
+/// replacement in the hak editor can change a table between polls too.
+fn changed_source(app: &Moonglow, doc: &TableDoc) -> Result<Option<Vec<u8>>, String> {
+    let data = match &doc.home {
+        Home::Module => {
+            let data = app.ws.as_ref().and_then(|ws| ws.module.get(&doc.key));
+            return Ok(data.filter(|d| **d != *doc.read).map(<[u8]>::to_vec));
+        }
+        Home::Hak(id) => {
+            let Some(d) = app.haks.iter().find(|d| d.id == *id) else { return Ok(None) };
+            match d.hak.data(doc.key) {
+                Err(_) if !d.hak.items().iter().any(|i| i.key == doc.key) => return Ok(None),
+                data => data?,
+            }
+        }
+        Home::File(path) => match std::fs::read(path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        },
+    };
+    Ok((data[..] != doc.read[..]).then_some(data))
 }
 
 /// What tells whether a table's source changed, without reading it.
@@ -1167,7 +1207,8 @@ fn seen_now(app: &Moonglow, doc: &TableDoc) -> Option<Seen> {
 /// nothing to follow.
 fn read_again(app: &mut Moonglow, ctx: &egui::Context, at: usize) {
     let now = ctx.input(|i| i.time);
-    if now - app.tables[at].read_at < 1.0 || app.tables[at].read.is_empty() {
+    let doc = &app.tables[at];
+    if now - doc.read_at < 1.0 || (doc.read.is_empty() && doc.problem.is_none()) {
         return;
     }
     app.tables[at].read_at = now;
@@ -1178,23 +1219,19 @@ fn read_again(app: &mut Moonglow, ctx: &egui::Context, at: usize) {
     if seen.is_some() && seen == app.tables[at].seen {
         return;
     }
-    let same = |app: &Moonglow| {
-        let doc = &app.tables[at];
-        let module = app.ws.as_ref().map(|ws| &ws.module);
-        doc.home == Home::Module && module.and_then(|m| m.get(&doc.key)) == Some(&doc.read[..])
-    };
-    if same(app) {
-        return;
+    if let Ok(data) = changed_source(app, &app.tables[at]) {
+        app.tables[at].seen = seen;
+        if let Some(data) = data {
+            source_changed(app, at, data);
+        }
     }
-    let Some(data) = source_now(app, &app.tables[at]) else { return };
-    app.tables[at].seen = seen;
-    if data[..] == app.tables[at].read[..] {
-        return;
-    }
+}
+
+fn source_changed(app: &mut Moonglow, at: usize, data: Vec<u8>) {
     let key = app.tables[at].key;
     let parsed = parse(app, key, &data);
     let doc = &mut app.tables[at];
-    doc.read = Arc::from(&data[..]);
+    doc.read = Arc::from(data);
     match parsed {
         Ok(t) if !doc.has_unsaved() => {
             // (The bookmarks by their rows' numbers: the rows read again
@@ -1203,7 +1240,7 @@ fn read_again(app: &mut Moonglow, ctx: &egui::Context, at: usize) {
             doc.edit = Editing::new(t);
             doc.set_bookmarked_rows(&marked);
             doc.history += 1;
-            doc.compact = is_compact(&data);
+            doc.compact = is_compact(&doc.read);
             doc.changed();
             doc.problem = None;
             app.log.info(format!("{key} was changed where it was read from: read again"));
@@ -1234,8 +1271,12 @@ fn describe(app: &mut Moonglow, ctx: &egui::Context, at: usize) {
         return;
     }
     app.tables[at].described_at = now;
-    let table = TableAt::of(app, &app.tables[at]);
-    let doc = &mut app.tables[at];
+    let Some(table) = TableAt::of(app, &app.tables[at]) else {
+        // There is no file or folder to search until the first save.
+        use_game_description(app, ctx, at);
+        return;
+    };
+    let doc = &app.tables[at];
     let had = (doc.described.as_ref()).and_then(|d| Some((d.path.clone()?, d.modified)));
     let walking = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let hold = app.hold_description_looks.clone();
@@ -1270,7 +1311,6 @@ pub(crate) fn follow_looks(app: &mut Moonglow, ctx: &egui::Context) {
 /// Windows CI outlasted `Harness::run`'s four steps). Whether one was
 /// under way (ended now or not).
 fn take_look(app: &mut Moonglow, ctx: &egui::Context, at: usize) -> bool {
-    use mg_module::table_desc::game_description;
     // (A look under way is looked at every frame.)
     if let Some((_, look)) = &app.tables[at].walking {
         if !look.is_finished() {
@@ -1284,27 +1324,27 @@ fn take_look(app: &mut Moonglow, ctx: &egui::Context, at: usize) -> bool {
                 read_description(app, at, Some(path), modified, Arc::new(files));
                 ctx.request_repaint();
             }
-            Looked::None => {
-                // Moonglow's, of the game's table of the name.
-                let had = app.tables[at].described.as_ref().map(|d| d.path.is_none());
-                match game_description(&app.tables[at].name()) {
-                    Some(_) if had == Some(true) => {}
-                    Some(_) => {
-                        read_description(app, at, None, None, Arc::default());
-                        ctx.request_repaint();
-                    }
-                    None if had.is_some() => {
-                        ctx.request_repaint();
-                        app.tables[at].described = None;
-                        app.tables[at].changed();
-                    }
-                    None => {}
-                }
-            }
+            Looked::None => use_game_description(app, ctx, at),
         }
         return true;
     }
     false
+}
+
+/// Use the built-in description when the builder has none.
+fn use_game_description(app: &mut Moonglow, ctx: &egui::Context, at: usize) {
+    let doc = &app.tables[at];
+    if doc.described.as_ref().is_some_and(|d| d.path.is_none()) {
+        return;
+    }
+    if mg_module::table_desc::game_description(&doc.name()).is_some() {
+        read_description(app, at, None, None, Arc::default());
+    } else if app.tables[at].described.take().is_some() {
+        app.tables[at].changed();
+    } else {
+        return;
+    }
+    ctx.request_repaint();
 }
 
 /// Reads a description (`path`'s file; `None`: Moonglow's of the game's
@@ -1339,9 +1379,7 @@ fn read_description(
 fn project_table(app: &Moonglow, d: &Described, name: &str) -> Option<Arc<TwoDa>> {
     let file = d.files.table_file(name)?;
     // (The same file however its path is written: `a/../b`.)
-    let same = |p: &std::path::Path| {
-        p == file || p.canonicalize().is_ok_and(|p| file.canonicalize().is_ok_and(|f| f == p))
-    };
+    let same = |p: &std::path::Path| crate::same_path(p, file);
     let named = |t: &&TableDoc| t.name().eq_ignore_ascii_case(name);
     let open = app.tables.iter().filter(named).find(|t| match &t.home {
         Home::File(p) => same(p),
@@ -1986,7 +2024,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, id: u32) {
 }
 
 /// A row's number's tip in the grid's gutter.
-pub const GUTTER_TIP: &str = "Click to bookmark the row, or take its bookmark off";
+pub const GUTTER_TIP: &str = "Add or remove a bookmark on this row";
 
 /// Where the grid of table `id` notes its current row's band as drawn
 /// (its row and rect), for the tests.
@@ -2015,7 +2053,7 @@ struct Asked {
 }
 
 /// The tip of the header's "N cells are wrong".
-const WRONG_TIP: &str = "Go to the next of what Verify Module would say of this table";
+const WRONG_TIP: &str = "Go to the next Verify Module finding for this table";
 
 /// The words of "N cells are wrong".
 fn wrong_words(wrong: usize) -> String {
@@ -2093,7 +2131,7 @@ fn header(app: &mut Moonglow, ui: &mut Ui, at: usize, has_copies: bool, wrong: u
         let b = mg_uikit::KitButton::new(Some(Icon::Row), words)
             .name(ADD_ROW)
             .icon_only(icon_only)
-            .tip("Add empty rows at the end, as many as the number beside says");
+            .tip("Append the specified number of empty rows");
         ui.add(b)
     };
     let add_width = |icon_only: bool| {
@@ -2131,7 +2169,7 @@ fn header(app: &mut Moonglow, ui: &mut Ui, at: usize, has_copies: bool, wrong: u
     let go = |ui: &mut Ui| {
         let mut text = go_to.borrow_mut();
         let field = mg_uikit::text_field(&mut *text).desired_width(GO_TO).hint_text("Go to row");
-        let r = ui.add(field).on_hover_text("Go to a row by its number: Enter");
+        let r = ui.add(field).on_hover_text("Type a row number and press Enter");
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Go to"));
         // (Its Enter taken: the grid, given the keys, began typing in the
         // row's cell with it, as it did before M4's U16.)
@@ -2153,17 +2191,17 @@ fn header(app: &mut Moonglow, ui: &mut Ui, at: usize, has_copies: bool, wrong: u
     };
     let mut how = Vec::new();
     if described {
-        how.push(Joined::toggle(Icon::Tag, VALUES_AS_NAMES, &mut value_names).tip(
-            "Values as names: show the names of list and flag values. The value is what is saved.",
-        ));
+        how.push(
+            Joined::toggle(Icon::Tag, VALUES_AS_NAMES, &mut value_names)
+                .tip("Values as names: show list and flag names while saving the values"),
+        );
     }
-    how.push(Joined::toggle(Icon::TalkTable, STRINGS_AS_TEXT, &mut strref_text).tip(
-        "Strings as text: show the string in talk-table columns. The number is what is edited.",
-    ));
+    how.push(
+        Joined::toggle(Icon::TalkTable, STRINGS_AS_TEXT, &mut strref_text)
+            .tip("Strings as text: show talk-table text while editing its number"),
+    );
     let hidden_tip = match hidden_names.is_empty() {
-        true => {
-            "No column is hidden: Hide Column on a column's menu or its eye hides one".to_string()
-        }
+        true => "Hide a column with its eye icon or Hide Column".to_string(),
         false => format!("Hidden from view: {}", hidden_names.join(", ")),
     };
     let mut h = EditorHeader::new(TABLE_HEADER)
@@ -2176,18 +2214,16 @@ fn header(app: &mut Moonglow, ui: &mut Ui, at: usize, has_copies: bool, wrong: u
                 .more(add_full, |ui| add_row(ui, false)),
         )
         .left(
-            Item::icon(Icon::Eraser, EMPTY_ROW).enabled(row.is_some()).tip(
-                "Empty Row: empty every cell of the selected row. Later rows keep their numbers.",
-            ),
+            Item::icon(Icon::Eraser, EMPTY_ROW)
+                .enabled(row.is_some())
+                .tip("Empty Row: clear every cell without renumbering later rows"),
         )
         .left(
             Item::icon(Icon::Delete, DELETE_ROW)
                 .enabled(row.is_some())
-                .tip("Delete Row: later rows renumber, and what names them doesn't follow"),
+                .tip("Delete Row: renumbers later rows without updating references"),
         )
-        .left(
-            Item::icon(Icon::Column, ADD_COLUMN).tip("Add a column at the end, named as you type"),
-        )
+        .left(Item::icon(Icon::Column, ADD_COLUMN).tip("Append a column with the name you enter"))
         .left(Item::separator())
         .left(
             Item::custom("Find", FIND, find)
@@ -2236,18 +2272,18 @@ fn header(app: &mut Moonglow, ui: &mut Ui, at: usize, has_copies: bool, wrong: u
         .right(
             Item::button(Icon::SaveAs, SAVE_AS_FILE)
                 .in_more()
-                .tip("Write the table to a file, which it is edited in from then on"),
+                .tip("Save the table to a file and continue editing it there"),
         )
         .right(
             Item::button(Icon::Import, TAKE_ROWS)
                 .in_more()
                 .enabled(has_copies)
-                .tip("Take rows from another copy of this table, such as the game's"),
+                .tip("Import rows from another copy of this table"),
         )
         .right(
             Item::toggle(None, COMPACT, &mut compact)
                 .in_more()
-                .tip("Save with one space between cells. Off, with the columns aligned."),
+                .tip("Separate cells with one space instead of aligning columns on save"),
         )
         .right(
             Item::button(Icon::Eye, SHOW_HIDDEN)
@@ -2259,7 +2295,7 @@ fn header(app: &mut Moonglow, ui: &mut Ui, at: usize, has_copies: bool, wrong: u
         .right(
             Item::button(Icon::Column, RESET_ALL_WIDTHS)
                 .in_more()
-                .tip("Every column of this table back to its first width"),
+                .tip("Restore all original column widths"),
         );
     let out = crate::widgets::header_with_ok_cancel(ui, h, None, crate::side_doc::OK_CANCEL_TIPS);
     let widths_key = app.tables[at].widths_key(app);
@@ -3174,7 +3210,7 @@ pub(crate) fn grid_in(
                                     if ui
                                         .button("Hide Column")
                                         .on_hover_text(
-                                            "Hide it while the table is open. Its cells are kept and saved.",
+                                            "Hide until you close the table, keeping all cell data",
                                         )
                                         .clicked()
                                     {
@@ -3192,7 +3228,7 @@ pub(crate) fn grid_in(
                                     if ui
                                         .button("Reset All Widths")
                                         .on_hover_text(
-                                            "Every column of this table back to its first width",
+                                            "Restore all original column widths",
                                         )
                                         .clicked()
                                     {
@@ -3249,13 +3285,11 @@ pub(crate) fn grid_in(
                         r.on_hover_text(match read_only {
                             true => {
                                 about
-                                    + "\nDrag its right edge to resize, double-click there to fit. \
-                                       Right-click to hide it."
+                                    + "\nDrag the right edge to resize, double-click to fit, or right-click to hide"
                             }
                             false => {
                                 about
-                                    + "\nDrag to move the column, its right edge to resize. \
-                                       Right-click for more."
+                                    + "\nDrag to move, drag the right edge to resize, or right-click for more"
                             }
                         });
                         // (On top of the name: its right end is the edge's.)
@@ -4032,14 +4066,14 @@ fn string_choice(
     let mut adding: bool = ui.data(|d| d.get_temp(new_id)).unwrap_or(false);
     let choose = ui
         .selectable_label(choosing, "Choose String…")
-        .on_hover_text("The strings of the module's talk table and the game's, by their text");
+        .on_hover_text("Search the module and game talk tables by text");
     if choose.clicked() {
         choosing = !choosing;
         adding = false;
     }
     let new = ui
         .add_enabled(addable, egui::Button::selectable(adding, "New Line…"))
-        .on_hover_text("Add a line to the module's talk table, its number in the cell")
+        .on_hover_text("Add a module talk-table line and put its number in this cell")
         .on_disabled_hover_text("Needs the module's own talk table, open for editing");
     if new.clicked() {
         adding = !adding;
@@ -4113,7 +4147,7 @@ fn string_choice(
             ui.horizontal(|ui| {
                 let add =
                     ui.add_enabled(typed, egui::Button::new("Add to Talk Table")).on_hover_text(
-                        "The cell takes the new line's number, added as the table is saved.",
+                        "Saving the table adds the line and sets this cell to its number",
                     );
                 if add.clicked() {
                     *new_line = Some(text.trim().to_string());
@@ -4445,12 +4479,7 @@ fn taking_window(app: &mut Moonglow, ctx: &egui::Context, at: usize, others: &[(
                 // A box is ticked while every row of its kind is.
                 let kinds = [
                     (Offered::New, "New", "The rows this table lacks"),
-                    (
-                        Offered::Changed,
-                        "Differ",
-                        "Rows the other copy has differently, which this table didn't change \
-                         itself",
-                    ),
+                    (Offered::Changed, "Differ", "Show rows changed only in the other copy"),
                 ];
                 for (kind, label, hint) in kinds {
                     let rows: Vec<_> =
@@ -4601,7 +4630,7 @@ fn taking_window(app: &mut Moonglow, ctx: &egui::Context, at: usize, others: &[(
             };
             let foot = crate::widgets::Foot::new()
                 .main(label, n + m > 0)
-                .tip("Take each checked row whole, and each chosen cell alone. One step to undo.")
+                .tip("Apply checked rows and selected cells as one Undo step")
                 .cancel();
             ((), foot)
         });
@@ -4704,11 +4733,11 @@ mod tests {
         let walked = std::sync::atomic::AtomicBool::new(false);
         let no_hold = std::sync::atomic::AtomicBool::new(false);
         assert!(matches!(
-            look_for_description(Some(file("other.2da")), None, &walked, &no_hold),
+            look_for_description(file("other.2da"), None, &walked, &no_hold),
             Looked::None
         ));
         assert!(!walked.load(std::sync::atomic::Ordering::Relaxed), "no folder walked for none");
-        let found = |at: TableAt| match look_for_description(Some(at), None, &walked, &no_hold) {
+        let found = |at: TableAt| match look_for_description(at, None, &walked, &no_hold) {
             Looked::New(path, modified, _) => Some((path, modified)),
             _ => None,
         };
@@ -4716,26 +4745,27 @@ mod tests {
         assert_eq!(path, own);
         assert!(modified.is_some());
         assert_eq!(found(file("loot_gems.2da")).map(|f| f.0), Some(family.clone()));
-        assert!(matches!(
-            look_for_description(Some(file("other.2da")), None, &walked, &no_hold),
-            Looked::None
-        ));
-        assert!(matches!(look_for_description(None, None, &walked, &no_hold), Looked::None));
+        let mut app = Moonglow::new(None, Box::new(crate::NoDialogs::default()));
+        let key = ResKey::parse("spells", ResType::TWODA).unwrap();
+        app.tables.push(TableDoc::read_only(1, key, TwoDa::default()));
+        describe(&mut app, &egui::Context::default(), 0);
+        assert!(app.tables[0].described.is_some());
+        assert!(!app.tables[0].walking());
         // The one in hand, as it was: not read again; changed, it is.
         let had = Some((own.clone(), modified));
         assert!(matches!(
-            look_for_description(Some(file("mg_t.2da")), had, &walked, &no_hold),
+            look_for_description(file("mg_t.2da"), had, &walked, &no_hold),
             Looked::Same
         ));
         let earlier = modified.map(|m| m - std::time::Duration::from_secs(60));
         let had = Some((own.clone(), earlier));
         assert!(matches!(
-            look_for_description(Some(file("mg_t.2da")), had, &walked, &no_hold),
+            look_for_description(file("mg_t.2da"), had, &walked, &no_hold),
             Looked::New(..)
         ));
         let had = Some((family.clone(), modified));
         assert!(matches!(
-            look_for_description(Some(file("mg_t.2da")), had, &walked, &no_hold),
+            look_for_description(file("mg_t.2da"), had, &walked, &no_hold),
             Looked::New(..)
         ));
         // A hak's table: in the folder it is built from, beside the
@@ -4794,6 +4824,14 @@ mod tests {
         assert!(app.tables[0].problem.as_deref().is_some_and(|p| p.starts_with("Not saved")));
         // Saved: whole, and nothing left beside it.
         app.tables[0].edit.set(0, 0, Some("b".into())).unwrap();
+        // A same-size edit between polls must be reported before Save
+        // overwrites it. Only the next Save may replace these bytes.
+        let theirs = "2DA V2.0\n\n  Label\n0 c\n";
+        std::fs::write(&file, theirs).unwrap();
+        assert!(!save(&mut app, id));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+        assert!(app.tables[0].problem.as_deref().unwrap().contains("Changed where"));
+        assert!(app.tables[0].has_unsaved());
         assert!(save(&mut app, id));
         let written = TwoDa::parse(&std::fs::read(&file).unwrap(), mg_core::Codepage::default());
         assert_eq!(written.unwrap().cell(0, 0), Some("b"));
@@ -4814,6 +4852,14 @@ mod tests {
         app.settings.table_widths = vec![(key.clone(), vec![("Label".into(), 222)])];
         rename_column_width(&mut app.settings, &key, "Label", "Name");
 
+        // Asking to edit another copy in this file brings the existing
+        // editor forward and leaves it following its original source.
+        let mut copy = app.tables[0].edit.clone();
+        copy.mark_unsaved();
+        let resource = app.tables[0].key;
+        assert_eq!(open_doc(&mut app, resource, home, copy, b""), id);
+        assert_ne!(app.tables[0].read_at, f64::INFINITY);
+
         // Its file is looked at (its time and size) before it is read
         // again, and read when those change.
         let ctx = egui::Context::default();
@@ -4826,11 +4872,55 @@ mod tests {
         assert!(matches!(seen, Some(Seen::File(..))), "{seen:?}");
         look(&mut app);
         assert_eq!(app.tables[0].seen, seen, "as it was: not read");
+        // A partial write to an empty file must not stop the next reload.
+        std::fs::write(&file, b"").unwrap();
+        look(&mut app);
+        assert!(app.tables[0].problem.is_some());
         std::fs::write(&file, "2DA V2.0\n\n  Label\n0 changed_outside\n").unwrap();
         look(&mut app);
         assert_eq!(app.tables[0].edit.table().cell(0, 0), Some("changed_outside"));
         assert_ne!(app.tables[0].seen, seen);
         assert_eq!(app.settings.table_widths, [(key, vec![("Name".to_string(), 222)])]);
+    }
+
+    #[test]
+    fn a_background_table_checks_its_module_or_hak_before_saving() {
+        use mg_module::hak_edit::Source;
+        let key = ResKey::parse("sizes", ResType::TWODA).unwrap();
+        let data = |value| format!("2DA V2.0\n\n Name\n0 {value}\n").into_bytes();
+        for in_hak in [false, true] {
+            let mut app = Moonglow::new(None, Box::new(crate::NoDialogs::default()));
+            let mut m = mg_module::Module::new();
+            m.set(key, data("initial"));
+            app.ws = Some(mg_edit::Workspace::new(m));
+            let id = if in_hak {
+                crate::hak_view::new_hak(&mut app);
+                let doc = &mut app.haks[0];
+                let hak = doc.id;
+                let source = |v| vec![(key, Source::Bytes(data(v).into()))];
+                doc.hak.add_sources_as("initial", source("initial")).unwrap();
+                let id = open_in_hak(&mut app, hak, key).unwrap();
+                app.haks[0].hak.add_sources_as("replace", source("later")).unwrap();
+                id
+            } else {
+                let id = open_in_module(&mut app, key).unwrap();
+                app.ws.as_mut().unwrap().module.set(key, data("later"));
+                id
+            };
+            app.tables[0].edit.set(0, 0, Some("mine".into())).unwrap();
+            assert!(app.save_side_docs().is_none(), "the module save must stop");
+            assert!(app.tables[0].has_unsaved());
+            let read = |a: &Moonglow| {
+                if in_hak {
+                    a.haks[0].hak.data(key).unwrap()
+                } else {
+                    a.ws.as_ref().unwrap().module.get(&key).unwrap().to_vec()
+                }
+            };
+            assert_eq!(read(&app), data("later"));
+            assert!(save(&mut app, id), "Save again after the warning");
+            assert_eq!(parse(&app, key, &read(&app)).unwrap().cell(0, 0), Some("mine"));
+        }
     }
 
     /// The rows' numbers' gutter is the board's 54 for a table of under

@@ -174,12 +174,19 @@ pub(crate) const SHARED_MAKERS: &[(&str, &str, &[&str])] = &[
         "files_already(",
         &[
             "browser.rs:exporting_window#1",
-            "dialog_export.rs:ask_window#1",
             "hak_view.rs:adding_window#1",
-            "hak_view.rs:extracting_window#1",
-            "model_view.rs:export_window#1",
             "nui_view.rs:windows#1",
             "tileset_view.rs:windows#1",
+            "widgets.rs:folder_conflicts#1",
+        ],
+    ),
+    (
+        "Files Already in the Folder",
+        "folder_conflicts(",
+        &[
+            "dialog_export.rs:ask_window#1",
+            "hak_view.rs:extracting_window#1",
+            "model_view.rs:export_window#1",
         ],
     ),
     (
@@ -430,8 +437,10 @@ fn every_dialog_is_listed() {
     let (made, direct) = made_in_sources();
     // (A key's variant after a space: the kinds of a plugin's question, all
     // drawn by the job's window.)
+    let openers = all();
+    assert!(openers.iter().filter(|op| !op.bare).count() > 50, "dialogs with a footer");
     let listed: std::collections::BTreeSet<String> =
-        all().iter().map(|o| o.key.split(' ').next().unwrap().to_string()).collect();
+        openers.iter().map(|o| o.key.split(' ').next().unwrap().to_string()).collect();
     let missing: Vec<&String> = made.difference(&listed).collect();
     let gone: Vec<&String> = listed.difference(&made).collect();
     assert!(
@@ -516,40 +525,15 @@ pub(crate) fn fields_in<'h>(
         .collect()
 }
 
-/// Lets `h` rest: [`settle`]; for a dialog shown while a job runs (whose
-/// window asks for a frame every 50 ms and so never rests), frames until
-/// its window is still for four in a row, which is past its fade in too
-/// (egui's fade takes the style's `animation_time`, under one of the
-/// harness's quarter-second steps).
+/// A running job repaints its spinner, so wait for the window to stop
+/// moving. The opener waits for the job or question itself, and
+/// [`comes_to`] waits for an answer or cancellation to take effect.
 pub(crate) fn rested(h: &mut Harness<'static, Moonglow>, title: &str, job: bool) {
-    if !job {
-        return settle(h);
+    if job {
+        at_rest(h, title, &|h| window_now(h, title));
+    } else {
+        settle(h);
     }
-    // (Still for four frames in a row, a little time between: a job
-    // called off or answered ends on its thread a moment later, and its
-    // window goes with it.)
-    let started = std::time::Instant::now();
-    let (mut last, mut still) = (None, 0);
-    while still < 4 {
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        let now = (window_now(h, title), h.state().busy());
-        still = if last == Some(now) { still + 1 } else { 0 };
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(20),
-            "{title} never came to rest"
-        );
-        last = Some(now);
-    }
-}
-
-/// Where the dialog `title`'s window is, once it rests.
-fn window(h: &mut Harness<'static, Moonglow>, title: &str, at: &str) -> egui::Rect {
-    let rect = |h: &Harness<'_, Moonglow>| window_now(h, title);
-    at_rest(h, title, &rect);
-    let r = rect(h);
-    assert!(r.is_positive(), "{title} open {at}");
-    r
 }
 
 /// What is wrong with how the dialog `seen` is laid out, in the frame last
@@ -672,10 +656,11 @@ fn holds_the_pattern(
     at: &str,
 ) -> mg_ui::widgets::FooterSeen {
     let title = op.title;
-    let window = window(h, title, at);
-    let screen = h.ctx.content_rect();
-    assert!(screen.contains_rect(window.shrink(0.5)), "{title} {at}: {window:?} in {screen:?}");
     let seen = seen(h, title);
+    let window = seen.window;
+    let screen = h.ctx.content_rect();
+    assert!(window.is_positive(), "{title} open {at}");
+    assert!(screen.contains_rect(window.shrink(0.5)), "{title} {at}: {window:?} in {screen:?}");
     let problems = layout_problems(h, &seen);
     assert!(problems.is_empty(), "{title} {at}: laid out wrong: {problems:#?}");
     if op.bare {
@@ -776,9 +761,7 @@ fn pressed(h: &mut Harness<'static, Moonglow>, op: &Opener, key: egui::Key) {
 /// for a dialog of the window's, once it has rested; for a job's, by a
 /// deadline, frames stepped meanwhile. (A job's window goes, and its
 /// answer is seen, when its thread has taken the press and ended; the
-/// window is still until then, and on a busy machine longer than
-/// [`rested`]'s four frames: Windows CI saw Plugin Question still shown
-/// after its Escape.)
+/// window can stay still until then, as Windows CI saw after Escape.)
 fn comes_to(
     h: &mut Harness<'static, Moonglow>,
     op: &Opener,
@@ -957,12 +940,48 @@ fn said(e: Box<dyn std::any::Any + Send>) -> String {
         .unwrap_or_default()
 }
 
+/// Reuse the open dialog for the accent check in both themes. The
+/// separate GPU test in dialog_looks verifies the rasterized colors.
+fn accent(h: &mut Harness<'static, Moonglow>, op: &Opener) {
+    let was = h.state().settings.light_theme;
+    for light in [!was, was] {
+        h.state_mut().settings.light_theme = light;
+        h.event(egui::Event::PointerGone);
+        rested(h, op.title, op.job);
+        let accent = mg_uikit::tokens(&h.ctx).accent_fill;
+        let shapes = drawn_clipped(h);
+        for b in seen(h, op.title).buttons {
+            let at = egui::pos2(b.rect.left() + 3.0, b.rect.center().y);
+            let fill = shapes.iter().rev().find_map(|(shape, clip)| match shape {
+                egui::Shape::Rect(r)
+                    if clip.contains(at)
+                        && r.rect.contains(at)
+                        && r.fill != egui::Color32::TRANSPARENT =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            });
+            assert_eq!(
+                fill == Some(accent),
+                b.main && b.enabled,
+                "{} (light {light}): {} drawn {fill:?}, accent {accent:?}",
+                op.title,
+                b.words
+            );
+        }
+    }
+}
+
 /// One of `ops` held to the pattern (module comment).
 fn hold_one(op: &Opener) {
     let screen = egui::vec2(1280.0, 720.0);
     let title = op.title;
     let Some(mut h) = opened(op, screen, 1.0) else { return };
     let shown = holds_the_pattern(&mut h, op, "at 1280 by 720");
+    if !op.bare {
+        accent(&mut h, op);
+    }
     escape(&mut h, op, &shown);
     if !op.bare {
         // Enter with nothing holding the keys.
@@ -970,7 +989,7 @@ fn hold_one(op: &Opener) {
         enter(&mut h, op, None, "nothing holding the keys");
         // Withheld: Enter on the main action holding the focus presses it.
         if shown.enter_withheld {
-            let mut h = opened(op, screen, 1.0).expect("opened before");
+            // The first Enter just proved this dialog stayed open.
             enter_on_the_focused_main(&mut h, op);
         }
         // Enter in a one-line field.
@@ -994,12 +1013,11 @@ fn hold_one(op: &Opener) {
     // already checked above when op.states is empty.)
     if op.states.is_empty() {
         let mut h = opened(op, mg_ui::LEAST_WINDOW_SIZE, 1.0).expect("opened before");
-        for (size, zoom) in
-            [(mg_ui::LEAST_WINDOW_SIZE, 1.0_f32), (screen, 1.25_f32), (screen, 1.5_f32)]
-        {
-            let at = format!("at {size:?}, zoom {zoom}");
-            h.state_mut().settings.ui_scale = Some((zoom * 100.0).round() as u16);
-            h.set_size(size);
+        holds_the_pattern(&mut h, op, "at the minimum window size");
+        h.set_size(screen);
+        for percent in [125, 150] {
+            let at = format!("at {screen:?}, zoom {percent}%");
+            h.state_mut().settings.ui_scale = Some(percent);
             rested(&mut h, title, op.job);
             holds_the_pattern(&mut h, op, &at);
         }
@@ -1111,18 +1129,7 @@ fn keys_reach_the_job_window_not_the_dialog_under_it() {
         settle(&mut h);
         unfocus(&mut h);
         settle(&mut h);
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
-        h.state_mut().start_job_for_tests("Held", move |progress| {
-            progress.step(1, 3);
-            let _ = ready_tx.send(());
-            let started = std::time::Instant::now();
-            while !progress.cancelled() && started.elapsed().as_secs() < 20 {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        });
-        ready_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the job started within 5 s");
+        openers_shared::a_job_under_way(&mut h);
         rested(&mut h, "Held", true);
         assert!(is_shown(&h, "New Module") && is_shown(&h, "Held"), "both up");
         mg_ui::widgets::dialog_presses(&h.ctx);
@@ -1144,7 +1151,7 @@ fn keys_reach_the_job_window_not_the_dialog_under_it() {
         }
         if is_shown(&h, "Held") {
             h.get_all_by_label("Cancel").last().unwrap().click();
-            rested(&mut h, "Held", true);
+            settle(&mut h);
         }
         // (Its name kept: nothing under the job took the keys.)
         let name = match &h.state().wizard {
@@ -1226,6 +1233,7 @@ fn keys_reach_a_confirmation_not_the_dialog_under_it() {
         assert!(is_shown(&h, "New Module"), "{key:?}: New Module stays open");
         match key {
             egui::Key::Escape => {
+                settle(&mut h);
                 assert!(!is_shown(&h, question), "Escape answers the question");
                 let answer = openers_shared::answered();
                 assert!(answer.is_some(), "Escape answers the question: {answer:?}");
@@ -1234,7 +1242,7 @@ fn keys_reach_a_confirmation_not_the_dialog_under_it() {
                 assert!(is_shown(&h, question), "Enter, withheld from Yes, leaves it asking");
                 assert_eq!(openers_shared::answered(), None, "not answered by Enter");
                 h.get_by_label("No").click();
-                rested(&mut h, question, true);
+                settle(&mut h);
             }
         }
     }

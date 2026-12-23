@@ -233,17 +233,11 @@ impl Updates {
             return Some(format!("This copy is updated by {}: {}.", i.name(), i.how()));
         }
         let Some(package) = self.kind.package(&release.version) else {
-            return Some(
-                "Moonglow doesn't update this copy itself (a build of your own, or a \
-                 distribution's package): install the new release as you installed this one."
-                    .into(),
-            );
+            return Some("Update this copy the same way you installed it.".into());
         };
         if self.key.is_none() {
             return Some(
-                "This build of Moonglow has no key to check a download against, so it doesn't \
-                 install updates: download the new release from its page."
-                    .into(),
+                "Download the release manually because this build has no verification key.".into(),
             );
         }
         if self.http.is_none() {
@@ -254,9 +248,7 @@ impl Updates {
         // user of the machine writes to.)
         if self.cache.is_none() {
             return Some(
-                "Moonglow found no cache folder of yours to download an update into: download \
-                 the new release from its page."
-                    .into(),
+                "Download the release manually because Moonglow found no cache folder.".into(),
             );
         }
         if release.asset(&package).is_none() {
@@ -648,7 +640,7 @@ fn install_state(
             }
             if ui
                 .button("Restart Now")
-                .on_hover_text("Install the update and restart with the module that is open")
+                .on_hover_text("Install the update and restart with this module")
                 .clicked()
             {
                 clicked = Clicked::RestartNow;
@@ -656,9 +648,7 @@ fn install_state(
             if ask
                 && ui
                     .button("Later")
-                    .on_hover_text(
-                        "Install it when Moonglow closes. The next start is the new version.",
-                    )
+                    .on_hover_text("Install on exit for use at the next start")
                     .clicked()
             {
                 clicked = Clicked::Later;
@@ -672,7 +662,7 @@ fn install_state(
             if retry
                 && ui
                     .button("Try Again")
-                    .on_hover_text("Downloads it again from the start, and verifies it again")
+                    .on_hover_text("Restart the download and verify it again")
                     .clicked()
             {
                 clicked = Clicked::TryAgain;
@@ -887,7 +877,7 @@ pub(crate) fn notice_bar(app: &mut Moonglow, ui: &mut egui::Ui) {
             if line.offers.first() == Some(&Offer::WhatsNew)
                 && ui
                     .button("Don't Remind Me About This Version")
-                    .on_hover_text("No notice for this version. A later one is told again.")
+                    .on_hover_text("Skip notices for this version only")
                     .clicked()
             {
                 app.settings.update_skipped = Some(release.version.to_string());
@@ -941,7 +931,7 @@ fn said(app: &mut Moonglow, ui: &mut egui::Ui, outcome: &Outcome) -> Option<Acti
         });
     }
     ui.hyperlink_to("Open the release page", &r.page)
-        .on_hover_text("What is new in it, and its downloads (opens the browser)");
+        .on_hover_text("Open release notes and downloads in your browser");
     ui.add_space(4.0);
     let mut action = None;
     let getting = app.updates.getting.as_ref().filter(|g| g.release.version == r.version);
@@ -966,7 +956,7 @@ fn said(app: &mut Moonglow, ui: &mut egui::Ui, outcome: &Outcome) -> Option<Acti
             // here for a copy that does not install too.)
             if ui
                 .button("Don't Remind Me About This Version")
-                .on_hover_text("No notice for this version. A later one is told again.")
+                .on_hover_text("Skip notices for this version only")
                 .clicked()
             {
                 app.settings.update_skipped = Some(r.version.to_string());
@@ -984,16 +974,14 @@ fn said(app: &mut Moonglow, ui: &mut egui::Ui, outcome: &Outcome) -> Option<Acti
                 }
                 if ui
                     .button("Install on Exit")
-                    .on_hover_text(
-                        "Download and verify it now, and install it when Moonglow closes",
-                    )
+                    .on_hover_text("Download and verify now, then install when Moonglow closes")
                     .clicked()
                 {
                     get(app, r.clone(), false);
                 }
                 if ui
                     .button("Don't Remind Me About This Version")
-                    .on_hover_text("No notice for this version. A later one is told again.")
+                    .on_hover_text("Skip notices for this version only")
                     .clicked()
                 {
                     app.settings.update_skipped = Some(r.version.to_string());
@@ -1121,7 +1109,7 @@ pub(crate) fn options_page(ui: &mut egui::Ui, o: UpdateOptions, here: &UpdatesHe
             !managed,
             mg_uikit::Checkbox::new(&mut shown, "Check for updates automatically"),
         )
-        .on_hover_text("Ask GitHub at each start and daily whether a newer Moonglow is out");
+        .on_hover_text("Check GitHub for updates at startup and daily");
     if response.changed() {
         *o.check = shown;
     }
@@ -1131,15 +1119,12 @@ pub(crate) fn options_page(ui: &mut egui::Ui, o: UpdateOptions, here: &UpdatesHe
             cannot.is_none(),
             mg_uikit::Checkbox::new(&mut auto, "Install updates automatically"),
         )
-        .on_hover_text(
-            "Download newer releases in the background and install them when Moonglow closes",
-        );
+        .on_hover_text("Download releases in the background and install when Moonglow closes");
     if response.changed() {
         *o.auto_install = auto;
     }
-    ui.check_box(o.prereleases, "Include pre-releases").on_hover_text(
-        "Offer newer pre-releases too, to try before they are out. Off: releases only.",
-    );
+    ui.check_box(o.prereleases, "Include pre-releases")
+        .on_hover_text("Include prereleases when checking for updates");
     // (The Flatpak's sandbox has no network: nothing is sent from it, as
     // Help › Check for Updates… there says. Scoop's and Nix's copies have
     // no automatic check: only what Check for Updates… sends.)
@@ -1191,7 +1176,7 @@ pub(crate) fn options_page(ui: &mut egui::Ui, o: UpdateOptions, here: &UpdatesHe
             ui.label(format!("Moonglow {version}"));
             if ui
                 .button("Remind Me Again")
-                .on_hover_text("The notice tells of this version again")
+                .on_hover_text("Show update reminders for this version again")
                 .clicked()
             {
                 *o.skipped = None;

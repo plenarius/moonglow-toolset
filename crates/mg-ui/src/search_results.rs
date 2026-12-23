@@ -654,7 +654,7 @@ fn instances(app: &mut Moonglow, ui: &mut Ui) {
                 .on_hover_text("Search the module's areas for these objects")
                 .clicked();
             asked.clear |=
-                ui.button("Clear").on_hover_text("Clear the search and what it found").clicked();
+                ui.button("Clear").on_hover_text("Clear the search and its results").clicked();
             if f.searched {
                 let t = mg_uikit::tokens(ui.ctx());
                 // (Whole on the form's line, never wrapped under it.)
@@ -770,9 +770,7 @@ fn text(app: &mut Moonglow, ui: &mut Ui) {
             labeled(ui, "Find what", 200.0, |ui, w| {
                 let r = field(ui, &mut d.find, "", w, true, &mut focus, &mut asked);
                 r.on_hover_text(
-                    "Searches the module's names, descriptions, conversation lines and journal \
-                     in every language, not the game's talk table. Check tags, ResRefs or \
-                     variables below to search them too.",
+                    "Search module text in all languages, excluding the game's talk table",
                 );
             });
             labeled(ui, "Replace with", 200.0, |ui, w| {
@@ -781,7 +779,7 @@ fn text(app: &mut Moonglow, ui: &mut Ui) {
             ui.check_box(&mut d.options.match_case, "Match case");
             ui.check_box(&mut d.options.whole_word, "Whole words");
             ui.check_box(&mut d.options.regex, "Regular expression").on_hover_text(
-                "Find what is a regular expression. Replace with may use its groups ($1, ${name}).",
+                "Search with a regular expression and use $1 or ${name} in replacements",
             );
         });
         let mut tick = |ui: &mut Ui, k: TextKind, hover: Option<&str>| {
@@ -804,13 +802,12 @@ fn text(app: &mut Moonglow, ui: &mut Ui) {
             }
             for k in TextKind::ALL.into_iter().filter(|k| !k.players()) {
                 let hover = match k {
-                    TextKind::Tag => "Objects' and areas' tags. A tag made another's is warned of.",
+                    TextKind::Tag => "Find object and area tags (renaming warns about duplicates)",
                     TextKind::ResRef => {
-                        "Fields naming a script, blueprint or conversation. Rename… renames the \
-                         resource itself."
+                        "Find resource references (use Rename… to change the resource name)"
                     }
                     TextKind::Variable => "Local variables' names and string values",
-                    _ => "The other text fields (a door's Linked To, a key's tag, comments)",
+                    _ => "Search other text fields, including Linked To, key tags, and comments",
                 };
                 tick(ui, k, Some(hover));
             }
@@ -823,7 +820,7 @@ fn text(app: &mut Moonglow, ui: &mut Ui) {
             asked.search |= main_button(ui, "Find", can).clicked();
             asked.replace |= ui
                 .add_enabled(n > 0 && !busy, egui::Button::new(format!("Replace in {n}")))
-                .on_hover_text("Replace the text in the checked strings, as one step to undo")
+                .on_hover_text("Replace text in checked strings as one Undo step")
                 .clicked();
             let t = mg_uikit::tokens(ui.ctx());
             if let Some(e) = &bad {

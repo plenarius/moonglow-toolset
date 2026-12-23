@@ -399,9 +399,8 @@ fn custom_content(app: &mut Moonglow, ui: &mut Ui, root: &Struct) {
             crate::widgets::section_heading(ui, format!("Hak Files ({n})"));
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.weak(note).on_hover_text(
-                "Where two haks have the same resource, the game takes the higher one's",
-            );
+            ui.weak(note)
+                .on_hover_text("Use the higher hak when two haks supply the same resource");
         });
     });
     let row_height = ui.spacing().interact_size.y;
@@ -453,16 +452,14 @@ fn custom_content(app: &mut Moonglow, ui: &mut Ui, root: &Struct) {
                         Some(mg_resman::Listed::Missing) => {
                             let warn = ui.visuals().warn_fg_color;
                             ui.colored_label(warn, "not found").on_hover_text(
-                                "No hak of this name is in the hak folders: the game won't load \
-                                 the module",
+                                "The game needs this missing hak to load the module",
                             );
                         }
                         Some(mg_resman::Listed::OtherCase(file)) => {
                             let warn = ui.visuals().warn_fg_color;
                             ui.colored_label(warn, format!("not found: the file is {file}.hak"))
                                 .on_hover_text(format!(
-                                    "The game needs the hak's exact name, case and all. Rename \
-                                     {file}.hak to {h}.hak, or attach {file}."
+                                    "Match the name exactly by renaming {file}.hak to {h}.hak or attaching {file}"
                                 ));
                         }
                         Some(mg_resman::Listed::Found) | None => {}
@@ -653,9 +650,7 @@ fn custom_content(app: &mut Moonglow, ui: &mut Ui, root: &Struct) {
             });
         if ui
             .button("Add Haks and Talk Table…")
-            .on_hover_text(
-                "Copy haks and a talk table from anywhere into your folders and attach them",
-            )
+            .on_hover_text("Copy and attach haks and a talk table from another folder")
             .clicked()
         {
             start_attach(app);
@@ -682,7 +677,7 @@ fn custom_content(app: &mut Moonglow, ui: &mut Ui, root: &Struct) {
                     can_down,
                     crate::widgets::icon_only(mg_uikit::Icon::ArrowDown, "Move Down"),
                 )
-                .on_hover_text("Move the haks chosen down (Alt+Down)")
+                .on_hover_text("Move the selected haks down (Alt+Down)")
                 .clicked()
             {
                 move_to = high.map(|h| h + 2);
@@ -690,7 +685,7 @@ fn custom_content(app: &mut Moonglow, ui: &mut Ui, root: &Struct) {
             let can_up = low.is_some_and(|l| l > 0);
             if ui
                 .add_enabled(can_up, crate::widgets::icon_only(mg_uikit::Icon::ArrowUp, "Move Up"))
-                .on_hover_text("Move the haks chosen up (Alt+Up)")
+                .on_hover_text("Move the selected haks up (Alt+Up)")
                 .clicked()
             {
                 move_to = low.map(|l| l - 1);
@@ -702,8 +697,8 @@ fn custom_content(app: &mut Moonglow, ui: &mut Ui, root: &Struct) {
         false => ui.horizontal(commands),
     };
     ui.weak(
-        "Drag rows to reorder them (Ctrl or Shift + click chooses more), or click the list and \
-         use the keys: Up and Down, Alt + Up and Down to move, Delete to remove.",
+        "Drag rows to reorder. Ctrl+click or Shift+click selects more. In the list, use Up or \
+         Down to select, Alt+Up or Alt+Down to move, and Delete to remove.",
     );
     // One undoable step for a move or a removal, of all the rows chosen.
     let rewritten = |order: &[usize]| Edit::SetField {
@@ -824,12 +819,11 @@ fn typed_lines(app: &mut Moonglow, ui: &mut Ui) {
         };
         let can = place.is_some() && parsed.as_ref().is_ok_and(|l| *l != rules.lines);
         let tip = match (&place, &parsed) {
-            (None, _) => "Save the module first: the range is kept in its project's file".into(),
+            (None, _) => "Save the module first to store the range in its project file".into(),
             (_, Err(e)) => e.clone(),
-            (Some(_), Ok(_)) => format!(
-                "Kept in {file} ([talk] lines) for every builder of the project. Empty: the \
-                 table's end."
-            ),
+            (Some(_), Ok(_)) => {
+                format!("Leave blank to append to the table (shared in {file} under [talk])")
+            }
         };
         if ui
             .add_enabled(can, egui::Button::new("Set"))

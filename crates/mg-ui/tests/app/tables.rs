@@ -325,7 +325,7 @@ fn talk_table_made_edited_saved_and_used_by_strings() {
     h.state_mut().actions.push(mg_ui::Action::OpenTab(Tab::TalkTable));
     settle(&mut h);
     // (Made in the Talk Table panel's Module's Table, M4's U17.)
-    h.get_by_label_contains("This module has no talk table of its own. A talk table holds");
+    h.get_by_label_contains("This module has no talk table. Talk tables store text");
     type_into_hint(&mut h, "name", "mg_talk");
     h.get_by_label("With a feminine table").scroll_to_me();
     settle(&mut h);
@@ -1066,7 +1066,12 @@ fn premium_campaigns_find_their_talk_tables_in_the_install() {
     // (Said in the String panel, its line chosen, M4's U17.)
     h.state_mut().talk_view.go_to_line(0);
     settle(&mut h);
-    assert!(h.query_by_label_contains("Read-only: this table is in the game's files").is_some());
+    assert!(
+        h.query_by_label_contains(
+            "This table is read-only here because it comes from the game's files"
+        )
+        .is_some()
+    );
 }
 
 /// A drag selecting cells past the grid's foot scrolls the table on, the
@@ -2939,7 +2944,13 @@ fn bookmarks_follow_rows_deleted_and_added_and_undo() {
 #[test]
 fn the_outliner_lists_bookmarks_and_goes_to_the_row() {
     let (mut h, id, _) = bookmark_table("ui-table-bookmark-outliner");
-    h.get_by_label("0 bookmarks");
+    let key = mg_ui::keys::Cmd::TableBookmark;
+    let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F6);
+    h.state_mut().keymap.set(key, vec![shortcut]);
+    settle(&mut h);
+    let empty = h.get_by_label("0 bookmarks").rect();
+    let tip = tip_at(&mut h, empty).unwrap();
+    assert!(tip.contains("F6") && !tip.contains("F5"), "{tip}");
     for row in [3, 8] {
         table_doc(&mut h, id).toggle_bookmark(row);
     }

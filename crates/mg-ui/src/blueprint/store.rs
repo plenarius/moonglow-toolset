@@ -222,6 +222,7 @@ fn inventory(f: &mut Form<'_>, ui: &mut Ui) {
         // store's mark up and mark down, as Aurora shows them (a buyer's
         // Appraise is the game's to add).
         let copied = f.app.item_clip.len();
+        let game = f.app.game.clone();
         let ctx = ui.ctx().clone();
         let mut row = |_: usize, it: &Struct| {
             let icon = f.entry_icon(&ctx, it);
@@ -243,6 +244,7 @@ fn inventory(f: &mut Form<'_>, ui: &mut Ui) {
             equip: false,
             copied,
             palette: &names,
+            game: game.as_deref(),
         };
         let mut out = inventory::item_list(ui, key, &path, items, look);
         // (A move within the page keeps its length: the places selected
@@ -534,11 +536,7 @@ fn restrictions_together(f: &mut Form<'_>, ui: &mut Ui) {
     let mut change: Option<(&str, lists::Outcome, &str)> = None;
     super::row(ui, |ui| {
         if mixed {
-            super::mixed_mark(
-                ui,
-                "The stores differ here: this shows the first one's. A mode clicked applies to \
-                 each.",
-            );
+            super::mixed_mark(ui, super::MIXED_TIP);
         }
         ui.vertical(|ui| {
             for (text, mode) in RESTRICT_MODES {

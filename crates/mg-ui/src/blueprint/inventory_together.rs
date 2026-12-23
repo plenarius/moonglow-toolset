@@ -211,7 +211,7 @@ pub(super) fn page(f: &mut Form<'_>, ui: &mut Ui, holder: Holder) {
             let copied = f.app.item_clip.len();
             if ui
                 .add_enabled(copied > 0, egui::Button::new("Paste"))
-                .on_hover_text("Add the items copied to each")
+                .on_hover_text("Paste the copied items into each inventory")
                 .clicked()
             {
                 adds.extend(f.app.item_clip.iter().cloned().map(Added::Item));
@@ -277,7 +277,7 @@ pub(super) fn page(f: &mut Form<'_>, ui: &mut Ui, holder: Holder) {
                         super::row(ui, |ui| {
                             if ui
                                 .small_button("Remove")
-                                .on_hover_text("Take every one of it from each")
+                                .on_hover_text("Remove every copy from each inventory")
                                 .clicked()
                             {
                                 change = Some((
@@ -499,7 +499,7 @@ fn equipment(
                     let can = chosen.is_some() && fits & bit != 0;
                     if ui
                         .add_enabled(can, egui::Button::new("Equip").small())
-                        .on_hover_text("Equip the item chosen in the palette here, on each")
+                        .on_hover_text("Equip the selected palette item here on each creature")
                         .clicked()
                         && let Some(r) = chosen
                     {

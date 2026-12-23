@@ -770,8 +770,7 @@ const COUNT: &str = "Count";
 /// The header's check box that hides the rows with no model, and its
 /// tooltip.
 pub const HIDE: &str = "Hide rows with no model";
-const HIDE_TIP: &str =
-    "Leaves out rows whose model is missing, here and in the Properties' appearance lists.";
+const HIDE_TIP: &str = "Hide missing models here and in the Properties appearance lists";
 /// Find's width and the slider's (the board's 180 and 120).
 const FIND_WIDTH: f32 = 180.0;
 const SLIDER_WIDTH: f32 = 120.0;
@@ -794,7 +793,6 @@ fn hint_strip(ui: &mut egui::Ui, kind: Kind, mode: Mode, words: (String, usize))
     );
     strip.set_clip_rect(inner.intersect(ui.clip_rect()));
     let (what, n) = words;
-    let them = if n == 1 { "it" } else { "them" };
     let mut used = false;
     // (Its words cut with an ellipsis where the tab is narrow, all of them
     // in the tooltip: never past the tab's edge. Use the Selection keeps
@@ -817,33 +815,31 @@ fn hint_strip(ui: &mut egui::Ui, kind: Kind, mode: Mode, words: (String, usize))
             let keep = wide.size().x
                 + 2.0 * strip.spacing().button_padding.x
                 + strip.spacing().item_spacing.x;
-            say(&mut strip, format!("A click gives {what} the appearance"), false, keep);
+            say(&mut strip, format!("Click to apply this appearance to {what}"), false, keep);
             used = strip
                 .small_button(button)
-                .on_hover_text("Give appearances to the objects selected in the area instead")
+                .on_hover_text("Apply appearances to the area selection instead")
                 .clicked();
         }
         Mode::PlaceGive => {
             let words = format!(
-                "A click takes a placeable to place. Right click gives it to the {} selected.",
+                "Click to place a new object or right-click for Give to the Selection ({})",
                 kind.noun(n)
             );
             say(&mut strip, words, false, 0.0);
         }
         Mode::Selection => {
-            let words = format!(
-                "{} selected in the area. A click gives {them} the appearance.",
-                kind.noun(n)
-            );
+            let words =
+                format!("Click to apply this appearance to the area selection ({})", kind.noun(n));
             say(&mut strip, words, false, 0.0);
         }
         Mode::Place => {
-            let words = "A click takes a placeable to place in an area. A double click makes a blueprint of it.";
+            let words = "Click to place a new object or double-click to create a blueprint.";
             say(&mut strip, words.into(), true, 0.0);
         }
         Mode::Look => {
             let words = format!(
-                "Select {} in an area, then click a picture to give them its appearance.",
+                "Select {} in the area and click a picture to apply its appearance",
                 kind.name().to_lowercase()
             );
             say(&mut strip, words, true, 0.0);
@@ -1385,7 +1381,7 @@ fn textures_ui(ui: &mut egui::Ui, listed: Option<&Listed>, viewer_found: bool) -
                     // (The image the game draws for the name; grayed where none.)
                     let key = tex.image.as_ref().zip(mg_core::ResRef::cut(&tex.name));
                     let key = key.map(|((restype, _), r)| ResKey::new(r, *restype));
-                    let why_not = key.is_none().then_some("No picture of this name is found");
+                    let why_not = key.is_none().then_some("No image with this name");
                     if crate::open_in_viewer::menu_row_unless(ui, viewer_found, why_not) {
                         opened = key;
                     }

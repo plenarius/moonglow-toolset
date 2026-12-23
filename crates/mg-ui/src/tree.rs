@@ -15,8 +15,7 @@ use crate::settings::AreasHeight;
 use crate::{Action, Moonglow, Tab};
 
 /// What Make Placeables Static does, for its menu items.
-const STATIC_TIP: &str = "Set Static on the placeables that lose nothing by it, which the game \
-                          draws faster";
+const STATIC_TIP: &str = "Set Static where safe so the game draws placeables faster";
 
 /// The tree's groups: the module's own kinds of resource, then each
 /// kind of blueprint (`mg_rules::ObjectKind`'s order and names), then the
@@ -36,6 +35,11 @@ pub(crate) const GROUPS: &[(&str, &[ResType])] = &{
     groups[13] = ("Journal and Factions", &[ResType::JRL, ResType::FAC]);
     groups
 };
+
+/// Index of the group in [`GROUPS`] that lists `restype`, if any.
+fn group_of(restype: ResType) -> Option<usize> {
+    GROUPS.iter().position(|(_, types)| types.contains(&restype))
+}
 
 /// What lists of areas show and filter by, from an area's ARE: its name
 /// (in the editing language, else as the game shows it), tag, tileset,
@@ -61,10 +65,8 @@ pub(crate) struct AreaNames {
     groups: Option<Groups>,
     /// What the Filter finds, kept while it has the same typed.
     filtered: Filtered,
-    /// Set once every area in `ws.module` has been read into `app.area_contents`
-    /// for `(ws.identity(), ws.revision(), ws.module.len())`, avoiding repeated
-    /// per-frame `ResType::ARE` scans while the Filter is active.
-    areas_all_read: Option<(u64, u64, usize)>,
+    /// Number of cached areas when all the Filter needs were last current.
+    areas_all_read: Option<usize>,
     /// How many times an area's placed objects were read for the tree
     /// (what the Filter found in them is then looked for again).
     reads: u64,
@@ -74,10 +76,37 @@ pub(crate) struct AreaNames {
     words_made: Arc<std::sync::atomic::AtomicU64>,
 }
 
-/// What the groups' lists were made for ([`Groups::shape`]): the
-/// workspace's revision, how many resources the module has, areas by
-/// name and blueprints by name, and how their rows say what they are.
-type Shape = (u64, usize, (bool, bool), Says);
+/// The options that shape what the groups list and how their rows read:
+/// `(areas_by_name, blueprints_by_name)` and [`Says`].
+type ListOptions = ((bool, bool), Says);
+
+/// A resource list can change without a command (opening another module
+/// or adding files directly). Increment only from a known workspace edit.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WorkspaceStamp {
+    workspace: u64,
+    revision: u64,
+    names: u64,
+}
+
+impl WorkspaceStamp {
+    pub(crate) fn of(ws: &Workspace) -> Self {
+        Self {
+            workspace: ws.identity(),
+            revision: ws.revision(),
+            names: ws.module.names_revision(),
+        }
+    }
+
+    pub(crate) fn changes(self, ws: &Workspace) -> Option<Vec<mg_edit::Touched>> {
+        if self.workspace != ws.identity() {
+            return None;
+        }
+        let changes = ws.touched_since(self.revision)?;
+        (self.names == ws.module.names_revision() || changes.iter().any(|t| t.whole))
+            .then_some(changes)
+    }
+}
 
 /// What the Filter finds, kept from frame to frame: it was looked for
 /// again every frame (each resource's name lowered, every placed object of
@@ -85,8 +114,7 @@ type Shape = (u64, usize, (bool, bool), Says);
 /// a persistent world for as long as a word stood in the Filter.
 #[derive(Debug, Default)]
 struct Filtered {
-    /// What is typed and the groups' lists `matched` was made from.
-    made_for: Option<(String, Shape)>,
+    needle: Needle,
     /// The resources found by their own ResRef or name.
     matched: Arc<std::collections::HashSet<ResKey>>,
     /// By area whose placed objects are read: those found, kind by kind
@@ -97,7 +125,7 @@ struct Filtered {
     /// many are held) and the rows kept under the Filter for a tab chosen.
     found_for: Option<(u64, usize, Option<Vec<ResKey>>)>,
     /// Each group's rows under the Filter, in the group's order.
-    found: Arc<Vec<Vec<ResKey>>>,
+    found: Arc<Vec<Arc<Vec<ResKey>>>>,
 }
 
 /// The placed objects of an area that the Filter finds: for each kind,
@@ -133,17 +161,23 @@ pub(crate) fn stored_stamp(ws: &Workspace, key: &ResKey, data: &[u8]) -> Stamp {
 }
 
 /// What the module's area list was read from: the stored `module.ifo`
-/// ([`stored_stamp`]), or the open document at a revision of the
-/// workspace.
+/// ([`stored_stamp`]), or the open document at `(ws.identity(),
+/// ws.changed_at(&ifo))`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ListRead {
     Stored(Stamp),
-    Open(u64),
+    Open(u64, u64),
 }
 
-/// A group's resources in the order the tree shows them, and what each
-/// one's row says.
-type GroupList = (Vec<ResKey>, Rows);
+/// Only the ordered keys are kept by the previous frame for cursor
+/// movement. The group owns its labels and updates them in place.
+#[derive(Debug)]
+struct GroupList {
+    keys: Arc<Vec<ResKey>>,
+    rows: Rows,
+}
+
+type RowMeta = (Option<String>, Option<String>);
 
 /// What a group's rows say ([`RowWords`]): what they are made from read
 /// with the group's list, and each row's words made when first wanted (a
@@ -155,7 +189,7 @@ type GroupList = (Vec<ResKey>, Rows);
 pub(crate) struct Rows {
     /// The names (where listed by name) and tags (where shown) read with
     /// the list, of the resources that have one.
-    read: HashMap<ResKey, (Option<String>, Option<String>)>,
+    read: HashMap<ResKey, RowMeta>,
     /// The ResRefs two of the group's files share.
     shared: std::collections::HashSet<ResRef>,
     says: Says,
@@ -165,10 +199,9 @@ pub(crate) struct Rows {
     count: Arc<std::sync::atomic::AtomicU64>,
 }
 
-/// The rows of the group that lists `key` (by its type: [`GROUPS`]).
 fn rows_of<'l>(lists: &'l [GroupList], key: &ResKey) -> Option<&'l Rows> {
-    let group = GROUPS.iter().position(|(_, types)| types.contains(&key.restype))?;
-    lists.get(group).map(|(_, rows)| rows)
+    let group = group_of(key.restype)?;
+    lists.get(group).map(|g| &g.rows)
 }
 
 impl Rows {
@@ -188,11 +221,25 @@ impl Rows {
         made.clone()
     }
 
-    /// What the Filter looks in for `key` ([`RowWords::sought`]), made
-    /// anew (a look through every row, once for what is typed).
-    fn sought(&self, key: &ResKey) -> String {
+    /// Look in the file name, visible name and tag without keeping a
+    /// second copy of every label. Reuse the buffer for ASCII rows.
+    fn matches(&self, key: &ResKey, filter: &Needle, buf: &mut String) -> bool {
         let (name, tag) = self.read_of(key);
-        RowWords::sought_of(*key, name, tag, self.says)
+        RowWords::matches_in(*key, name, tag, self.says, filter, buf)
+    }
+
+    /// Updates `key`'s cached name/tag metadata and evicts its built
+    /// [`RowWords`] so it is rebuilt lazily when next drawn.
+    fn set_read(&mut self, key: ResKey, entry: Option<RowMeta>) {
+        match entry {
+            Some(e) => {
+                self.read.insert(key, e);
+            }
+            None => {
+                self.read.remove(&key);
+            }
+        }
+        self.made.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
     }
 }
 
@@ -220,16 +267,12 @@ impl Rows {
 ///   (GUARD_HENT)`): told apart from the Outliner's `Name, tag X`;
 /// - `tip`: the whole, a line each (its name, its file's name with its
 ///   extension, its tag), for a row cut short and for the file's type;
-/// - `sought`, what the Filter looks in (folded): its file's name with its
-///   extension (`.utc` and `guard.utc` are found whatever is shown), its
-///   name where listed by name, its tag where tags are shown.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RowWords {
     pub(crate) name: String,
     pub(crate) second: String,
     pub(crate) label: String,
     pub(crate) tip: String,
-    sought: String,
 }
 
 /// How a group's rows are to say what they are ([`RowWords`]).
@@ -282,33 +325,70 @@ impl RowWords {
             label.push_str(&format!(" ({tag})"));
             tip.push_str(&format!("\nTag: {tag}"));
         }
-        let sought = Self::sought_of(key, name, tag, says);
-        RowWords { name: words, second, label, tip, sought }
+        RowWords { name: words, second, label, tip }
     }
 
-    /// What the Filter looks in for the row of `key` ([`RowWords::sought`]).
-    fn sought_of(key: ResKey, name: Option<&str>, tag: Option<&str>, says: Says) -> String {
+    fn matches_in(
+        key: ResKey,
+        name: Option<&str>,
+        tag: Option<&str>,
+        says: Says,
+        filter: &Needle,
+        buf: &mut String,
+    ) -> bool {
+        use std::fmt::Write as _;
         let name = name.map(str::trim).filter(|n| !n.is_empty());
         let tag = tag.map(str::trim).filter(|t| !t.is_empty() && says.tags);
-        mg_core::text::fold(&format!(
-            "{key}\n{}\n{}",
-            name.unwrap_or_default(),
-            tag.unwrap_or_default()
-        ))
+        buf.clear();
+        let _ = write!(buf, "{key}\n{}\n{}", name.unwrap_or_default(), tag.unwrap_or_default());
+        if buf.is_ascii() {
+            buf.make_ascii_lowercase();
+            filter.finds_folded(buf)
+        } else {
+            filter.finds_folded(&mg_core::text::fold(buf))
+        }
     }
 }
 
-/// The groups' lists and what they were made for: the workspace's
-/// revision and how many resources the module has (which also tells one
-/// put in past the workspace's commands), areas by name, ResRefs beside
-/// names.
+/// The groups and the workspace and options they were read from.
 #[derive(Debug)]
 struct Groups {
-    shape: Shape,
+    stamp: WorkspaceStamp,
+    options: ListOptions,
     lists: Arc<Vec<GroupList>>,
     /// The areas the module's area list leaves out (the game doesn't load
     /// them): marked in the tree.
     unlisted: Arc<std::collections::HashSet<ResRef>>,
+}
+
+/// The text a resource is sorted by when listed by name: its name (keeping
+/// leading spaces as Aurora does, #54) else its ResRef.
+fn shown_of<'a>(read: &'a HashMap<ResKey, RowMeta>, k: &'a ResKey) -> std::borrow::Cow<'a, str> {
+    if let Some((Some(n), _)) = read.get(k) {
+        return std::borrow::Cow::Borrowed(n.trim_end());
+    }
+    match k.resref.as_str() {
+        Some(s) => std::borrow::Cow::Borrowed(s),
+        None => std::borrow::Cow::Owned(k.resref.to_string()),
+    }
+}
+
+/// Locates `target` (or its sorted insertion index) in a group's `keys`,
+/// matching the exact total order used when building the group.
+fn find_in_sorted(
+    keys: &[ResKey],
+    read: &HashMap<ResKey, RowMeta>,
+    named: bool,
+    target: ResKey,
+) -> Result<usize, usize> {
+    if !named {
+        return keys.binary_search(&target);
+    }
+    let target_shown = shown_of(read, &target);
+    keys.binary_search_by(|other| {
+        mg_core::text::compare(&shown_of(read, other), &target_shown)
+            .then_with(|| other.cmp(&target))
+    })
 }
 
 /// A blueprint's name in the editing language, else as the game shows it:
@@ -343,8 +423,7 @@ fn list_area(ws: &Workspace, area: ResRef) -> Option<mg_edit::Command> {
 }
 
 /// What the mark of an area its module's list leaves out says.
-pub(crate) const UNLISTED_TIP: &str = "The module's area list doesn't name this area, so the game \
-                                       never loads it";
+pub(crate) const UNLISTED_TIP: &str = "The game skips areas missing from the module's area list";
 
 /// A localized string's text as the tree and the area lists show it: in
 /// the editing language, else as the game shows it (its talk-table
@@ -354,68 +433,233 @@ pub(crate) fn shown(game: Option<&GameData>, s: &mg_core::LocString) -> String {
     mg_rules::shown(game, s, crate::text::edit_language(), crate::text::game_table())
 }
 
+fn fields(types: &[ResType], ((by_name, blueprints_by_name), says): ListOptions) -> (bool, bool) {
+    let blueprints = types.iter().all(|t| ObjectKind::from_restype(*t).is_some());
+    (
+        (types == [ResType::ARE] && by_name) || (blueprints && blueprints_by_name),
+        says.tags && blueprints,
+    )
+}
+
+impl Filtered {
+    /// An edit can change the sort order even if the row still matches.
+    fn update(&mut self, key: ResKey, present: bool, rows: &Rows) {
+        if self.needle.is_empty() {
+            return;
+        }
+        let matched = Arc::make_mut(&mut self.matched);
+        if present && rows.matches(&key, &self.needle, &mut String::new()) {
+            matched.insert(key);
+        } else {
+            matched.remove(&key);
+        }
+        self.found_for = None;
+    }
+}
+
 impl AreaNames {
+    /// Builds one group's sorted keys and row metadata from `keys`.
+    fn build_group(
+        &mut self,
+        ws: &Workspace,
+        game: Option<&GameData>,
+        types: &[ResType],
+        mut keys: Vec<ResKey>,
+        options: ListOptions,
+    ) -> GroupList {
+        let (named, want_tag) = fields(types, options);
+        let mut refs: HashMap<ResRef, usize> = HashMap::new();
+        if types.len() > 1 {
+            for k in &keys {
+                *refs.entry(k.resref).or_default() += 1;
+            }
+        }
+        let mut read = HashMap::new();
+        if named || want_tag {
+            for &k in &keys {
+                if let Some(entry) = self.row_meta(ws, game, k, named, want_tag) {
+                    read.insert(k, entry);
+                }
+            }
+        }
+        if named {
+            keys.sort_by_cached_key(|k| (mg_core::text::sort_key(&shown_of(&read, k)), *k));
+        } else {
+            keys.sort_unstable();
+        }
+        let shared = (refs.into_iter()).filter(|(_, n)| *n > 1).map(|(r, _)| r).collect();
+        let count = self.words_made.clone();
+        let rows = Rows { read, shared, says: options.1, made: Default::default(), count };
+        GroupList { keys: Arc::new(keys), rows }
+    }
+
+    /// Reads the name and/or tag stored in `Rows::read` for `key` (in one
+    /// cache lookup when both are needed).
+    fn row_meta(
+        &mut self,
+        ws: &Workspace,
+        game: Option<&GameData>,
+        key: ResKey,
+        named: bool,
+        want_tag: bool,
+    ) -> Option<RowMeta> {
+        let (name, tag) = if key.restype == ResType::ARE {
+            (named.then(|| self.name(ws, game, key.resref)), None)
+        } else {
+            self.blueprint_read_parts(ws, game, key, named, want_tag)
+        };
+        let name = name.filter(|n| !n.trim().is_empty());
+        let tag = tag.filter(|t| !t.trim().is_empty());
+        (name.is_some() || tag.is_some()).then_some((name, tag))
+    }
+
+    /// Rebuild on a new view, an unknown change or a bulk edit. Otherwise
+    /// only a resource whose name, tag or presence changed affects the tree.
+    fn refresh_groups(&mut self, ws: &Workspace, game: Option<&GameData>, options: ListOptions) {
+        let stamp = WorkspaceStamp::of(ws);
+        if let Some(mut groups) = self.groups.take().filter(|g| g.options == options)
+            && (groups.stamp == stamp || self.update_groups(ws, game, &mut groups))
+        {
+            groups.stamp = stamp;
+            self.groups = Some(groups);
+            return;
+        }
+        let mut buckets: [Vec<ResKey>; GROUPS.len()] = std::array::from_fn(|_| Vec::new());
+        for &k in ws.module.keys() {
+            if let Some(g) = group_of(k.restype) {
+                buckets[g].push(k);
+            }
+        }
+        let lists: Vec<_> = GROUPS
+            .iter()
+            .zip(buckets)
+            .map(|((_, types), keys)| self.build_group(ws, game, types, keys, options))
+            .collect();
+        let unlisted = Arc::new(self.unlisted_areas(ws, &lists[0].keys));
+        self.groups = Some(Groups { stamp, options, lists: Arc::new(lists), unlisted });
+        self.filtered = Filtered::default();
+        self.areas_all_read = None;
+    }
+
+    fn update_groups(
+        &mut self,
+        ws: &Workspace,
+        game: Option<&GameData>,
+        groups: &mut Groups,
+    ) -> bool {
+        let Some(changes) = groups.stamp.changes(ws) else { return false };
+        let touched: BTreeSet<_> = changes.iter().map(|t| t.key).collect();
+        let Some(lists) = Arc::get_mut(&mut groups.lists) else { return false };
+        if touched.len() > 64 {
+            return false;
+        }
+        let mut check_list = false;
+        for key in touched {
+            if matches!(key.restype, ResType::ARE | ResType::GIT) {
+                self.areas_all_read = None;
+            }
+            check_list |= matches!(key.restype, ResType::IFO | ResType::ARE);
+            let Some(g) = group_of(key.restype) else { continue };
+            let types = GROUPS[g].1;
+            // Files of the same ResRef can change each other's labels.
+            if types.len() != 1 {
+                return false;
+            }
+            let (named, tag) = fields(types, groups.options);
+            let group = &mut lists[g];
+            let present = ws.module.contains(&key);
+            let pos = find_in_sorted(&group.keys, &group.rows.read, named, key).ok();
+            let after = if present { self.row_meta(ws, game, key, named, tag) } else { None };
+            let before = group.rows.read.get(&key);
+            if present == pos.is_some() && after.as_ref() == before {
+                continue;
+            }
+            let reorder = present != pos.is_some()
+                || named
+                    && before.and_then(|v| v.0.as_ref())
+                        != after.as_ref().and_then(|v| v.0.as_ref());
+            if reorder && let Some(i) = pos {
+                Arc::make_mut(&mut group.keys).remove(i);
+            }
+            group.rows.set_read(key, after);
+            if reorder && present {
+                let i = find_in_sorted(&group.keys, &group.rows.read, named, key).unwrap_err();
+                Arc::make_mut(&mut group.keys).insert(i, key);
+            }
+            self.filtered.update(key, present, &group.rows);
+        }
+        if check_list {
+            groups.unlisted = Arc::new(self.unlisted_areas(ws, &lists[0].keys));
+        }
+        true
+    }
+
+    fn unlisted_areas(
+        &mut self,
+        ws: &Workspace,
+        areas: &[ResKey],
+    ) -> std::collections::HashSet<ResRef> {
+        areas.iter().map(|k| k.resref).filter(|a| !self.listed(ws, *a)).collect()
+    }
+
     /// Looks for what the Filter finds, where it is not in hand
     /// ([`Filtered`]): the resources by their own names when what is typed
-    /// or the groups' lists changed, the placed objects of the areas read
-    /// since, and each group's rows when either did or the rows `kept`
-    /// under the Filter are others.
+    /// or a group's list changed, the placed objects of the areas read
+    /// since, and each affected group's rows when either did or the rows
+    /// `kept` under the Filter are others.
     fn find(
         &mut self,
         filter: &Needle,
-        shape: Shape,
         lists: &[GroupList],
         contents: &HashMap<ResRef, (Read, AreaContents)>,
         kept: Option<&[ResKey]>,
     ) {
         let f = &mut self.filtered;
-        let typed = filter.as_str();
-        if f.made_for.as_ref().is_none_or(|(t, s)| t != typed || *s != shape) {
-            if f.made_for.as_ref().is_none_or(|(t, _)| t != typed) {
-                f.areas.clear();
+        if f.needle.as_str() != filter.as_str() {
+            f.areas.clear();
+            let mut buf = String::new();
+            let matched = Arc::make_mut(&mut f.matched);
+            matched.clear();
+            for group in lists {
+                matched.extend(
+                    group.keys.iter().filter(|key| group.rows.matches(key, filter, &mut buf)),
+                );
             }
-            // (Every word in its file's name, its name or its tag, in any
-            // order: [`RowWords`].)
-            let mut matched = std::collections::HashSet::new();
-            for (all, rows) in lists {
-                for k in all {
-                    if filter.finds_folded(&rows.sought(k)) {
-                        matched.insert(*k);
-                    }
-                }
-            }
-            f.matched = Arc::new(matched);
-            f.made_for = Some((typed.to_string(), shape));
+            f.needle = filter.clone();
             f.found_for = None;
         }
-        let now = (self.reads, contents.len(), kept.map(<[ResKey]>::to_vec));
-        if f.found_for.as_ref() == Some(&now) {
+        if let Some((reads, len, before)) = &f.found_for
+            && *reads == self.reads
+            && *len == contents.len()
+            && before.as_deref() == kept
+        {
             return;
         }
         f.areas.retain(|area, _| contents.contains_key(area));
         for (area, (_, c)) in contents {
             f.areas.entry(*area).or_insert_with(|| found_in(c, filter).map(Arc::new));
         }
-        // (An area stays for what is placed in it, too, opened out or not;
-        // and the rows of a tab chosen while the Filter has this typed.)
-        let stays = |k: &ResKey| {
+        // Keep areas containing a match, and rows opened under the Filter.
+        let also: std::collections::HashSet<_> = kept.unwrap_or_default().iter().collect();
+        let stays = |k: &&ResKey| {
             f.matched.contains(k)
                 || (k.restype == ResType::ARE
                     && f.areas.get(&k.resref).is_some_and(Option::is_some))
-                || kept.is_some_and(|keys| keys.contains(k))
+                || (!also.is_empty() && also.contains(k))
         };
-        let found = (lists.iter())
-            .map(|(all, _)| all.iter().filter(|k| stays(k)).copied().collect())
-            .collect();
-        f.found = Arc::new(found);
-        f.found_for = Some(now);
+        f.found = Arc::new(
+            lists
+                .iter()
+                .map(|g| Arc::new(g.keys.iter().filter(stays).copied().collect()))
+                .collect(),
+        );
+        f.found_for = Some((self.reads, contents.len(), kept.map(<[ResKey]>::to_vec)));
     }
 
     /// An area's placed objects were read (again): what the Filter found
     /// in it is looked for again.
     fn read_again(&mut self, area: ResRef) {
         self.filtered.areas.remove(&area);
-        self.areas_all_read = None;
         self.reads += 1;
     }
 
@@ -455,7 +699,7 @@ impl AreaNames {
     fn listed(&mut self, ws: &Workspace, area: ResRef) -> bool {
         let key = mg_module::Module::info_key();
         let read = match (ws.loaded(&key), ws.module.get(&key)) {
-            (Some(_), _) => ListRead::Open(ws.revision()),
+            (Some(_), _) => ListRead::Open(ws.identity(), ws.changed_at(&key)),
             (None, Some(d)) => ListRead::Stored(stored_stamp(ws, &key, d)),
             (None, None) => return true,
         };
@@ -480,6 +724,43 @@ impl AreaNames {
         self.blueprint_read(ws, game, key).0
     }
 
+    /// A blueprint's name and/or tag, cloning only the requested fields on a
+    /// cache hit and parsing only the requested fields when loaded.
+    fn blueprint_read_parts(
+        &mut self,
+        ws: &Workspace,
+        game: Option<&GameData>,
+        key: ResKey,
+        want_name: bool,
+        want_tag: bool,
+    ) -> (Option<String>, Option<String>) {
+        if !want_name && !want_tag {
+            return (None, None);
+        }
+        if let Some(doc) = ws.loaded(&key) {
+            let name = want_name.then(|| blueprint_name(game, &doc.root));
+            let tag = want_tag.then(|| {
+                crate::text::decode(doc.root.string("Tag").unwrap_or_default()).trim().to_string()
+            });
+            return (name, tag);
+        }
+        let Some(data) = ws.module.get(&key) else { return (None, None) };
+        let stamp = stored_stamp(ws, &key, data);
+        if let Some((s, name, tag)) = self.names.get(&key)
+            && *s == stamp
+        {
+            return (want_name.then(|| name.clone()), want_tag.then(|| tag.clone()));
+        }
+        let (name, tag) = Gff::read(data)
+            .map(|g| {
+                let tag = crate::text::decode(g.root.string("Tag").unwrap_or_default());
+                (blueprint_name(game, &g.root), tag.trim().to_string())
+            })
+            .unwrap_or_default();
+        self.names.insert(key, (stamp, name.clone(), tag.clone()));
+        (want_name.then_some(name), want_tag.then_some(tag))
+    }
+
     /// A blueprint's name and its tag (trimmed; each empty when it has
     /// none), read once as the areas' are.
     pub(crate) fn blueprint_read(
@@ -488,23 +769,8 @@ impl AreaNames {
         game: Option<&GameData>,
         key: ResKey,
     ) -> (String, String) {
-        let read = |root: &mg_gff::Struct| {
-            let tag = crate::text::decode(root.string("Tag").unwrap_or_default());
-            (blueprint_name(game, root), tag.trim().to_string())
-        };
-        if let Some(doc) = ws.loaded(&key) {
-            return read(&doc.root);
-        }
-        let Some(data) = ws.module.get(&key) else { return Default::default() };
-        let stamp = stored_stamp(ws, &key, data);
-        if let Some((s, name, tag)) = self.names.get(&key)
-            && *s == stamp
-        {
-            return (name.clone(), tag.clone());
-        }
-        let (name, tag) = Gff::read(data).map(|g| read(&g.root)).unwrap_or_default();
-        self.names.insert(key, (stamp, name.clone(), tag.clone()));
-        (name, tag)
+        let (name, tag) = self.blueprint_read_parts(ws, game, key, true, true);
+        (name.unwrap_or_default(), tag.unwrap_or_default())
     }
 
     /// The area's name in the editing language, else as the game shows it
@@ -803,6 +1069,9 @@ pub(crate) fn contents_ui(
     read_only: bool,
     // The Start Location row, where the module starts in this area.
     start: Option<StartRow>,
+    // Resolves the module's transition links lazily when a door, trigger
+    // or waypoint's context menu is actually open.
+    load_links: &mut dyn FnMut() -> Arc<crate::destination::Links>,
 ) -> bool {
     let outliner = matches!(look, Look::Outliner { .. });
     let hide_empty = matches!(look, Look::Tree { hide_empty: true, .. });
@@ -923,7 +1192,6 @@ pub(crate) fn contents_ui(
                 header = header.open(Some(true));
             }
             let viewer_found = keys.viewer_found;
-            let links = keys.links.as_deref();
             let (menu, cursor) = (keys.menu, keys.cursor);
             let (clicked, hovered) = (&mut keys.clicked, &mut keys.hovered);
             let (picked, together) = (&mut keys.picked, &mut keys.together);
@@ -1068,11 +1336,19 @@ pub(crate) fn contents_ui(
                                     asked = Some(Asked::FindInPalette);
                                 }
                                 // (Go to Destination, Go to What Leads
-                                // Here: one object at a time.)
-                                if one && let Some(links) = links {
+                                // Here: one door, trigger or waypoint at a
+                                // time, read only when its menu is open.)
+                                if one
+                                    && matches!(
+                                        *kind,
+                                        mg_area::ObjectKind::Door
+                                            | mg_area::ObjectKind::Trigger
+                                            | mg_area::ObjectKind::Waypoint
+                                    )
+                                {
                                     let placed =
                                         mg_edit::transition::Placed::new(area, *kind, index);
-                                    led = crate::destination::menu_items(ui, links, placed);
+                                    led = crate::destination::menu_items(ui, &load_links(), placed);
                                 }
                             }
                             MenuGroup::Edit if !read_only => {
@@ -1087,8 +1363,7 @@ pub(crate) fn contents_ui(
                             }
                             MenuGroup::Export => {
                                 let export = menu::row_if(ui, one, "Export as Blueprint…");
-                                let tip = "Write it into an .erf as a blueprint, with its items, \
-                                           for another module";
+                                let tip = "Export the blueprint and its items to an .erf for another module";
                                 if export.is_some_and(|r| r.on_hover_text(tip).clicked()) {
                                     asked = Some(Asked::Export);
                                 }
@@ -1196,9 +1471,9 @@ fn start_row(
         row = row.label(START_LOCATION_OUTLINED).quiet(!start.shown).eye(start.shown, name, tip);
     }
     let shown = row.show_parts(ui);
-    let r = shown.response.on_hover_text(
-        "Where players start the module\nClick to select, double-click to go to it.",
-    );
+    let r = shown
+        .response
+        .on_hover_text("Players start here\nClick to select or double-click to go there.");
     if shown.eye.is_some_and(|e| e.clicked()) {
         keys.start_eye = true;
     } else if r.double_clicked() || r.triple_clicked() {
@@ -1320,19 +1595,6 @@ pub(crate) struct ContentKeys {
     pub(crate) start_eye: bool,
     /// Whether the Start Location row was listed.
     pub(crate) start_listed: bool,
-    /// The module's transitions, for an object's Go to Destination and
-    /// Go to What Leads Here (read while a menu is open: [`menu_links`]).
-    pub(crate) links: Option<std::sync::Arc<crate::destination::Links>>,
-}
-
-/// The module's transitions where a menu is open (an object row's may be
-/// it), else nothing: read only once the module changes, and not for
-/// every frame of a tree's rows.
-pub(crate) fn menu_links(
-    app: &mut Moonglow,
-    ui: &Ui,
-) -> Option<std::sync::Arc<crate::destination::Links>> {
-    if egui::Popup::is_any_open(ui.ctx()) { crate::destination::links(app) } else { None }
 }
 
 /// The gap between rows (taken off a block of rows left out, which is
@@ -1731,13 +1993,13 @@ fn areas_height_rows(ui: &mut Ui, settings: &mut crate::settings::Settings) {
     }
     if let AreasHeight::Rows(n) = settings.areas_height {
         let dragged = mg_uikit::menu_radio(ui, !hidden, format!("As Dragged ({n} Rows)"))
-            .on_hover_text("The height the line under the areas was dragged to");
+            .on_hover_text("Use the height set by dragging the divider below the areas");
         if dragged.clicked() {
             settings.areas_alone = false;
         }
     }
     let open = mg_uikit::menu_radio(ui, hidden, "Open Out")
-        .on_hover_text("List the areas down to the panel's foot, the other groups hidden");
+        .on_hover_text("Expand areas to the bottom of the panel, hiding other groups");
     if open.clicked() {
         settings.set_areas_hidden(true);
     }
@@ -1749,12 +2011,11 @@ pub(crate) const AREAS_HEIGHT_MENU: &str = "Areas Group Height";
 /// The handle's name, for a screen reader (and the tests).
 pub(crate) const WELL_HANDLE: &str = "Resize the Areas Group";
 /// The handle's tip.
-const WELL_HANDLE_TIP: &str = "Drag to resize, or drag to the foot or double-click to open out.";
-/// Its tip while the areas are opened out.
+const WELL_HANDLE_TIP: &str = "Drag to resize (drag to the bottom or double-click to expand)";
 /// Its tip where what the Filter finds fits.
 const WELL_HANDLE_FITS_TIP: &str = "Double-click to hide the groups below.";
 /// The handle's tip while the groups under the areas are hidden.
-const WELL_HANDLE_ALONE_TIP: &str = "Drag up or double-click to show the other groups again.";
+const WELL_HANDLE_ALONE_TIP: &str = "Drag up or double-click to show the other groups.";
 
 /// The handle along the Areas group's foot ([`WellFoot`]), over the tree's
 /// view `view`: a line across the pane with a grip in its middle, which
@@ -1800,9 +2061,14 @@ fn well_handle(
     let fits =
         !held && !alone && !foot.tall && (foot.content <= least + 0.5 || !(foot.scrolls || given));
     if fits {
-        let areas = |ws: &crate::Workspace| ws.module.keys_of(ResType::ARE).count() as f32;
-        let all = app.ws.as_ref().map_or(0.0, areas) * row;
-        if !filtered || all <= foot.auto + 0.5 {
+        if !filtered {
+            return;
+        }
+        let areas = app.area_names.groups.as_ref().map_or_else(
+            || app.ws.as_ref().map_or(0, |ws| ws.module.keys_of(ResType::ARE).count()),
+            |g| g.lists.first().map_or(0, |a| a.keys.len()),
+        ) as f32;
+        if areas * row <= foot.auto + 0.5 {
             return;
         }
     }
@@ -2552,8 +2818,16 @@ pub(crate) fn past_deleted_in(rows: &[KeyRow], cursor: TreeAt, deleted: TreeAt) 
 /// Filter), for where its keys go when a resource they were at is gone.
 #[derive(Clone)]
 struct RowsBefore {
-    lists: Arc<Vec<GroupList>>,
-    found: Option<Arc<Vec<Vec<ResKey>>>>,
+    keys: Vec<Arc<Vec<ResKey>>>,
+    found: Option<Arc<Vec<Arc<Vec<ResKey>>>>>,
+}
+
+/// What the Filter found placed inside `area`, if anything.
+fn found_of(names: &AreaNames, filter: &Needle, area: ResRef) -> Option<Arc<Vec<Order>>> {
+    if filter.is_empty() {
+        return None;
+    }
+    names.filtered.areas.get(&area).cloned().flatten()
 }
 
 /// Where the keys' cursor goes once the resource `gone` is no longer in
@@ -2568,6 +2842,144 @@ fn past_deleted_resource(was: &[ResKey], now: &[ResKey], gone: ResKey) -> Option
     };
     let next = was[at + 1..].iter().find(|k| still.contains(k));
     next.or_else(|| was[..at].iter().rev().find(|k| still.contains(k))).copied()
+}
+
+/// Commands shared by the resource and group menus. Apply requests
+/// that need the whole window once the tree has finished drawing.
+struct TreeMenus<'a> {
+    ws: &'a Workspace,
+    viewer_found: bool,
+    commands: &'a [crate::plugins::PluginCommand],
+    open: Option<ResKey>,
+    make: Option<crate::commands::Id>,
+    areas: Option<ResRef>,
+    plugin: Option<(usize, Vec<ResKey>)>,
+}
+
+impl TreeMenus<'_> {
+    fn resource(
+        &mut self,
+        ui: &mut Ui,
+        key: ResKey,
+        unlisted: bool,
+        new: Option<crate::commands::Id>,
+        scratch: Option<&std::path::Path>,
+        actions: &mut Vec<Action>,
+    ) {
+        use crate::menu::{self, MenuGroup, labels, rulings};
+        let area = key.restype == ResType::ARE;
+        let renamable = mg_module::rename::renamable(key.restype);
+        menu::menu_groups(ui, |ui, group| {
+            if group == rulings::NEW_ON_A_ROW
+                && let Some(id) = new
+                && ui.button(new_label(&id.name())).clicked()
+            {
+                self.make = Some(id);
+            }
+            match group {
+                MenuGroup::Open => {
+                    if ui.button(labels::EDIT).clicked() {
+                        if area {
+                            actions.push(Action::OpenTab(Tab::Area(key.resref)));
+                        } else {
+                            self.open = Some(key);
+                        }
+                    }
+                    if area
+                        && ui
+                            .button("Edit Areas Together…")
+                            .on_hover_text("Choose more areas to edit together")
+                            .clicked()
+                    {
+                        self.areas = Some(key.resref);
+                    }
+                    let previewable = crate::model_view::previewable(key.restype);
+                    if menu::row_if(ui, previewable, labels::PREVIEW)
+                        .is_some_and(|r| r.on_hover_text(menu::PREVIEW_TIP).clicked())
+                    {
+                        actions.push(Action::OpenTab(Tab::Model(key)));
+                    }
+                    if crate::open_in_viewer::is_blueprint(key.restype)
+                        && crate::open_in_viewer::menu_row(
+                            ui,
+                            self.viewer_found,
+                            crate::open_in_viewer::reads(key.restype),
+                        )
+                    {
+                        actions
+                            .push(Action::OpenInViewer(crate::model_view::Source::Resource(key)));
+                    }
+                    if renamable && menu::find_references(ui).clicked() {
+                        actions.push(Action::FindReferences(key));
+                    }
+                    if area {
+                        mg_uikit::menu_button(ui, "Fields", |ui| {
+                            for ty in [ResType::ARE, ResType::GIT] {
+                                let file = ResKey::new(key.resref, ty);
+                                if ui.button(format!("Fields of {file}")).clicked() {
+                                    actions.push(Action::OpenTab(Tab::Gff(file)));
+                                }
+                            }
+                        });
+                    }
+                }
+                MenuGroup::Edit => {
+                    if unlisted
+                        && ui
+                            .button("Add to the Module's Area List")
+                            .on_hover_text("The game loads only listed areas")
+                            .clicked()
+                        && let Some(add) = list_area(self.ws, key.resref)
+                    {
+                        actions.push(Action::Apply(add));
+                    }
+                    if renamable || key.restype == ResType::JUI {
+                        let mut row = ui.button(labels::RENAME);
+                        if key.restype == ResType::JUI {
+                            row = row.on_hover_text("Also rename its settings and scripts and update scripts that open it");
+                        }
+                        if row.clicked() {
+                            actions.push(Action::RenameDialog(key));
+                        }
+                    }
+                }
+                MenuGroup::Kind if area => {
+                    crate::claims::menu_items(
+                        Some(&self.ws.module.project_file),
+                        actions,
+                        ui,
+                        key.resref,
+                    );
+                    placeables_menu(ui, &[key.resref], "in this area", actions);
+                }
+                MenuGroup::Clipboard => {
+                    if ui
+                        .button(labels::EDIT_COPY)
+                        .on_hover_text("Copy into the module under a new ResRef")
+                        .clicked()
+                    {
+                        actions.push(Action::CopyDialog(key));
+                    }
+                }
+                MenuGroup::Export => export_menu(ui, &[key], scratch, actions),
+                MenuGroup::Plugins => {
+                    if let Some(t) =
+                        crate::plugins::selected_at(key, &mg_edit::GffPath::root()).target()
+                        && let Some(i) = crate::plugins::menu_commands(ui, self.commands, &[t])
+                    {
+                        self.plugin = Some((i, vec![key]));
+                    }
+                }
+                MenuGroup::Delete if ui.button(labels::DELETE_ASKS).clicked() => {
+                    actions.push(Action::DeleteDialog(key));
+                }
+                MenuGroup::Properties if area && ui.button(labels::PROPERTIES).clicked() => {
+                    actions.push(Action::OpenTab(Tab::AreaProperties(key.resref)));
+                }
+                _ => {}
+            }
+        });
+    }
 }
 
 fn tree_rows(
@@ -2594,22 +3006,14 @@ fn tree_rows(
     // The resource row under the pointer, and the placed object's.
     let mut pointed = None;
     let mut pointed_object = None;
-    // The plugins' commands for right-click menus, and one chosen on a
-    // resource's row.
     let menu_commands = app.plugin_menu_commands_cached();
-    let mut plugin_on: Option<(usize, ResKey)> = None;
-    // One chosen on a row among several chosen: on them all.
-    let mut plugin_several: Option<usize> = None;
-    // (A group's: the command, and the group's resources.)
-    let mut plugin_group: Option<(usize, Vec<ResKey>)> = None;
     // The area the module starts in (its Start Location row), and what
     // that row asked.
     let start_area = crate::area_view::start_area(app);
     let mut start_asked = None;
-    let links = menu_links(app, ui);
     let viewer_found = app.viewer_found();
+    let game_names = app.game_names();
     let Some(ws) = &app.ws else { return };
-    let revision = ws.revision();
     // Areas opened out whose contents are to be read (after the tree is
     // drawn), and the object clicked.
     let mut read = Vec::new();
@@ -2639,79 +3043,20 @@ fn tree_rows(
     // once every row is laid out.
     let mut picked: Option<(TreeAt, bool, bool)> = None;
     let mut together = false;
-    let mut open = None;
-    let mut make = None;
+    let mut menus = TreeMenus {
+        ws,
+        viewer_found,
+        commands: &menu_commands,
+        open: None,
+        make: None,
+        areas: None,
+        plugin: None,
+    };
     let mut listed = 0;
     let mut unlisted_mark_w: Option<f32> = None;
-    // What the groups list: made when the module or the options that
-    // shape the lists change (a module can hold thousands of a kind, and
-    // every group was gathered, named and sorted each frame, open or not).
-    let shape = (revision, ws.module.len(), (by_name, blueprints_by_name), says);
-    if app.area_names.groups.as_ref().is_none_or(|g| g.shape != shape) {
-        let game = app.game.as_deref();
-        let mut lists = Vec::with_capacity(GROUPS.len());
-        for (_, types) in GROUPS {
-            let mut keys: Vec<ResKey> =
-                ws.module.keys().filter(|k| types.contains(&k.restype)).copied().collect();
-            keys.sort();
-            // Areas and blueprints by name (Options › General): named, and
-            // in the names' order (one without a name by its ResRef).
-            let blueprints = types.iter().all(|t| mg_area::ObjectKind::from_restype(*t).is_some());
-            // (Areas by Options › General's List areas by name, blueprints
-            // by its List blueprints by name: issue 61.)
-            let named = (types == &[ResType::ARE] && by_name) || (blueprints && blueprints_by_name);
-            // (A ResRef two of the group's files share: theirs said with
-            // their extensions, whatever is shown.)
-            let mut refs: HashMap<ResRef, usize> = HashMap::new();
-            if types.len() > 1 {
-                for k in &keys {
-                    *refs.entry(k.resref).or_default() += 1;
-                }
-            }
-            // (What the rows are made from: their words are made when first
-            // wanted, [`Rows`].)
-            let mut read: HashMap<ResKey, (Option<String>, Option<String>)> = HashMap::new();
-            if named || (tags && blueprints) {
-                for k in &keys {
-                    let name = named.then(|| {
-                        if k.restype == ResType::ARE {
-                            app.area_names.name(ws, game, k.resref)
-                        } else {
-                            app.area_names.blueprint(ws, game, *k)
-                        }
-                    });
-                    let name = name.filter(|n| !n.trim().is_empty());
-                    // (Tags beside names: a blueprint's, which the Filter
-                    // finds too.)
-                    let tag = (tags && blueprints)
-                        .then(|| app.area_names.blueprint_read(ws, game, *k).1)
-                        .filter(|t| !t.trim().is_empty());
-                    if name.is_some() || tag.is_some() {
-                        read.insert(*k, (name, tag));
-                    }
-                }
-            }
-            if named {
-                // (By the name drawn: tags and extensions leave the order.
-                // A space it begins with is kept, as Aurora sorts: builders
-                // put one there to have an area listed first, #54.)
-                let shown = |k: &ResKey| match read.get(k) {
-                    Some((Some(n), _)) => n.trim_end().to_string(),
-                    _ => k.resref.to_string(),
-                };
-                keys.sort_by_cached_key(|k| (mg_core::text::sort_key(&shown(k)), *k));
-            }
-            let shared = (refs.into_iter()).filter(|(_, n)| *n > 1).map(|(r, _)| r).collect();
-            let count = app.area_names.words_made.clone();
-            let made = Default::default();
-            lists.push((keys, Rows { read, shared, says, made, count }));
-        }
-        let unlisted = (ws.module.keys_of(ResType::ARE).map(|k| k.resref))
-            .filter(|a| !app.area_names.listed(ws, *a))
-            .collect();
-        let unlisted = Arc::new(unlisted);
-        app.area_names.groups = Some(Groups { shape, lists: Arc::new(lists), unlisted });
-    }
+    // What the groups list: kept incrementally across edits and rebuilt
+    // when options, the workspace or external files change.
+    app.area_names.refresh_groups(ws, app.game.as_deref(), ((by_name, blueprints_by_name), says));
     let groups = app.area_names.groups.as_ref().expect("made above");
     let (lists, unlisted) = (groups.lists.clone(), groups.unlisted.clone());
     let mut shown: Shown<'_> = Vec::new();
@@ -2737,7 +3082,7 @@ fn tree_rows(
         // in sight under it: the tree goes to them.)
         let kept = app.tree_kept.as_ref().filter(|(_, f)| f == filter.as_str());
         let kept = kept.map(|(keys, _)| keys.as_slice());
-        app.area_names.find(&filter, shape, &lists, &app.area_contents, kept);
+        app.area_names.find(&filter, &lists, &app.area_contents, kept);
     }
     let (matched, found_rows) =
         (app.area_names.filtered.matched.clone(), app.area_names.filtered.found.clone());
@@ -2757,15 +3102,15 @@ fn tree_rows(
     }
     .filter(|k| !ws.module.contains(k));
     if let Some(k) = gone
-        && let Some(group) = GROUPS.iter().position(|(_, types)| types.contains(&k.restype))
+        && let Some(group) = group_of(k.restype)
     {
         let now: &[ResKey] = match filter.is_empty() {
-            true => &lists[group].0,
-            false => found_rows.get(group).map_or(&[][..], Vec::as_slice),
+            true => lists[group].keys.as_slice(),
+            false => found_rows.get(group).map_or(&[][..], |v| v.as_slice()),
         };
         let was: Option<&[ResKey]> = before.as_ref().map(|b| match &b.found {
-            None => b.lists[group].0.as_slice(),
-            Some(found) => found.get(group).map_or(&[][..], Vec::as_slice),
+            None => b.keys[group].as_slice(),
+            Some(found) => found.get(group).map_or(&[][..], |v| v.as_slice()),
         });
         let at = past_deleted_resource(was.unwrap_or(&[]), now, k);
         app.tree_cursor = Some(at.map_or(TreeAt::Group(GROUPS[group].0), TreeAt::Resource));
@@ -2774,7 +3119,8 @@ fn tree_rows(
     }
     let found_before = (!filter.is_empty()).then_some(&found_rows);
     let unchanged = before.as_ref().is_some_and(|b| {
-        Arc::ptr_eq(&b.lists, &lists)
+        b.keys.len() == lists.len()
+            && b.keys.iter().zip(lists.iter()).all(|(a, g)| Arc::ptr_eq(a, &g.keys))
             && match (&b.found, found_before) {
                 (Some(a), Some(c)) => Arc::ptr_eq(a, c),
                 (None, None) => true,
@@ -2782,16 +3128,12 @@ fn tree_rows(
             }
     });
     if !unchanged {
-        let kept = RowsBefore { lists: lists.clone(), found: found_before.cloned() };
+        let kept = RowsBefore {
+            keys: lists.iter().map(|g| g.keys.clone()).collect(),
+            found: found_before.cloned(),
+        };
         ui.data_mut(|d| d.insert_temp(before_id, kept));
     }
-    // (An area's own, for its row and its objects' rows.)
-    let found_of = |area: ResRef| -> Option<Arc<Vec<Order>>> {
-        if filter.is_empty() {
-            return None;
-        }
-        app.area_names.filtered.areas.get(&area).cloned().flatten()
-    };
     // A group with nothing in it, left out (Options › General: Hide empty
     // groups, a builder's ask). (While the Filter has something typed, the
     // groups are as it leaves them.)
@@ -2806,9 +3148,10 @@ fn tree_rows(
     // shown: the owner's ruling of 2026-12-01, "Areas default: C". By all
     // of the areas' rows, as last laid out with nothing typed.)
     let row = mg_uikit::row_height(ui);
-    let with_groups = 2 + lists.iter().filter(|(all, _)| !left_out(all)).count();
+    let with_groups = 2 + lists.iter().filter(|g| !left_out(&g.keys)).count();
     let content = well_content(ws.identity());
-    let content = ui.data(|d| d.get_temp::<f32>(content)).unwrap_or(lists[0].0.len() as f32 * row);
+    let content =
+        ui.data(|d| d.get_temp::<f32>(content)).unwrap_or(lists[0].keys.len() as f32 * row);
     let fitting = ((view / row).floor() - with_groups as f32).max(WELL_LEAST_ROWS);
     let fit = content <= fitting * row + 0.5;
     let alone = groups_hidden(&app.settings, fit);
@@ -2838,24 +3181,18 @@ fn tree_rows(
     let tree_foot = (ui.min_rect().top() + view).min(ui.clip_rect().bottom());
     let module_rows = ws.identity();
     let mut groups_of = |ui: &mut Ui, from: usize, count: usize| {
-        for (group, ((name, types), (all, names))) in
+        for (group, ((name, types), group_list)) in
             GROUPS.iter().zip(lists.iter()).enumerate().skip(from).take(count)
         {
+            let (all, names) = (group_list.keys.as_slice(), &group_list.rows);
             listed += all.len();
             if left_out(all) || (alone && *name != "Areas") {
                 continue;
             }
-            let holds = |k: &ResKey| k.restype == ResType::ARE && found_of(k.resref).is_some();
-            let listed_keys: std::borrow::Cow<'_, [ResKey]> = if filter.is_empty() {
-                std::borrow::Cow::Borrowed(all.as_slice())
-            } else {
-                std::borrow::Cow::Borrowed(found_rows[group].as_slice())
-            };
-            let keys: &[ResKey] = &listed_keys;
+            let keys = if filter.is_empty() { all } else { &found_rows[group] };
             // What makes a new resource of the group (its wizard, or the New
             // window): on the group's and its resources' right-click menus.
             let new = new_command(types);
-            let new_label = new.map(|id| new_label(&id.name()));
             let at_group = cursor == Some(TreeAt::Group(name));
             // (The group's row: its kind's icon, its name and its count.)
             let header = mg_uikit::TreeGroup::new(name, *name)
@@ -2935,7 +3272,7 @@ fn tree_rows(
                                     egui::Id::unique(("tree-area-filter-closed", k.resref));
                                 let by_filter = is_area
                                     && !filter.is_empty()
-                                    && holds(&k)
+                                    && found_of(&app.area_names, &filter, k.resref).is_some()
                                     && ui.data(|d| {
                                         let now = d.get_temp::<u64>(egui::Id::unique(
                                             "tree-filter-changes",
@@ -3034,9 +3371,8 @@ fn tree_rows(
                                         use mg_uikit::TokensExt as _;
                                         button = button.fill(ui.tokens().accent_fill);
                                     }
-                                    let toggle = on
-                                        .add(button)
-                                        .on_hover_text("What is placed in the area, by kind");
+                                    let toggle =
+                                        on.add(button).on_hover_text("Placed objects by type");
                                     if toggle.clicked() {
                                         out = !out;
                                         set_out(ui, out);
@@ -3194,10 +3530,10 @@ fn tree_rows(
                                                 picked: None,
                                                 together: false,
                                                 listed: Vec::new(),
-                                                links: links.clone(),
                                                 ..Default::default()
                                             };
-                                            let found = found_of(k.resref);
+                                            let found =
+                                                found_of(&app.area_names, &filter, k.resref);
                                             let start =
                                                 (start_area == Some(k.resref)).then(|| StartRow {
                                                     marked: (app.area_views.get(&k.resref))
@@ -3205,6 +3541,16 @@ fn tree_rows(
                                                     shown: true,
                                                     reveal: false,
                                                 });
+                                            let mut load_links = || {
+                                                crate::destination::links_in(
+                                                    ws,
+                                                    app.game.as_deref(),
+                                                    &mut app.area_names,
+                                                    by_name,
+                                                    game_names,
+                                                    &mut app.destination_links,
+                                                )
+                                            };
                                             let went = contents_ui(
                                                 ui,
                                                 k.resref,
@@ -3218,6 +3564,7 @@ fn tree_rows(
                                                 Look::Tree { hide_empty, tags },
                                                 read_only,
                                                 start,
+                                                &mut load_links,
                                             );
                                             if let Some(asked) = keys.start_asked {
                                                 start_asked = Some((k.resref, asked));
@@ -3249,7 +3596,7 @@ fn tree_rows(
                                     r.dnd_set_drag_payload(crate::palette_view::Dragged(k));
                                 }
                                 if r.double_clicked() {
-                                    open = Some(k);
+                                    menus.open = Some(k);
                                 }
                                 // Delete on the row under the pointer asks, as its
                                 // menu's Delete… does (not while text is typed): of
@@ -3273,196 +3620,29 @@ fn tree_rows(
                                     at,
                                 );
                                 mg_uikit::context_menu_keyed(&r, keyed, |ui| {
-                                    use crate::menu::{self, MenuGroup, labels, rulings};
+                                    let scratch = app.settings.scratch_dir.as_deref();
                                     if chosen {
-                                        let keys: Vec<ResKey> =
+                                        let selected: Vec<_> =
                                             app.tree_selected.iter().copied().collect();
-                                        let scratch = app.settings.scratch_dir.as_deref();
-                                        let asked = several_menu(
+                                        if let Some(i) = several_menu(
                                             ui,
-                                            &keys,
+                                            &selected,
                                             &menu_commands,
                                             scratch,
                                             &mut app.actions,
+                                        ) {
+                                            menus.plugin = Some((i, selected));
+                                        }
+                                    } else {
+                                        menus.resource(
+                                            ui,
+                                            k,
+                                            is_unlisted,
+                                            new,
+                                            scratch,
+                                            &mut app.actions,
                                         );
-                                        plugin_several = asked.or(plugin_several);
-                                        return;
                                     }
-                                    let is_area = k.restype == ResType::ARE;
-                                    menu::menu_groups(ui, |ui, group| {
-                                        // New X… of the row's group.
-                                        if group == rulings::NEW_ON_A_ROW
-                                            && let (Some(id), Some(label)) = (new, &new_label)
-                                            && ui.button(label).clicked()
-                                        {
-                                            make = Some(id);
-                                        }
-                                        match group {
-                                            MenuGroup::Open => {
-                                                // (An area's opens its view.)
-                                                if ui.button(labels::EDIT).clicked() {
-                                                    match is_area {
-                                                        true => app.actions.push(Action::OpenTab(
-                                                            Tab::Area(k.resref),
-                                                        )),
-                                                        false => open = Some(k),
-                                                    }
-                                                }
-                                                if is_area
-                                        && ui
-                                            .button("Edit Areas Together…")
-                                            .on_hover_text(
-                                                "Choose more areas to set their properties with \
-                                                 this one's",
-                                            )
-                                            .clicked()
-                                    {
-                                        app.area_chooser =
-                                            Some(crate::area_props::AreaChooser::of([k.resref]));
-                                        // (Shown with its keys, open or not: M4's U29.)
-                                        app.tools.bring = Some(crate::shell::Panel::AreasTogether);
-                                    }
-                                                let previewable =
-                                                    crate::model_view::previewable(k.restype);
-                                                let preview =
-                                                    menu::row_if(ui, previewable, labels::PREVIEW);
-                                                let tip = menu::PREVIEW_TIP;
-                                                if preview
-                                                    .is_some_and(|r| r.on_hover_text(tip).clicked())
-                                                {
-                                                    app.actions
-                                                        .push(Action::OpenTab(Tab::Model(k)));
-                                                }
-                                                if crate::open_in_viewer::is_blueprint(k.restype)
-                                                    && crate::open_in_viewer::menu_row(
-                                                        ui,
-                                                        viewer_found,
-                                                        crate::open_in_viewer::reads(k.restype),
-                                                    )
-                                                {
-                                                    let source =
-                                                        crate::model_view::Source::Resource(k);
-                                                    app.actions.push(Action::OpenInViewer(source));
-                                                }
-                                                if mg_module::rename::renamable(k.restype)
-                                                    && menu::find_references(ui).clicked()
-                                                {
-                                                    app.actions.push(Action::FindReferences(k));
-                                                }
-                                                // An area's two files' fields, as the
-                                                // game reads them.
-                                                if is_area {
-                                                    mg_uikit::menu_button(ui, "Fields", |ui| {
-                                                        for t in [ResType::ARE, ResType::GIT] {
-                                                            let g = ResKey::new(k.resref, t);
-                                                            if ui
-                                                                .button(format!("Fields of {g}"))
-                                                                .clicked()
-                                                            {
-                                                                app.actions.push(Action::OpenTab(
-                                                                    Tab::Gff(g),
-                                                                ));
-                                                            }
-                                                        }
-                                                    });
-                                                }
-                                            }
-                                            MenuGroup::Edit => {
-                                                if is_area
-                                        && unlisted.contains(&k.resref)
-                                        && ui
-                                            .button("Add to the Module's Area List")
-                                            .on_hover_text(
-                                                "The game loads only the areas the module's list \
-                                                 names",
-                                            )
-                                            .clicked()
-                                        && let Some(add) =
-                                            app.ws.as_ref().and_then(|w| list_area(w, k.resref))
-                                    {
-                                        app.actions.push(Action::Apply(add));
-                                    }
-                                                if mg_module::rename::renamable(k.restype) {
-                                        if ui.button(labels::RENAME).clicked() {
-                                            app.actions.push(Action::RenameDialog(k));
-                                        }
-                                    } else if k.restype == ResType::JUI
-                                        && ui
-                                            .button(labels::RENAME)
-                                            .on_hover_text(
-                                                "With its settings and its scripts, and the \
-                                                 scripts that open it",
-                                            )
-                                            .clicked()
-                                    {
-                                        app.actions.push(Action::RenameDialog(k));
-                                    }
-                                            }
-                                            MenuGroup::Kind if is_area => {
-                                                let p = crate::claims::of(&app.ws);
-                                                crate::claims::menu_items(
-                                                    p,
-                                                    &mut app.actions,
-                                                    ui,
-                                                    k.resref,
-                                                );
-                                                let areas = [k.resref];
-                                                placeables_menu(
-                                                    ui,
-                                                    &areas,
-                                                    "of the area",
-                                                    &mut app.actions,
-                                                );
-                                            }
-                                            MenuGroup::Clipboard => {
-                                                let tip =
-                                                    "A copy in the module, under a ResRef you give";
-                                                if ui
-                                                    .button(labels::EDIT_COPY)
-                                                    .on_hover_text(tip)
-                                                    .clicked()
-                                                {
-                                                    app.actions.push(Action::CopyDialog(k));
-                                                }
-                                            }
-                                            MenuGroup::Export => {
-                                                let scratch = app.settings.scratch_dir.as_deref();
-                                                export_menu(ui, &[k], scratch, &mut app.actions);
-                                            }
-                                            MenuGroup::Plugins => {
-                                                // (For an area, a blueprint.)
-                                                let target = crate::plugins::selected_at(
-                                                    k,
-                                                    &mg_edit::GffPath::root(),
-                                                )
-                                                .target();
-                                                if let Some(t) = target
-                                                    && let Some(i) = crate::plugins::menu_commands(
-                                                        ui,
-                                                        &menu_commands,
-                                                        &[t],
-                                                    )
-                                                {
-                                                    plugin_on = Some((i, k));
-                                                }
-                                            }
-                                            MenuGroup::Delete => {
-                                                if ui.button(labels::DELETE_ASKS).clicked() {
-                                                    app.actions.push(Action::DeleteDialog(k));
-                                                }
-                                            }
-                                            // An area's Properties last, as in Aurora.
-                                            MenuGroup::Properties
-                                                if is_area
-                                                    && ui.button(labels::PROPERTIES).clicked() =>
-                                            {
-                                                app.actions.push(Action::OpenTab(
-                                                    Tab::AreaProperties(k.resref),
-                                                ));
-                                            }
-                                            _ => {}
-                                        }
-                                    });
                                 });
                             }
                         },
@@ -3501,15 +3681,15 @@ fn tree_rows(
             // (The plugins' commands for every one of the group, where they are
             // all of one kind.)
             let group_kind: Option<mg_plugin::Target> =
-                if menu_commands.is_empty() || listed_keys.is_empty() {
+                if menu_commands.is_empty() || keys.is_empty() {
                     None
                 } else if types.len() == 1 {
-                    crate::plugins::selected_at(listed_keys[0], &mg_edit::GffPath::root()).target()
+                    crate::plugins::selected_at(keys[0], &mg_edit::GffPath::root()).target()
                 } else {
                     let root = mg_edit::GffPath::root();
-                    let mut first = crate::plugins::selected_at(listed_keys[0], &root).target();
+                    let mut first = crate::plugins::selected_at(keys[0], &root).target();
                     if let Some(target) = first {
-                        for k in &listed_keys[1..] {
+                        for k in &keys[1..] {
                             if crate::plugins::selected_at(*k, &root).target() != Some(target) {
                                 first = None;
                                 break;
@@ -3535,10 +3715,10 @@ fn tree_rows(
                 mg_uikit::context_menu_keyed(&header.header_response, keyed, |ui| {
                     menu::menu_groups(ui, |ui, group| {
                         if group == rulings::NEW_IN_A_CONTAINER
-                            && let (Some(id), Some(label)) = (new, &new_label)
-                            && ui.button(label).clicked()
+                            && let Some(id) = new
+                            && ui.button(new_label(&id.name())).clicked()
                         {
-                            make = Some(id);
+                            menus.make = Some(id);
                         }
                         match group {
                             MenuGroup::Kind if areas => {
@@ -3553,7 +3733,7 @@ fn tree_rows(
                                 }
                                 if ui
                                     .button("Make Placeables Dynamic in Every Area")
-                                    .on_hover_text("Clears Static on every placeable of the module")
+                                    .on_hover_text("Clear Static on all placeables in this module")
                                     .clicked()
                                 {
                                     let areas =
@@ -3566,7 +3746,7 @@ fn tree_rows(
                                 if let Some(i) =
                                     crate::plugins::menu_commands(ui, &menu_commands, group_kinds)
                                 {
-                                    plugin_group = Some((i, listed_keys.to_vec()));
+                                    menus.plugin = Some((i, keys.to_vec()));
                                 }
                             }
                             _ => {}
@@ -3574,7 +3754,7 @@ fn tree_rows(
                     });
                 });
             }
-            shown.push((*name, !header.fully_closed(), listed_keys.clone()));
+            shown.push((*name, !header.fully_closed(), keys.into()));
             // (All of the areas' rows, for the well's height while filtered.)
             if *name == "Areas"
                 && filter.is_empty()
@@ -3598,30 +3778,31 @@ fn tree_rows(
     } else {
         groups_of(ui, 0, GROUPS.len());
     }
+    let TreeMenus { mut open, make, plugin, areas, .. } = menus;
+    if let Some(area) = areas {
+        app.area_chooser = Some(crate::area_props::AreaChooser::of([area]));
+        app.tools.bring = Some(crate::shell::Panel::AreasTogether);
+    }
     // (Brought into view, or not among the rows shown: done.)
     if !opening {
         app.tree_reveal = None;
     }
     // While the Filter has something typed, what every area holds is
     // read (not only the areas opened out), for what it finds there.
-    let all_read_key = (ws.identity(), revision, ws.module.len());
-    if !filter.is_empty() && app.area_names.areas_all_read != Some(all_read_key) {
-        // (Those opened out are to be read already: looked up in a set, the
-        // list was gone through for each area, 1,500 times 1,500 a frame
-        // until a world's areas were all read.)
-        let opened: std::collections::HashSet<ResRef> = read.iter().copied().collect();
+    if !filter.is_empty() && app.area_names.areas_all_read != Some(app.area_contents.len()) {
+        let opened: std::collections::HashSet<_> = read.iter().copied().collect();
         let mut missing = false;
-        for k in ws.module.keys_of(ResType::ARE) {
-            let now = read_of(ws, k.resref);
-            if app.area_contents.get(&k.resref).is_none_or(|c| c.0 != now) {
+        for k in lists[0].keys.iter() {
+            let area = k.resref;
+            if app.area_contents.get(&area).is_none_or(|c| c.0 != read_of(ws, area)) {
                 missing = true;
-                if !opened.contains(&k.resref) {
-                    read.push(k.resref);
+                if !opened.contains(&area) {
+                    read.push(area);
                 }
             }
         }
         if !missing {
-            app.area_names.areas_all_read = Some(all_read_key);
+            app.area_names.areas_all_read = Some(app.area_contents.len());
         }
     }
     // Down from the Filter: to the first row in sight that it finds (a
@@ -3808,21 +3989,9 @@ fn tree_rows(
         }
         ui.ctx().request_repaint();
     }
-    // A plugin's command chosen on a row among several chosen: on each.
-    let root = mg_edit::GffPath::root();
-    if let Some(i) = plugin_several {
-        let on =
-            (app.tree_selected.iter()).map(|k| crate::plugins::selected_at(*k, &root)).collect();
-        app.actions.push(crate::plugins::run_on(&menu_commands[i], on));
-    }
-    // A plugin's command on a resource's row: on the area, blueprint or
-    // resource.
-    if let Some((i, k)) = plugin_on {
-        let on = crate::plugins::selected_at(k, &root);
-        app.actions.push(crate::plugins::run_on(&menu_commands[i], vec![on]));
-    }
-    // A plugin's command on a group's row: on every one of the group.
-    if let Some((i, keys)) = plugin_group {
+    // A resource, the current selection, or all visible resources in a group.
+    if let Some((i, keys)) = plugin {
+        let root = mg_edit::GffPath::root();
         let on = keys.iter().map(|k| crate::plugins::selected_at(*k, &root)).collect();
         app.actions.push(crate::plugins::run_on(&menu_commands[i], on));
     }
@@ -4215,13 +4384,13 @@ fn story_items(ui: &mut Ui, keys: &[ResKey], actions: &mut Vec<Action>) {
 /// marked as the game's map marks them.
 fn minimap_items(ui: &mut Ui, areas: &[ResRef], actions: &mut Vec<Action>) {
     let (what, tip) = match areas {
-        [_] => ("Minimap", "The area's map as the game shows it, as a PNG"),
-        _ => ("Minimaps", "Each area's map as the game shows it, as NAME.png in a folder"),
+        [_] => ("Minimap", "Export the in-game area map as a PNG"),
+        _ => ("Minimaps", "Export each area's map as NAME.png in a folder"),
     };
-    let notes = " with its map notes' pins";
+    let notes = " with map note pins";
     for (label, tip, notes) in [
         (format!("Export {what}…"), tip.to_string(), false),
-        (format!("Export {what} with Map Notes…"), format!("{tip},{notes}"), true),
+        (format!("Export {what} with Map Notes…"), format!("{tip}{notes}"), true),
     ] {
         if ui.button(label).on_hover_text(tip).clicked() {
             actions.push(Action::ExportMinimaps { areas: areas.to_vec(), notes });
@@ -4276,10 +4445,7 @@ fn export_menu(
             if let Some(k) = one
                 && ui
                     .button("Export Model Files…")
-                    .on_hover_text(
-                        "Write the tileset, models and textures the area is drawn with into a \
-                         folder",
-                    )
+                    .on_hover_text("Export the area's tileset, models, and textures to a folder")
                     .clicked()
             {
                 actions.push(Action::ExportAreaFiles(k.resref));
@@ -4321,7 +4487,7 @@ fn several_menu(
             mg_uikit::menu_note(ui, format!("{n} resources chosen"));
         }
         MenuGroup::Open if are || blueprints => {
-            let together = "One editor: what you change is set on each";
+            let together = menu::EDIT_TOGETHER_TIP;
             if ui.button(format!("Edit {n} Together")).on_hover_text(together).clicked() {
                 actions.push(Action::OpenTab(match are {
                     true => Tab::AreasProperties(areas.clone()),
@@ -4330,13 +4496,13 @@ fn several_menu(
                 ui.close();
             }
         }
-        MenuGroup::Kind if are => placeables_menu(ui, &areas, "of the areas", actions),
+        MenuGroup::Kind if are => placeables_menu(ui, &areas, "in these areas", actions),
         MenuGroup::Export => export_menu(ui, keys, scratch, actions),
         MenuGroup::Plugins => {
             chosen = target.and_then(|t| crate::plugins::menu_commands(ui, commands, &[t]));
         }
         MenuGroup::Delete => {
-            let delete = "Delete them from the module in one step, asked first";
+            let delete = "Confirm before deleting the selection in one step";
             if ui.button(labels::DELETE_ASKS).on_hover_text(delete).clicked() {
                 actions.push(Action::DeleteChosenDialog(keys.to_vec()));
                 ui.close();
@@ -4359,7 +4525,7 @@ fn placeables_menu(ui: &mut Ui, areas: &[ResRef], whose: &str, actions: &mut Vec
         }
         if ui
             .button("Make Placeables Dynamic")
-            .on_hover_text(format!("Clears Static on every placeable {whose}"))
+            .on_hover_text(format!("Clear Static on all placeables {whose}"))
             .clicked()
         {
             actions.push(Action::DynamicPlaceables(areas.to_vec()));
@@ -4623,7 +4789,7 @@ mod tests {
         let words = |keys: &[ResKey], names: &HashMap<ResKey, String>| -> GroupList {
             let read = |k: &ResKey| Some((*k, (Some(names.get(k)?.clone()), None)));
             let read = keys.iter().filter_map(read).collect();
-            (keys.to_vec(), Rows { read, ..Rows::default() })
+            GroupList { keys: Arc::new(keys.to_vec()), rows: Rows { read, ..Rows::default() } }
         };
         let mut names = HashMap::from([(b, "The Bandits' Camp".to_string())]);
         let mut lists: Vec<GroupList> =
@@ -4645,22 +4811,24 @@ mod tests {
                     })
             };
             (lists.iter())
-                .map(|(all, _)| {
-                    (all.iter().filter(|k| own(k) || holds(k) || also.contains(k)))
+                .map(|g| {
+                    (g.keys.iter().filter(|k| own(k) || holds(k) || also.contains(k)))
                         .copied()
                         .collect::<Vec<ResKey>>()
                 })
                 .collect::<Vec<_>>()
         };
+        let found_vecs = |kept: &AreaNames| -> Vec<Vec<ResKey>> {
+            kept.filtered.found.iter().map(|v| v.as_ref().clone()).collect()
+        };
         let mut kept = AreaNames::default();
-        let mut shape = (1, 3, (true, true), Says::default());
         let typed = ["gate", "GOBLIN", "gate wp", "b", "bandit", "nothing", "gate open", "a"];
         for typed in typed {
             let filter = Needle::new(typed);
             for _ in 0..2 {
-                kept.find(&filter, shape, &lists, &contents, None);
+                kept.find(&filter, &lists, &contents, None);
                 assert_eq!(
-                    *kept.filtered.found,
+                    found_vecs(&kept),
                     look(&names, &lists, &filter, &contents, &[]),
                     "{typed}"
                 );
@@ -4672,35 +4840,35 @@ mod tests {
         let filter = Needle::new("bandit");
         assert_eq!(found_in(&contents[&a.resref].1, &Needle::new("ogre")), None);
         assert_eq!(found_in(&contents[&a.resref].1, &Needle::new("")), None);
-        kept.find(&filter, shape, &lists, &contents, None);
-        assert_eq!(kept.filtered.found[0], [a, b]);
+        kept.find(&filter, &lists, &contents, None);
+        assert_eq!(kept.filtered.found[0].as_slice(), [a, b]);
         assert!(kept.filtered.matched.contains(&b) && !kept.filtered.matched.contains(&a));
         // The area's objects read again, its creatures gone: found no more.
         let (_, held) = contents.get_mut(&a.resref).unwrap();
         held.retain(|c| c.kind != Creature);
         kept.read_again(a.resref);
-        kept.find(&filter, shape, &lists, &contents, None);
-        assert_eq!(*kept.filtered.found, look(&names, &lists, &filter, &contents, &[]));
-        assert_eq!(kept.filtered.found[0], [b]);
+        kept.find(&filter, &lists, &contents, None);
+        assert_eq!(found_vecs(&kept), look(&names, &lists, &filter, &contents, &[]));
+        assert_eq!(kept.filtered.found[0].as_slice(), [b]);
         // A tab's rows kept under the Filter, then let go.
-        kept.find(&filter, shape, &lists, &contents, Some(&[script]));
-        assert_eq!(*kept.filtered.found, look(&names, &lists, &filter, &contents, &[script]));
-        assert_eq!(kept.filtered.found[1], [script]);
-        kept.find(&filter, shape, &lists, &contents, None);
+        kept.find(&filter, &lists, &contents, Some(&[script]));
+        assert_eq!(found_vecs(&kept), look(&names, &lists, &filter, &contents, &[script]));
+        assert_eq!(kept.filtered.found[1].as_slice(), [script]);
+        kept.find(&filter, &lists, &contents, None);
         assert!(kept.filtered.found[1].is_empty());
         // The groups' lists made again (a resource renamed), and what the
         // areas hold let go (the game data read again).
         names.insert(b, "The Camp".to_string());
         lists[0] = words(&[a, b], &names);
-        shape.0 += 1;
-        kept.find(&filter, shape, &lists, &contents, None);
+        kept.filtered.update(b, true, &lists[0].rows);
+        kept.find(&filter, &lists, &contents, None);
         assert!(kept.filtered.found[0].is_empty(), "{:?}", kept.filtered.found);
         let filter = Needle::new("gate");
-        kept.find(&filter, shape, &lists, &contents, None);
-        assert_eq!(kept.filtered.found[0], [a]);
+        kept.find(&filter, &lists, &contents, None);
+        assert_eq!(kept.filtered.found[0].as_slice(), [a]);
         contents.clear();
-        kept.find(&filter, shape, &lists, &contents, None);
-        assert_eq!(*kept.filtered.found, look(&names, &lists, &filter, &contents, &[]));
+        kept.find(&filter, &lists, &contents, None);
+        assert_eq!(found_vecs(&kept), look(&names, &lists, &filter, &contents, &[]));
         assert!(kept.filtered.found[0].is_empty());
     }
 
@@ -4780,11 +4948,21 @@ mod tests {
             );
             // The Filter: its file's name and extension whatever is shown,
             // its tag where shown, its name where listed by name.
+            let matches = |typed| {
+                RowWords::matches_in(
+                    guard,
+                    by_name.then_some("Hent Fynolds"),
+                    Some("GUARD_HENT"),
+                    says(resrefs, tags, extensions),
+                    &Needle::new(typed),
+                    &mut String::new(),
+                )
+            };
             for typed in [".utc", "creature007.utc", "CREATURE007", "utc creature"] {
-                assert!(Needle::new(typed).finds_folded(&w.sought), "{typed} {w:?}");
+                assert!(matches(typed), "{typed} {w:?}");
             }
-            assert_eq!(Needle::new("guard_hent").finds_folded(&w.sought), tags, "{w:?}");
-            assert_eq!(Needle::new("fynolds").finds_folded(&w.sought), by_name, "{w:?}");
+            assert_eq!(matches("guard_hent"), tags, "{w:?}");
+            assert_eq!(matches("fynolds"), by_name, "{w:?}");
         }
         // Areas, conversations and scripts by their ResRefs alone.
         let area = ResKey::parse("area467", ResType::ARE).unwrap();
@@ -4902,5 +5080,67 @@ mod tests {
             new_command(&[ResType::UTI]),
             Some(Id::Wizard(mg_module::palette::BlueprintKind::Item))
         );
+    }
+
+    #[test]
+    fn tree_edits_and_undo_match_a_fresh_filter() {
+        use mg_core::{Gender, Language, LocString};
+        use mg_edit::{Command, Edit, GffPath};
+        use mg_gff::Value;
+        let key = |s| ResKey::parse(s, ResType::UTI).unwrap();
+        let (a, b) = (key("a"), key("b"));
+        let name =
+            |s: &str| Value::LocString(LocString::from_text(Language::ENGLISH, Gender::Male, s));
+        let item = |s| {
+            let mut g = Gff::new(*b"UTI ");
+            g.root.set("LocalizedName", name(s));
+            g.to_bytes().unwrap()
+        };
+        let mut m = mg_module::Module::new();
+        m.set(a, item("West"));
+        m.set(b, item("Echo"));
+        let mut ws = Workspace::new(m);
+        let mut names = AreaNames::default();
+        let options = ((true, true), Says { tags: true, ..Default::default() });
+        let group = group_of(ResType::UTI).unwrap();
+        let check = |names: &mut AreaNames, ws: &Workspace| {
+            let read = |names: &mut AreaNames| {
+                names.refresh_groups(ws, None, options);
+                let lists = names.groups.as_ref().unwrap().lists.clone();
+                names.find(&Needle::new("echo"), &lists, &HashMap::new(), None);
+                let g = &lists[group];
+                let rows: Vec<_> = g.keys.iter().map(|k| g.rows.get(k)).collect();
+                (g.keys.clone(), rows, names.filtered.found[group].clone())
+            };
+            let actual = read(names);
+            assert_eq!(actual, read(&mut AreaNames::default()));
+            actual.0
+        };
+        let original = check(&mut names, &ws);
+        let field = |label: &str, value| Edit::SetField {
+            key: a,
+            path: GffPath::root(),
+            label: label.into(),
+            value: Some(value),
+        };
+        ws.apply(Command::new("Tag", vec![field("Tag", Value::String(b"Echo".to_vec()))])).unwrap();
+        assert!(Arc::ptr_eq(&original, &check(&mut names, &ws)));
+        let add = key("added");
+        ws.apply(Command::new(
+            "List",
+            vec![
+                field("LocalizedName", name(" Echo")),
+                Edit::SetResource { key: b, data: None },
+                Edit::SetResource { key: add, data: Some(item("Echo")) },
+            ],
+        ))
+        .unwrap();
+        assert_eq!(&**check(&mut names, &ws), &[a, add]);
+        ws.undo().unwrap();
+        check(&mut names, &ws);
+        ws.redo().unwrap();
+        check(&mut names, &ws);
+        ws.adopt(&[(add, Some(item("Outside").into()))]).unwrap();
+        check(&mut names, &ws);
     }
 }

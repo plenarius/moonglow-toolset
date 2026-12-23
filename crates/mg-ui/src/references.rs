@@ -48,8 +48,7 @@ impl Default for Index {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
     keys: Vec<ResKey>,
-    identity: u64,
-    revision: u64,
+    counted: crate::palette_delete::Counted,
     /// The places that name one of them, outside what is deleted with
     /// them.
     pub usages: Vec<Usage>,
@@ -265,7 +264,9 @@ impl Moonglow {
         if from.restype == ResType::JUI {
             return self.rename_nui(from, to, literals);
         }
-        self.store_script_text();
+        if self.store_script_text().is_none() {
+            return;
+        }
         // (Compiled as the module's builds are: Options › Script Editor.)
         let (external, debug) = (self.external_compiler(), self.settings.debug_info);
         let Some(ws) = &mut self.ws else { return };
@@ -419,7 +420,9 @@ impl Moonglow {
     /// says why and asks for a Build. The tabs of the window and of its two
     /// scripts follow.
     fn rename_nui(&mut self, from: ResKey, to: ResRef, literals: bool) {
-        self.store_script_text();
+        if self.store_script_text().is_none() {
+            return;
+        }
         // (Built as the window's Build builds: Options › Script Editor's
         // compiler, the compile memory kept.)
         let external = self.external_compiler();
@@ -659,16 +662,16 @@ impl Moonglow {
     /// [`kept_from_several`]: Moonglow::kept_from_several
     /// [`palette_delete::find`]: crate::palette_delete::find
     pub(crate) fn delete_resources(&mut self, keys: &[ResKey], with_instances: bool) {
-        let mut going: Vec<ResKey> = Vec::new();
-        for &key in keys {
+        let mut going = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for &key in keys.iter().filter(|&&k| seen.insert(k)) {
             let why = match keys.len() {
                 1 => self.undeletable(key),
                 _ => self.kept_from_several(key),
             };
             match why {
                 Some(why) => self.log.warn(why),
-                None if !going.contains(&key) => going.push(key),
-                None => {}
+                None => going.push(key),
             }
         }
         if going.is_empty() {
@@ -680,19 +683,8 @@ impl Moonglow {
         let mut unsaved: Vec<ResKey> = going.iter().flat_map(|k| self.unsaved_with(*k)).collect();
         unsaved.sort();
         unsaved.dedup();
-        if !unsaved.is_empty() {
-            let edits = unsaved
-                .iter()
-                .filter_map(|k| {
-                    let data = Some(self.scripts.get_mut(k)?.mark_saved());
-                    Some(Edit::SetResource { key: *k, data })
-                })
-                .collect();
-            match self.apply_or_ask(Command::new(format!("Edit {}", unsaved[0]), edits), None) {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(e) => return self.log.error(e.to_string()),
-            }
+        if !self.store_scripts(&unsaved) {
+            return;
         }
         let mut gone: Vec<ResKey> = going.iter().flat_map(|k| self.deleted_with(*k)).collect();
         gone.sort();
@@ -759,17 +751,16 @@ impl Moonglow {
         keys: &[ResKey],
         found: &crate::palette_delete::Found,
     ) -> Option<&Named> {
-        let ws = self.ws.as_mut()?;
-        let (identity, revision) = (ws.identity(), ws.revision());
+        let counted = crate::palette_delete::now(self);
         if let Some(named) = &self.references.named
             && named.keys == keys
-            && named.identity == identity
-            && named.revision == revision
+            && named.counted == counted
         {
             return self.references.named.as_ref();
         }
-        ws.flush().ok()?;
-        let mut gone: Vec<ResKey> = keys.iter().flat_map(|k| self.deleted_with(*k)).collect();
+        self.ws.as_mut()?.flush().ok()?;
+        let mut gone: std::collections::HashSet<_> =
+            keys.iter().flat_map(|k| self.deleted_with(*k)).collect();
         gone.extend(keys);
         let areas: Vec<ResRef> =
             keys.iter().filter(|k| k.restype == ResType::ARE).map(|k| k.resref).collect();
@@ -819,13 +810,7 @@ impl Moonglow {
         usages.sort_by_cached_key(|u| (u.from, u.path.to_string()));
         usages.dedup();
         mentions.dedup();
-        Some(self.references.named.insert(Named {
-            keys: keys.to_vec(),
-            identity,
-            revision,
-            usages,
-            mentions,
-        }))
+        Some(self.references.named.insert(Named { keys: keys.to_vec(), counted, usages, mentions }))
     }
 
     /// The scripts that deleting `key` takes (a script itself, a NUI
@@ -1054,7 +1039,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
             ui.heading(format!("{k}"));
             if ui
                 .button("Rename…")
-                .on_hover_text("Rename it and everything that names it")
+                .on_hover_text("Rename the resource and update its references")
                 .clicked()
             {
                 rename_key = Some(*k);
@@ -1063,7 +1048,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
         Query::Tag(t) => _ = ui.heading(format!("Tag “{t}”")),
         Query::StrRef(n) => {
             ui.heading(format!("Talk-table line {n}"))
-                .on_hover_text("Where the module and its haks' 2DAs name this line");
+                .on_hover_text("Find references to this line in module and hak 2DAs");
         }
     });
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -1082,7 +1067,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
         // take one coalesced spacer.)
         // (A row each, 22 apart: a link or a label in a row as high as one.)
         mg_uikit::list_rows(ui);
-        let row = mg_uikit::row_pitch(ui);
+        use crate::list_keys::virtual_rows;
         // (Taken out while an area's name is looked up, which keeps it.)
         let usages = std::mem::take(&mut app.references.usages);
         if usages.is_empty() {
@@ -1092,7 +1077,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
             let commands = app.plugin_menu_commands_cached();
             // (A row's menu's Copy or Copy All: the text made after the rows.)
             let mut copy = None;
-            virtual_rows(ui, usages.len(), row, |ui, i| {
+            virtual_rows(ui, usages.len(), None, |ui, i| {
                 let u = &usages[i];
                 let label = shown(app, u);
                 let r = ui.horizontal(|ui| ui.link(label)).inner;
@@ -1113,7 +1098,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
                     copy = Some((crate::row_copy::Asked::Row, i));
                 }
                 let actions = &mut app.actions;
-                let all = "Copy all the places that use it, each on a line of its own";
+                let all = "Copy all references, one per line";
                 let asked = crate::row_copy::row_menu_saying(ui, &r, keyed, all, |ui, group| {
                     let Some(on) = &on else { return };
                     if group == crate::menu::MenuGroup::Plugins {
@@ -1142,10 +1127,8 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
         if !refs.run.is_empty() {
             ui.add_space(8.0);
             ui.label(format!("Run by the game, from its 2DAs ({}):", refs.run.len()))
-                .on_hover_text(
-                    "Cells of the 2DAs the game runs scripts from, as the module sees them",
-                );
-            virtual_rows(ui, refs.run.len(), row, |ui, i| {
+                .on_hover_text("Find scripts the game runs from the module's resolved 2DA tables");
+            virtual_rows(ui, refs.run.len(), None, |ui, i| {
                 let r = &refs.run[i];
                 let own = app.ws.as_ref().is_some_and(|ws| ws.module.contains(&r.from));
                 let text = format!("{} › {}", r.from, r.path);
@@ -1163,21 +1146,22 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
         if !refs.hak_cells.is_empty() {
             ui.add_space(8.0);
             ui.label(format!("In the haks' 2DAs ({}):", refs.hak_cells.len()))
-                .on_hover_text("Cells of the haks' 2DAs in columns that hold a talk-table line");
-            virtual_rows(ui, refs.hak_cells.len(), row, |ui, i| {
+                .on_hover_text("Search talk-table columns in hak 2DAs for this line");
+            virtual_rows(ui, refs.hak_cells.len(), None, |ui, i| {
                 ui.horizontal(|ui| ui.label(refs.hak_cells[i].place()));
             });
         }
         if let Some(glob) = &refs.marked {
             ui.add_space(8.0);
             ui.label(format!("Counted as used by the project file's [used]: {glob}"))
-                .on_hover_text("Build Module's Unused and mg verify --unused don't list it");
+                .on_hover_text("Exclude from Build Module's Unused list and mg verify --unused");
         }
         if !refs.mentions.is_empty() {
             ui.add_space(8.0);
-            ui.label(format!("Spelled out in scripts ({}):", refs.mentions.len()))
-                .on_hover_text("Strings in scripts with this name, which may or may not mean it");
-            virtual_rows(ui, refs.mentions.len(), row, |ui, i| {
+            ui.label(format!("Spelled out in scripts ({}):", refs.mentions.len())).on_hover_text(
+                "Find matching strings in scripts, including possible false matches",
+            );
+            virtual_rows(ui, refs.mentions.len(), None, |ui, i| {
                 let m = &refs.mentions[i];
                 let text = format!("{} line {}: {}", m.script, m.line, m.text);
                 if ui.horizontal(|ui| ui.link(text)).inner.clicked() {
@@ -1201,33 +1185,6 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
     }
 }
 
-/// Draws only the slice of `count` fixed-`pitch` rows intersecting `ui.clip_rect()`,
-/// coalescing off-screen rows before and after into a single `ui.add_space`.
-fn virtual_rows(ui: &mut Ui, count: usize, pitch: f32, mut draw: impl FnMut(&mut Ui, usize)) {
-    if count == 0 {
-        return;
-    }
-    let top_y = ui.cursor().top();
-    let clip = ui.clip_rect();
-    let first = ((clip.top() - top_y) / pitch).floor().max(0.0) as usize;
-    let last = (((clip.bottom() - top_y) / pitch).ceil().max(0.0) as usize + 1).min(count);
-    let first = first.min(last);
-    if first == last {
-        ui.add_space(count as f32 * pitch);
-        return;
-    }
-    if first > 0 {
-        ui.add_space(first as f32 * pitch);
-    }
-    for i in first..last {
-        draw(ui, i);
-    }
-    let after = count - last;
-    if after > 0 {
-        ui.add_space(after as f32 * pitch);
-    }
-}
-
 /// "1 place", "3 places".
 fn places(n: usize) -> String {
     if n == 1 { "1 place".into() } else { format!("{n} places") }
@@ -1241,7 +1198,7 @@ const NAMED_SHOWN: usize = 12;
 /// first (an area's objects go with it), and says what in the module
 /// names them, which is left as it is.
 pub(crate) fn delete_window(app: &mut Moonglow, ctx: &egui::Context) {
-    let Some(asked) = app.confirm_delete.clone() else { return };
+    let Some(asked) = app.confirm_delete.take() else { return };
     // (Of several: those that stay, and why; one alone says why it can't.)
     let (keys, kept): (Vec<ResKey>, Vec<String>) = match asked.as_slice() {
         [key] => (vec![*key], Vec::new()),
@@ -1259,7 +1216,7 @@ pub(crate) fn delete_window(app: &mut Moonglow, ctx: &egui::Context) {
     };
     let why_not = match asked.as_slice() {
         [key] => app.undeletable(*key),
-        _ if keys.is_empty() => Some(format!("None of them can be deleted: {}.", kept.join("; "))),
+        _ if keys.is_empty() => Some(format!("Cannot delete the selection ({})", kept.join("; "))),
         _ => None,
     };
     let mut unsaved: Vec<ResKey> = keys.iter().flat_map(|k| app.unsaved_with(*k)).collect();
@@ -1268,6 +1225,12 @@ pub(crate) fn delete_window(app: &mut Moonglow, ctx: &egui::Context) {
     // The objects placed from the blueprints among them: the window offers
     // to delete them too (as the palette's Delete does).
     let blueprints = crate::palette_delete::blueprints_of(&keys);
+    let changed = app.delete_found.as_ref().is_some_and(|(previous, counted, _)| {
+        previous == &blueprints && *counted != crate::palette_delete::now(app)
+    });
+    if changed {
+        ctx.request_repaint();
+    }
     let found = match why_not.is_none() && !blueprints.is_empty() {
         true => crate::palette_delete::found_now(app, &blueprints),
         false => Default::default(),
@@ -1291,7 +1254,6 @@ pub(crate) fn delete_window(app: &mut Moonglow, ctx: &egui::Context) {
         && named.is_some_and(alone)
     {
         app.actions.push(Action::DeleteResources(keys));
-        app.confirm_delete = None;
         return;
     }
     let mut open = true;
@@ -1382,7 +1344,7 @@ pub(crate) fn delete_window(app: &mut Moonglow, ctx: &egui::Context) {
         // asked then, and the three buttons take the footer's room.)
         let foot = match placed {
             true => (crate::widgets::Foot::new().main(only, named.is_some()))
-                .button(with.clone(), named.is_some() && found.removed() > 0),
+                .button(with.clone(), !changed && named.is_some() && found.removed() > 0),
             false => crate::widgets::Foot::new()
                 .check("Don't ask when nothing else names them", always_on, Some(always_tip))
                 .main("Delete", named.is_some()),
@@ -1401,8 +1363,8 @@ pub(crate) fn delete_window(app: &mut Moonglow, ctx: &egui::Context) {
                     app.settings.delete_without_asking = true;
                 }
                 app.actions.push(match with_instances {
-                    true => Action::DeleteResourcesAndInstances(keys.clone()),
-                    false => Action::DeleteResources(keys.clone()),
+                    true => Action::DeleteResourcesAndInstances(keys),
+                    false => Action::DeleteResources(keys),
                 });
                 open = false;
             }
@@ -1415,8 +1377,8 @@ pub(crate) fn delete_window(app: &mut Moonglow, ctx: &egui::Context) {
         app.find_references(Query::Resource(key));
         open = false;
     }
-    if !open {
-        app.confirm_delete = None;
+    if open {
+        app.confirm_delete = Some(asked);
     }
 }
 
@@ -1442,11 +1404,7 @@ pub(crate) fn named_ui(ui: &mut Ui, named: Option<&Named>, find: &mut Option<Res
     let warn = ui.visuals().warn_fg_color;
     if !named.usages.is_empty() {
         let n = named.usages.len();
-        let name = if n == 1 { "names" } else { "name" };
-        ui.colored_label(
-            warn,
-            format!("{} in the module {name} {them}, left as they are:", places(n)),
-        );
+        ui.colored_label(warn, format!("{} will still refer to {them}:", places(n)));
         for u in named.usages.iter().take(NAMED_SHOWN) {
             ui.label(format!("  {}", u.place)).on_hover_text(format!("{} {}", u.from, u.path));
         }
@@ -1572,8 +1530,7 @@ pub(crate) fn rename_window(app: &mut Moonglow, ctx: &egui::Context) {
                     ),
                 )
                 .on_hover_text(
-                    "Strings such as ExecuteScript(\"name\"), which may mean something \
-                                else. Check them in Find References.",
+                    "Check Find References for unrelated strings such as ExecuteScript(\"name\")",
                 );
             }
             match &problem {

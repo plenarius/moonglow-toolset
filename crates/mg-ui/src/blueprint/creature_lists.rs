@@ -172,7 +172,7 @@ pub(super) fn described(
         }
         match text.filter(|t| !t.trim().is_empty()) {
             Some(text) => ui.label(text),
-            None => ui.weak("The game has no description of it."),
+            None => ui.weak("No description in the game"),
         };
     })
 }
@@ -421,7 +421,7 @@ pub(super) fn feats(f: &mut Form<'_>, ui: &mut Ui) {
 
 /// The tip of Give to All, beside an entry some of the objects edited
 /// together have.
-pub(super) const GIVE_TIP: &str = "Add it to those of them that lack it";
+pub(super) const GIVE_TIP: &str = "Add only where missing";
 
 /// A spells.2da row's name: its talk-table string, else its label.
 const SPELL_NAMES: ChoiceColumns<'static> =
@@ -612,7 +612,7 @@ fn spell_list_header(ui: &mut Ui, prepares: bool, raised: usize) {
             egui::vec2(SPELL_CAST_COL_W, h),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.strong("Casting").on_hover_text("The spell level, raised by the metamagic");
+                ui.strong("Casting").on_hover_text("Spell level after metamagic");
             },
         );
     }
@@ -837,7 +837,7 @@ pub(super) fn spells(f: &mut Form<'_>, ui: &mut Ui) {
                 .selected_text(meta_name(&metamagic))
                 .width(160.0)
                 .show(ui, &mut metamagic, &metamagics, meta_name)
-                .on_hover_text("The metamagic feats the creature has: spells are prepared with it");
+                .on_hover_text("Choose a metamagic feat to prepare spells");
         });
     });
     if !prepares_spells {
@@ -968,7 +968,7 @@ pub(super) fn spells(f: &mut Form<'_>, ui: &mut Ui) {
                 rows.sort_by_key(|(name, _)| name.to_lowercase());
                 for (name, g) in rows {
                     super::row(ui, |ui| {
-                        let tip = if prepares { "Prepare none of it" } else { "Forget it" };
+                        let tip = if prepares { "Remove all prepared copies" } else { "Forget it" };
                         let named = format!("Remove {name}");
                         if crate::widgets::icon_button(ui, mg_uikit::Icon::Close, &named, tip)
                             .clicked()
@@ -1246,7 +1246,7 @@ fn spells_together(f: &mut Form<'_>, ui: &mut Ui) {
                 .selected_text(meta_name(&metamagic))
                 .width(160.0)
                 .show(ui, &mut metamagic, &metamagics, meta_name)
-                .on_hover_text("The metamagic feats all of them have: spells are prepared with it");
+                .on_hover_text("Prepare spells with a metamagic feat all selected creatures share");
         });
     });
     ui.data_mut(|d| d.insert_temp(id.with("metamagic"), metamagic));
@@ -1255,7 +1255,7 @@ fn spells_together(f: &mut Form<'_>, ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
         clear = ui.button("Clear Class Spell List").clicked();
         ui.add_enabled(false, egui::Button::new("Save Class Spell List…"))
-            .on_disabled_hover_text("It saves one creature's list: open one to save it");
+            .on_disabled_hover_text("Open one creature to save its list");
         load = ui.button("Load Class Spell List…").clicked();
     });
     let spells = class_spells(ui.ctx(), game, class.max(0) as usize);
@@ -1315,7 +1315,7 @@ fn spells_together(f: &mut Form<'_>, ui: &mut Ui) {
             let (first_count, having) =
                 counts_map.get(&(cast.min(9), k)).copied().unwrap_or((0, 0));
             if prepares {
-                let tip = "Prepare one more, on each";
+                let tip = "Prepare one more copy for each creature";
                 let r = prepare_button(ui, name, first_count, having > 0, cast, tip);
                 if r.clicked() || (space == Some(pos) && cast <= 9) {
                     let mut out = lists::Outcome::default();
@@ -1384,7 +1384,7 @@ fn spells_together(f: &mut Form<'_>, ui: &mut Ui) {
                     if differ {
                         super::mixed_mark(
                             ui,
-                            "The creatures differ here. This shows the first one's.",
+                            "Values differ (showing the first creature's values)",
                         );
                     }
                 });
@@ -1402,9 +1402,9 @@ fn spells_together(f: &mut Form<'_>, ui: &mut Ui) {
                     let is = move |e: &Struct| spell_key(e) == k;
                     super::row(ui, |ui| {
                         let tip = if prepares {
-                            "Prepare none of it, on each"
+                            "Remove all prepared copies from each creature"
                         } else {
-                            "Forget it, on each"
+                            "Have each creature forget this spell"
                         };
                         let named = format!("Remove {name}");
                         if crate::widgets::icon_button(ui, mg_uikit::Icon::Close, &named, tip)
@@ -1418,11 +1418,7 @@ fn spells_together(f: &mut Form<'_>, ui: &mut Ui) {
                                 class_targets.iter().map(|c| count(c, l, k)).collect();
                             let shown = counts[m.having[0]] as i64;
                             if counts.iter().any(|c| *c as i64 != shown) {
-                                super::mixed_mark(
-                                    ui,
-                                    "Counts differ: this shows the first one's. A count typed \
-                                         is set on each.",
-                                );
+                                super::mixed_mark(ui, super::MIXED_TIP);
                             }
                             crate::widgets::name_number_field(ui, &format!("{name} prepared"));
                             if let Some(v) = spin_number(ui, shown, 1..=99) {
@@ -1672,7 +1668,7 @@ pub(super) fn special_abilities(f: &mut Form<'_>, ui: &mut Ui) {
                 for (pos, &idx) in range.clone().zip(&shown[range]) {
                     let c = &names[idx];
                     let r = crate::list_keys::grid_row(ui, false, &c.text);
-                    let r = r.on_hover_text("Add a use of it");
+                    let r = r.on_hover_text("Add one use");
                     keys.row(ui, pos, &r);
                     let game = described_by.as_deref();
                     if described(r, game, "spells", "SpellDesc", c.row).clicked() {
@@ -1789,7 +1785,7 @@ pub(super) fn special_abilities(f: &mut Form<'_>, ui: &mut Ui) {
 }
 
 /// The tip of the special abilities' Ready column.
-const READY_TIP: &str = "Whether the creature has these uses, or starts with them spent";
+const READY_TIP: &str = "Start with these uses available or already spent";
 
 /// The primary and the secondary weapon slots.
 const PRIMARY: u32 = 0x10;
@@ -2019,7 +2015,8 @@ fn item_options(
         ui.set_width(ui.available_width());
         crate::widgets::section_heading(ui, "Options");
         let what = match picked {
-            [] => "Selected item: none. Click an item. Ctrl+click adds one, Shift+click a range."
+            [] => "No item selected. Click an item, Ctrl+click to add one, or Shift+click for a \
+                   range."
                 .to_string(),
             [(_, _, e)] => format!("Selected item: {}", f.entry_name(e, names)),
             many => format!("Selected items: {}", many.len()),
@@ -2046,7 +2043,7 @@ fn item_options(
         ui.horizontal_wrapped(|ui| {
             let r = inventory::entry_resref(e);
             if list == "ItemList" {
-                let hint = "Take it from the backpack and equip it in the first free slot";
+                let hint = "Equip the backpack item in the first free slot";
                 if ui.small_button("Equip").on_hover_text(hint).clicked() {
                     out.wear = Some((i, r));
                 }
@@ -2059,9 +2056,7 @@ fn item_options(
             }
             if ui
                 .small_button("Properties")
-                .on_hover_text(
-                    "Open the item's properties (a blueprint's item opens its blueprint)",
-                )
+                .on_hover_text("Open item properties or the corresponding blueprint")
                 .clicked()
             {
                 out.open = Some((list, i));
@@ -2076,7 +2071,7 @@ fn item_options(
 pub(super) fn item_slots(f: &mut Form<'_>, resref: ResRef, item: Option<&Struct>) -> u32 {
     let base = match item.and_then(|s| s.integer("BaseItem")) {
         Some(b) => Some(b),
-        None => f.blueprint(BlueprintKind::Item, resref).and_then(|u| u.integer("BaseItem")),
+        None => f.kept_blueprint(BlueprintKind::Item, resref).and_then(|u| u.integer("BaseItem")),
     };
     let table = f.app.game.as_deref().and_then(|g| g.table("baseitems").ok());
     match (table, base) {
@@ -2317,7 +2312,7 @@ pub(super) fn inventory(f: &mut Form<'_>, ui: &mut Ui) {
                 let chosen = f.palette_chosen(ui, BlueprintKind::Item);
                 equip_chosen |= ui
                     .add_enabled(chosen.is_some(), egui::Button::new("Equip"))
-                    .on_hover_text("Equip the item chosen above in the first free slot it goes in")
+                    .on_hover_text("Equip the chosen item in the first compatible free slot")
                     .clicked();
                 options = item_options(f, ui, &picked, &names);
             });
@@ -2522,6 +2517,7 @@ pub(super) fn inventory(f: &mut Form<'_>, ui: &mut Ui) {
                 let in_pack: Vec<usize> =
                     selected.items.iter().filter(|c| c.0 == "ItemList").map(|c| c.1).collect();
                 let copied = f.app.item_clip.len();
+                let game = f.app.game.clone();
                 let ctx = ui.ctx().clone();
                 let mut row = |_: usize, it: &Struct| {
                     (f.entry_icon_of(&ctx, it, female), f.entry_name(it, &names))
@@ -2534,6 +2530,7 @@ pub(super) fn inventory(f: &mut Form<'_>, ui: &mut Ui) {
                     equip: true,
                     copied,
                     palette: &names,
+                    game: game.as_deref(),
                 };
                 let mut out = inventory::item_list(ui, key, &path, &backpack, look);
                 edits.extend(std::mem::take(&mut out.edits));
@@ -2801,12 +2798,12 @@ pub(super) fn inventory(f: &mut Form<'_>, ui: &mut Ui) {
                 .map(|v| v as u16)
                 .collect();
             // (A moved whole item's own properties, else its blueprint's.)
-            let item = match whole {
-                Some(s) => Some(s.clone()),
-                None => f.blueprint(BlueprintKind::Item, r),
+            let kept = match whole {
+                Some(_) => None,
+                None => f.kept_blueprint(BlueprintKind::Item, r),
             };
-            let missing = match (f.app.game.as_deref(), item) {
-                (Some(g), Some(item)) => g.missing_feats(&item, &feats),
+            let missing = match (f.app.game.as_deref(), whole.or(kept.as_deref())) {
+                (Some(g), Some(item)) => g.missing_feats(item, &feats),
                 _ => Vec::new(),
             };
             if missing.is_empty() {

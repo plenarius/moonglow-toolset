@@ -3,7 +3,7 @@
 //! files' resources, into the same window as an archive's.
 
 use mg_uikit::Controls as _;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -755,25 +755,25 @@ impl Moonglow {
             self.log.error(e.to_string());
             return;
         }
-        let mut resources: Vec<ResKey> = Vec::new();
-        for k in &roots {
-            for f in mg_module::transfer::file_set(&ws.module, k) {
-                if !resources.contains(&f) {
-                    resources.push(f);
-                }
-            }
-        }
+        let mut seen = HashSet::new();
+        let mut resources: Vec<_> = roots
+            .iter()
+            .flat_map(|k| mg_module::transfer::file_set(&ws.module, k))
+            .filter(|k| seen.insert(*k))
+            .collect();
+
         // A script without its compiled script is of no use to the game.
         let uncompiled: Vec<String> = resources
             .iter()
             .filter(|k| k.restype == mg_core::ResType::NSS)
-            .filter(|k| !resources.contains(&ResKey::new(k.resref, mg_core::ResType::NCS)))
+            .filter(|k| !seen.contains(&ResKey::new(k.resref, ResType::NCS)))
             .map(|k| k.resref.to_string())
             .collect();
         // To the scratch folder, one that no longer compiles goes as its
         // source alone, as To Scratch sends it: not with the older
         // compiled script, which the game would run as this script's.
-        if scratch {
+        if scratch && !broken.is_empty() {
+            let broken: HashSet<_> = broken.iter().collect();
             resources.retain(|k| {
                 !matches!(k.restype, ResType::NCS | ResType::NDB)
                     || !broken.contains(&k.resref.to_string())
@@ -1070,10 +1070,7 @@ fn ask_ui(app: &mut Moonglow, ctx: &egui::Context) {
             ui.label(format!("{name} is there already."))
                 .on_hover_text(ask.path.display().to_string());
             ui.add_space(6.0);
-            ui.label(
-                "Append adds the resources to it: those it has of the same names are \
-             replaced, the rest it holds stay.",
-            );
+            ui.label("Append adds new resources, replaces matching names, and keeps the rest.");
             ui.label("Overwrite replaces it with an archive of these resources alone.");
             let foot = crate::widgets::Foot::new()
                 .check(
@@ -1480,15 +1477,14 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 crate::widgets::field_label(ui, "Description");
                 ui.add(mg_uikit::text_field(&mut draft.comments)).on_hover_text(
-                    "The module's git commit, Moonglow's version and name go with it (Import shows \
-                     them)",
+                    "Include the module's git commit, Moonglow version, and name for Import",
                 );
             });
             let n = draft.selected.len();
             let foot = crate::widgets::Foot::new()
                 .main(format!("Export {n}…"), n > 0)
                 .button(format!("Export {n} as Files…"), n > 0)
-                .tip("Write them into a folder as loose files, as they are in the module")
+                .tip("Export loose files exactly as stored in the module")
                 .cancel();
             ((), foot)
         });
@@ -1582,7 +1578,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
                         draft.overwrites.iter_mut().for_each(|(_, on)| *on = true);
                     }
                     let any = draft.overwrites.iter().any(|(_, on)| *on);
-                    let tip = "Overwrite none of them: the module keeps its own";
+                    let tip = "Keep all existing module resources";
                     if ui
                         .add_enabled(any, egui::Button::new("Select None"))
                         .on_hover_text(tip)

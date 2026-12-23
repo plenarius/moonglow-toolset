@@ -632,15 +632,26 @@ fn panel(app: &mut Moonglow, ui: &mut Ui) {
         moved: std::mem::take(&mut app.outliner.cursor_moved),
         menu: Some(outliner_keys),
         fold: app.outliner.fold.take(),
-        links: tree::menu_links(app, ui),
         ..Default::default()
     };
     let mut go = None;
     let read_only = crate::claims::read_only(app, area).is_some();
-    let Moonglow { ws, game, area_contents, area_names, outliner, .. } = app;
+    let game_names = app.game_names();
+    let by_name = app.settings.area_names;
+    let Moonglow { ws, game, area_contents, area_names, outliner, destination_links, .. } = app;
     let chosen = (outliner.chosen.len() > 1).then_some(&outliner.chosen);
     let Some(ws) = ws.as_ref() else { return };
     let contents = tree::fresh_contents(area_contents, area_names, ws, game.as_deref(), area);
+    let mut load_links = || {
+        crate::destination::links_in(
+            ws,
+            game.as_deref(),
+            area_names,
+            by_name,
+            game_names,
+            destination_links,
+        )
+    };
 
     let mut rows =
         egui::ScrollArea::vertical().id_salt("outliner-rows").auto_shrink(false).show(ui, |ui| {
@@ -650,8 +661,19 @@ fn panel(app: &mut Moonglow, ui: &mut Ui) {
             let look = Look::Outliner { shown, fold };
             let commands = &menu_commands;
             tree::contents_ui(
-                ui, area, contents, None, &mut go, in_hand, chosen, &mut keys, commands, look,
-                read_only, start,
+                ui,
+                area,
+                contents,
+                None,
+                &mut go,
+                in_hand,
+                chosen,
+                &mut keys,
+                commands,
+                look,
+                read_only,
+                start,
+                &mut load_links,
             )
         });
     let went = rows.inner;
@@ -851,7 +873,7 @@ fn marks_label(count: usize) -> String {
 }
 
 /// The Bookmarks' group's tip, where it has none.
-const NO_BOOKMARKS: &str = "No bookmarks: Bookmark on the Node section's bar marks the line chosen";
+const NO_BOOKMARKS: &str = "Use Bookmark in the Node section to mark the selected line";
 
 /// Conversation `key`'s bookmarks as the Outliner lists them (M4's U15,
 /// the Conversation board's left dock): the header, "Outliner" and the
@@ -1277,7 +1299,7 @@ fn tileset(app: &mut Moonglow, ui: &mut Ui, id: u32, window: bool) {
             }
             (Some(Key::ArrowRight), Some(OutlineRow::Group(g))) if counts[g] > 0 => match open[g] {
                 false => toggled_now(app, at, g, true),
-                true => return_at(at_row + 1),
+                true => Some(at_row + 1),
             },
             (Some(Key::ArrowLeft), Some(OutlineRow::Group(g))) if open[g] => {
                 toggled_now(app, at, g, false)
@@ -1630,14 +1652,8 @@ fn toggled_now(app: &mut Moonglow, at: usize, g: usize, open: bool) -> Option<us
         .position(|r| *r == crate::tileset_view::OutlineRow::Group(g))
 }
 
-/// The keys' row moved to `at`.
-fn return_at(at: usize) -> Option<usize> {
-    Some(at)
-}
-
 /// The Columns' tip on a column's eye, shown or hidden (the Table board's).
-const HIDE_TIP: &str =
-    "Hide Column: hide it while the table is open. Its cells are kept and saved.";
+const HIDE_TIP: &str = "Hide Column: hide until you close the table, keeping all cell data";
 const SHOW_TIP: &str = "Show the column again";
 
 /// Table `id`'s columns as the Outliner lists them (M4's U16, the Table
@@ -1905,9 +1921,6 @@ fn columns(app: &mut Moonglow, ui: &mut Ui, id: u32, window: bool) {
 /// scroll, the columns under them.
 const TABLE_MARKS_SHOWN: f32 = 6.0;
 
-/// The Bookmarks' group's tip in a table's Outliner, where it has none.
-const NO_TABLE_BOOKMARKS: &str = "No bookmarks: a click on a row's number or F5 marks the row";
-
 /// Table `at`'s bookmarks as its Outliner lists them, over its columns
 /// (`window`: in its floating window; `here`: the list has the keys;
 /// `moved`: the keys' row just moved, brought into sight): the group
@@ -1960,7 +1973,11 @@ fn table_bookmarks(
                 .dim()
                 .selected(marked(0))
                 .show(ui)
-                .on_hover_text(NO_TABLE_BOOKMARKS);
+                .on_hover_text(app.keymap.titled(
+                    "Click a row number to add a bookmark",
+                    crate::keys::Cmd::TableBookmark,
+                    &ctx,
+                ));
             if row.clicked() {
                 clicked = Some(0);
             }
@@ -2026,7 +2043,7 @@ pub(crate) fn strip(app: &mut Moonglow, ui: &mut Ui, owner: Owner) {
         (false, Owner::Table(_)) => "Show the Outliner: the table's columns",
         (false, Owner::Nui(_)) => "Show the Outliner: the window's layers",
         (false, Owner::Tileset(_)) => "Show the Outliner: the tileset's parts",
-        (false, Owner::Hak(_)) => "Show the Outliner: the hak's contents by type",
+        (false, Owner::Hak(_)) => "Show the hak's contents by type in the Outliner",
         (false, Owner::Factions) => "Show the Outliner: the factions",
     };
     let shown = egui::Panel::left(egui::Id::unique(("outliner-strip", owner)))

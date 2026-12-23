@@ -1411,7 +1411,7 @@ fn a_plugin_reads_a_chosen_folder_and_writes_a_hak() {
     let (user, export) = (user_folder(&dir, &[]), dir.join("export"));
     std::fs::create_dir_all(&export).unwrap();
     std::fs::write(export.join("note.txt"), "from the folder").unwrap();
-    let dialogs = NoDialogs { folders: vec![export], ..Default::default() };
+    let dialogs = NoDialogs { folders: vec![export.clone(), export.clone()], ..Default::default() };
     let mut app = game_app_with(&root, Some(user.clone()), dialogs);
     app.open_module(&path);
     app.palette_dock = false;
@@ -1424,30 +1424,22 @@ fn a_plugin_reads_a_chosen_folder_and_writes_a_hak() {
         ctx.hak:attach("made")
     "#
     .into();
-    h.state_mut().run_console();
-    let wait_for = |h: &mut Harness<'_, Moonglow>, label: &str| {
-        let started = std::time::Instant::now();
-        while h.query_by_label(label).is_none() {
-            h.run_steps(1);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            assert!(started.elapsed() < std::time::Duration::from_secs(20), "no {label:?}");
+    let write = |h: &mut Harness<'_, Moonglow>| {
+        h.state_mut().run_console();
+        // Each modal sizes itself on the first frame. Move to the
+        // button, then click it in its settled position.
+        for (label, prompt) in
+            [("Choose Folder…", "The folder to take"), ("Yes", "made.hak in your hak folder")]
+        {
+            until(h, label, |h| h.query_by_label(label).is_some());
+            h.get_by_label(label).hover();
+            h.run();
+            h.get_by_label_contains(prompt);
+            h.get_by_label(label).click();
         }
-        h.run_steps(3);
+        settle(h);
     };
-    wait_for(&mut h, "Choose Folder…");
-    h.get_by_label("The folder to take");
-    h.get_by_label("Choose Folder…").click();
-    // Then its leave to write the hak, in the API's own words.
-    wait_for(&mut h, "Yes");
-    h.get_by_label_contains("made.hak in your hak folder");
-    h.get_by_label("Yes").click();
-    let started = std::time::Instant::now();
-    while h.state().busy() {
-        h.run_steps(1);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        assert!(started.elapsed() < std::time::Duration::from_secs(20), "the job never ended");
-    }
-    h.run_steps(2);
+    write(&mut h);
     let hak = mg_module::hak_edit::Hak::open(&user.join("hak/made.hak")).unwrap();
     assert_eq!(hak.data(ResKey::parse("note", ResType::TXT).unwrap()).unwrap(), b"from the folder");
     let ws = h.state_mut().ws.as_mut().unwrap();
@@ -1461,6 +1453,25 @@ fn a_plugin_reads_a_chosen_folder_and_writes_a_hak() {
     // Undo takes the hak back with the edits (the job made it: it goes),
     // Redo writes it again.
     let made = user.join("hak/made.hak");
+    let before = std::fs::read(&made).unwrap();
+    let step = h.state().ws.as_ref().unwrap().last_step();
+    let id = mg_ui::hak_view::open_at(h.state_mut(), &made).unwrap();
+    h.state_mut().actions.push(mg_ui::Action::OpenTab(Tab::ModuleProperties));
+    settle(&mut h);
+
+    // Neither a new write nor taking back the previous one can go
+    // underneath the open document. The whole step stays available.
+    std::fs::write(export.join("note.txt"), "a different version").unwrap();
+    write(&mut h);
+    assert_eq!(std::fs::read(&made).unwrap(), before);
+    h.state_mut().actions.push(mg_ui::Action::Undo);
+    settle(&mut h);
+    assert!(h.state().log.entries.iter().any(|(_, s)| s.contains("Close made.hak")));
+    assert_eq!(h.state().ws.as_ref().unwrap().last_step(), step);
+    assert_eq!(std::fs::read(&made).unwrap(), before);
+    h.state_mut().actions.push(mg_ui::Action::CloseTabs(vec![Tab::Hak(id)]));
+    until(&mut h, "the clean hak editor to close", |h| h.state().haks.is_empty());
+    settle(&mut h);
     h.state_mut().actions.push(mg_ui::Action::Undo);
     h.run();
     assert!(!made.exists(), "{:?}", h.state().log.entries);
@@ -1827,7 +1838,7 @@ fn a_project_s_plugins_are_asked_about_when_it_is_opened() {
     h.run();
     assert_eq!(h.state().plugins.project_asking, [id]);
     h.get_by_label("This Project Comes with Plugins");
-    h.get_by_label_contains("Its folder plugins/ holds plugins the team shares");
+    h.get_by_label_contains("The team shares plugins in plugins/");
     h.get_by_label("Builder tags 1.0.0");
     h.get_by_label("Command: Prefix Tags (right-click: creature, placeable)");
     h.get_by_label("Check: Tags begin with the team's prefix");
@@ -2340,6 +2351,15 @@ fn a_plugin_refuses_a_save_and_says_why() {
     h.get_by_label("Refused");
     assert!(!folder.exists());
     assert!(h.state().has_unsaved_work());
+    h.get_by_label("Close").click();
+    settle(&mut h);
+    let project = elsewhere.with_extension("project");
+    h.state_mut().dialogs =
+        Box::new(NoDialogs { folders: vec![project.clone()], ..Default::default() });
+    h.state_mut().actions.push(mg_ui::Action::SaveAsProjectDialog);
+    settle(&mut h);
+    h.get_by_label("Refused");
+    assert!(!project.exists());
     // The time what plugins do at once may take: 5 s, or as Manage
     // Plugins sets it.
     assert_eq!(h.state().plugin_event_budget(), std::time::Duration::from_secs(5));
@@ -2374,11 +2394,20 @@ fn a_plugin_warns_before_a_save() {
     h.run_steps(2);
     assert!(!saved(&h), "canceled");
     assert!(h.state().plugins.save.held.is_none());
-    // Asked again; Save Anyway writes it as it is.
-    h.state_mut().actions.push(mg_ui::Action::Save);
-    h.run_steps(3);
+    // A first save must keep its destination and follow-up through the
+    // warning. A second question used to lose the follow-up entirely.
+    let path = mg_testkit::scratch_dir("ui-plugin-save-first").join("first.mod");
+    h.state_mut().ws.as_mut().unwrap().module.location = None;
+    h.state_mut().dialogs = Box::new(NoDialogs { save: vec![path.clone()], ..Default::default() });
+    h.state_mut()
+        .actions
+        .push(mg_ui::Action::SaveThen(Box::new(mg_ui::Action::OpenTab(Tab::Plugins))));
+    settle(&mut h);
     h.get_by_label("Save Anyway").click();
-    h.run_steps(3);
+    settle(&mut h);
+    assert_eq!(h.state().module_path(), Some(path.clone()));
+    assert!(path.is_file());
+    assert!(h.state().dock.find_tab(&Tab::Plugins).is_some());
     assert!(saved(&h), "saved anyway");
     assert_eq!(area_tag(&mut h, "cellar"), "Cellar");
     // Nothing more to say: the next save is not held.
@@ -2386,9 +2415,7 @@ fn a_plugin_warns_before_a_save() {
     h.state_mut().actions.push(mg_ui::Action::Save);
     h.run_steps(3);
     assert!(h.state().plugins.save.held.is_none());
-    // And the Plugins tab says what the plugin does by itself.
-    h.state_mut().actions.push(mg_ui::Action::OpenTab(mg_ui::Tab::Plugins));
-    settle(&mut h);
+    // The Plugins tab says what the plugin does by itself.
     h.get_by_label_contains("before a save, reads each resource it writes (are)");
     h.get_by_label_contains("when objects (waypoint) are pasted: may change them");
 }

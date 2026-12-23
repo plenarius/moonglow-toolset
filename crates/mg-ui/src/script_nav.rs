@@ -231,13 +231,8 @@ impl Moonglow {
             open
         });
         for (k, b) in &mut self.scripts {
-            // (An editor behind another tab is not drawn, and follows the
-            // module only when it is: a script the NUI Creator, a plugin
-            // or Undo wrote meanwhile is read here as the module has it.)
-            if let Some(bytes) = ws.module.get(k) {
-                b.follow_module(bytes, crate::tree::stored_stamp(ws, k, bytes));
-            }
-            let h = crate::script_tools::hash(&b.text);
+            b.follow_module(ws, k);
+            let h = b.text_hash();
             if self.script_nav.texts.get(k) != Some(&h) {
                 self.script_nav.index.set(&k.resref.to_string(), Arc::from(b.text.as_str()));
                 self.script_nav.texts.insert(*k, h);
@@ -337,7 +332,9 @@ impl Moonglow {
     /// as one undoable command (compiled scripts stay valid: names aren't
     /// in them).
     pub fn rename_symbol(&mut self, d: &Declaration, new: &str) {
-        self.store_script_text();
+        if self.store_script_text().is_none() {
+            return;
+        }
         self.sync_nav();
         let files = self.module_scripts();
         let places = {

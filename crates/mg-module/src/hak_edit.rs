@@ -108,6 +108,65 @@ impl Drop for Stash {
     }
 }
 
+/// Keep the identity and stamp of the file behind the editor's index.
+/// The archive stays readable through its open handle after a rename or
+/// unlink. A write to that same file, though, can invalidate every offset.
+#[derive(Debug)]
+struct Opened {
+    erf: ErfContainer,
+    file: same_file::Handle,
+    stamp: crate::outside::Stamp,
+    resolved: PathBuf,
+}
+
+impl Opened {
+    fn stamp(file: &same_file::Handle) -> std::io::Result<crate::outside::Stamp> {
+        let m = file.as_file().metadata()?;
+        Ok((m.modified()?, m.len()))
+    }
+
+    fn open(path: &Path) -> Result<Self, String> {
+        let io = |e: std::io::Error| format!("{}: {e}", path.display());
+        let file = same_file::Handle::from_path(path).map_err(io)?;
+        let stamp = Self::stamp(&file).map_err(io)?;
+        let resolved = path.canonicalize().map_err(io)?;
+        let erf = ErfContainer::open(path).map_err(|e| e.to_string())?;
+        let opened = Self { erf, file, stamp, resolved };
+        opened.check(Some(path)).map_err(io)?;
+        Ok(opened)
+    }
+
+    /// A Save As path may still name the editor's file, including through
+    /// a link. A missing file can no longer resolve, but its folder can.
+    fn own(&self, path: &Path) -> bool {
+        if path == self.erf.path || path == self.resolved {
+            return true;
+        }
+        let resolved = path.canonicalize().or_else(|e| {
+            let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return Err(e) };
+            dir.canonicalize().map(|p| p.join(name))
+        });
+        resolved.is_ok_and(|p| p == self.resolved)
+            || same_file::is_same_file(&self.erf.path, path).unwrap_or(false)
+    }
+
+    fn check(&self, destination: Option<&Path>) -> std::io::Result<()> {
+        if Self::stamp(&self.file)? != self.stamp {
+            return Err(std::io::Error::other(
+                "the open archive changed on disk. Reopen it before saving",
+            ));
+        }
+        if let Some(path) = destination
+            && !same_file::Handle::from_path(path).is_ok_and(|f| f == self.file)
+        {
+            return Err(std::io::Error::other(
+                "the archive changed on disk or was removed. Use Save As to keep your edits in another file",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// A hak open for editing.
 #[derive(Debug, Clone)]
 pub struct Hak {
@@ -119,7 +178,7 @@ pub struct Hak {
     places: HashMap<ResKey, usize>,
     /// The English description (the header's other languages are kept).
     pub description: String,
-    archive: Option<Arc<ErfContainer>>,
+    archive: Option<Arc<Opened>>,
     undo: Vec<(String, Change)>,
     redo: Vec<(String, Change)>,
     saved: Option<usize>,
@@ -225,13 +284,14 @@ impl Hak {
         // (What a save that a crash cut short left beside it, once old.)
         crate::left_writing(&crate::sibling(path, crate::WRITING));
         crate::left_writing(&crate::sibling(&crate::sibling(path, ".bak"), crate::WRITING));
-        let archive = ErfContainer::open(path).map_err(|e| e.to_string())?;
+        let archive = Opened::open(path)?;
         let items = archive
+            .erf
             .index()
             .iter()
             .map(|&(key, size)| Item { key, size, source: Source::Archive })
             .collect();
-        let header = archive.header.clone();
+        let header = archive.erf.header.clone();
         let mut hak = Hak {
             path: Some(path.to_path_buf()),
             description: english(&header),
@@ -691,6 +751,7 @@ impl Hak {
         header.build_year = year;
         header.build_day = day;
         Ok(Saving {
+            changes: self.changes,
             path,
             header,
             items,
@@ -704,11 +765,17 @@ impl Hak {
     /// resources are no longer those that were written (it was changed
     /// meanwhile): the file is as written, the hak as it is.
     pub fn saved(&mut self, saved: Saved) -> Result<(), String> {
-        let same = self.items.len() == saved.sizes.len()
+        // Replacing resource bytes or editing the description leaves the
+        // key list alone. A delayed receipt must not discard either edit.
+        let same = self.changes == saved.changes
+            && self.items.len() == saved.sizes.len()
             && self.items.iter().zip(&saved.sizes).all(|(i, (key, _))| i.key == *key);
         if !same {
+            // Undo may have returned to the old saved position while the
+            // worker was replacing that file.
+            self.saved = None;
             return Err(format!(
-                "the hak was changed while it was saved: {} has it as it was",
+                "The hak changed during the save to {}. Use Save As to keep the newer edits.",
                 saved.path.display()
             ));
         }
@@ -716,7 +783,7 @@ impl Hak {
             item.source = Source::Archive;
             item.size = *size;
         }
-        self.header = saved.archive.header.clone();
+        self.header = saved.archive.erf.header.clone();
         self.archive = Some(Arc::new(saved.archive));
         self.path = Some(saved.path);
         // Undo now would point at sources that may be gone: start afresh,
@@ -732,13 +799,13 @@ impl Hak {
 
 /// A resource's bytes, wherever they are: in `archive` (the hak's, as it
 /// was opened or last saved), a file, or bytes given.
-fn read_item(archive: Option<&ErfContainer>, item: &Item) -> Result<Vec<u8>, String> {
+fn read_item(archive: Option<&Opened>, item: &Item) -> Result<Vec<u8>, String> {
     match &item.source {
         Source::Archive => {
             let a = archive.ok_or("no archive")?;
             // (Wherever it lies in the file: a hak past 2 GiB is split by
             // taking out what the game cannot reach.)
-            a.read_anywhere(&item.key).map(Cow::into_owned).map_err(|e| e.to_string())
+            a.erf.read_anywhere(&item.key).map(Cow::into_owned).map_err(|e| e.to_string())
         }
         Source::File(p) => std::fs::read(p).map_err(|e| format!("{}: {e}", p.display())),
         Source::Bytes(b) => Ok(b.to_vec()),
@@ -749,7 +816,7 @@ fn read_item(archive: Option<&ErfContainer>, item: &Item) -> Result<Vec<u8>, Str
 /// be written as files.
 #[derive(Debug, Clone)]
 pub struct Extraction {
-    archive: Option<Arc<ErfContainer>>,
+    archive: Option<Arc<Opened>>,
     items: Vec<Item>,
     _stash: Arc<Stash>,
 }
@@ -789,38 +856,59 @@ impl Extraction {
         skip: &HashSet<ResKey>,
         step: &mut dyn FnMut(u64) -> bool,
     ) -> Result<usize, String> {
+        self.write_files(dir, skip, None, step).map(|(n, _)| n)
+    }
+
+    /// Like [`Self::write`], but replace only the files in `listed`
+    /// (from [`Self::there`]) when supplied. Return the number written
+    /// and the keys skipped because their files appeared after the check.
+    pub fn write_files(
+        &self,
+        dir: &Path,
+        skip: &HashSet<ResKey>,
+        listed: Option<&HashSet<ResKey>>,
+        step: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<(usize, Vec<ResKey>), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let (mut n, mut done) = (0, 0u64);
+        let mut appeared = Vec::new();
         for item in self.items.iter().filter(|i| !skip.contains(&i.key)) {
             if !step(done) {
                 break;
             }
             let path = item.key.path_in(dir).map_err(|e| e.to_string())?;
             let data = read_item(self.archive.as_deref(), item)?;
-            crate::write_replacing_one_of_many(&path, &data)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let replace = listed.is_none_or(|keys| keys.contains(&item.key));
+            match crate::write_export_file(&path, &data, replace) {
+                Ok(()) => n += 1,
+                Err(e) if !replace && e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    appeared.push(item.key)
+                }
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
             done += data.len() as u64;
-            n += 1;
         }
-        Ok(n)
+        Ok((n, appeared))
     }
 }
 
 /// A save of a hak ready to be written ([`Hak::saving`]).
 #[derive(Debug)]
 pub struct Saving {
+    changes: u64,
     path: PathBuf,
     header: Header,
     items: Vec<Item>,
-    archive: Option<Arc<ErfContainer>>,
+    archive: Option<Arc<Opened>>,
     _stash: Arc<Stash>,
 }
 
 /// A hak's save, written: what [`Hak::saved`] takes.
 #[derive(Debug)]
 pub struct Saved {
+    changes: u64,
     path: PathBuf,
-    archive: ErfContainer,
+    archive: Opened,
     /// Each resource written, and its size as written.
     sizes: Vec<(ResKey, u64)>,
 }
@@ -844,10 +932,10 @@ impl Saving {
         }
         if let Some(archive) = self.archive.as_deref() {
             // (In order: the archive lists them in no order of its own.)
-            let mut keys: Vec<ResKey> = archive.keys().filter(|k| !kept.contains(k)).collect();
+            let mut keys: Vec<ResKey> = archive.erf.keys().filter(|k| !kept.contains(k)).collect();
             keys.sort();
             for key in keys {
-                let bytes = archive.read_anywhere(&key).map_err(|e| e.to_string())?;
+                let bytes = archive.erf.read_anywhere(&key).map_err(|e| e.to_string())?;
                 changes.base.insert(key, bytes.into_owned().into());
             }
         }
@@ -870,13 +958,24 @@ impl Saving {
     /// then nothing is left of it, the file is as it was, and `None` is
     /// returned.
     pub fn write(self, step: &mut dyn FnMut(u64) -> bool) -> Result<Option<Saved>, String> {
-        let Saving { path, header, items, archive, _stash } = self;
+        let Saving { path, header, items, archive, _stash, changes } = self;
+        // Check the live file in the worker, both before reading and just
+        // before replacing it. Save As can still recover a renamed or
+        // unlinked archive through its original handle.
+        let own = archive.as_ref().is_some_and(|a| a.own(&path));
+        let source =
+            archive.as_ref().filter(|_| own || items.iter().any(|i| i.source == Source::Archive));
+        let check = || match source {
+            Some(a) => a.check(own.then_some(path.as_path())),
+            None => Ok(()),
+        };
+        check().map_err(|e| format!("{}: {e}", path.display()))?;
         let entries: Vec<_> = items.iter().map(|i| (i.key.resref, i.key.restype, i.size)).collect();
         let (mut done, mut stopped) = (0u64, false);
         // (Beside it under the one name Moonglow writes files by, a
         // resource at a time, then moved over it: `x.hak` and `x.erf` no
         // longer share `x.part`.)
-        let written = crate::write_replacing_with(&path, |w| {
+        let written = crate::replace(&path, false, true, Some(&check), |w| {
             mg_erf::write_streamed(w, &header, &entries, |i| {
                 if !step(done) {
                     stopped = true;
@@ -893,9 +992,9 @@ impl Saving {
             return Ok(None);
         }
         written.map_err(|e| format!("{}: {e}", path.display()))?;
-        let archive = ErfContainer::open(&path).map_err(|e| e.to_string())?;
+        let archive = Opened::open(&path)?;
         let sizes = items.iter().map(|i| (i.key, i.size)).collect();
-        Ok(Some(Saved { path, archive, sizes }))
+        Ok(Some(Saved { path, archive, sizes, changes }))
     }
 }
 
@@ -936,7 +1035,7 @@ pub fn remove_from(path: &Path, keys: &[ResKey]) -> Result<usize, String> {
 /// A hak's resources as they were when taken ([`Hak::contents`]).
 #[derive(Debug, Clone)]
 pub struct Contents {
-    archive: Option<Arc<ErfContainer>>,
+    archive: Option<Arc<Opened>>,
     items: HashMap<ResKey, Source>,
     _stash: Arc<Stash>,
 }
@@ -953,7 +1052,7 @@ impl Container for Contents {
         };
         match self.items.get(key).ok_or(mg_resman::ResError::NotFound(*key))? {
             Source::Archive => match &self.archive {
-                Some(a) => a.read(key),
+                Some(a) => a.erf.read(key),
                 None => Err(failed("no archive".into())),
             },
             Source::File(p) => std::fs::read(p)
@@ -1005,8 +1104,28 @@ mod tests {
         assert_eq!(hak.changes(), 4, "read: nothing");
         let dir = std::env::temp_dir().join(format!("mg-hak-changes-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        hak.save(Some(&dir.join("ours.hak"))).unwrap();
+        let path = dir.join("ours.hak");
+        hak.save(Some(&path)).unwrap();
         assert_eq!(hak.changes(), 5, "a save taken");
+
+        // An edit in flight can keep every name. Taking the old result
+        // used to drop the replacement or mark a new description clean.
+        let saving = hak.saving(None).unwrap();
+        hak.add_sources(vec![(key, Source::Bytes(b"two".as_slice().into()))]).unwrap();
+        assert!(hak.saved(saving.write(&mut |_| true).unwrap().unwrap()).is_err());
+        assert!(hak.is_dirty());
+        assert_eq!(hak.data(key).unwrap(), b"two");
+        assert_eq!(Hak::open(&path).unwrap().data(key).unwrap(), b"one");
+
+        let mut hak = Hak::open(&path).unwrap();
+        hak.set_description("Writing");
+        let saving = hak.saving(None).unwrap();
+        hak.undo();
+        assert!(!hak.is_dirty());
+        assert!(hak.saved(saving.write(&mut |_| true).unwrap().unwrap()).is_err());
+        assert!(hak.is_dirty());
+        assert_eq!(hak.description, "Ours");
+        assert_eq!(Hak::open(&path).unwrap().description, "Writing");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1075,6 +1194,99 @@ mod tests {
 
     fn key(name: &str) -> ResKey {
         ResKey::parse(name, ResType::TXT).unwrap()
+    }
+
+    #[test]
+    fn a_stale_hak_save_leaves_another_writers_archive_alone() {
+        let dir = mg_testkit::scratch_dir("mg-hak-replaced");
+        let path = dir.join("mine.hak");
+        let entry = |bytes: &[u8]| (key("one"), Source::Bytes(bytes.into()));
+        write_into(&path, vec![entry(b"old")]).unwrap();
+        let mut hak = Hak::open(&path).unwrap();
+        hak.set_description("My edit");
+        let job = hak.saving(None).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        // A plugin replaces the file while the job waits. Even the size and
+        // modification time can be the same.
+        write_into(&path, vec![entry(b"new")]).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+        let newer = std::fs::read(&path).unwrap();
+        let result = job.write(&mut |_| true);
+        assert_eq!(std::fs::read(&path).unwrap(), newer, "lost the external edit");
+        assert!(result.unwrap_err().contains("changed"));
+        assert!(hak.is_dirty());
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        assert!(hak.save(Some(&dir.join("sub/../mine.hak"))).is_err());
+        let alias = dir.join("alias.hak");
+        if std::fs::hard_link(&path, &alias).is_ok() {
+            assert!(hak.save(Some(&alias)).is_err());
+            assert_eq!(std::fs::read(&alias).unwrap(), newer);
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), newer);
+        // Save As reads the original file handle and establishes a new baseline.
+        let copy = dir.join("copy.hak");
+        hak.save(Some(&copy)).unwrap();
+        assert_eq!(hak.data(key("one")).unwrap(), b"old");
+        assert_eq!(hak.description, "My edit");
+        hak.set_description("Next edit");
+        hak.save(None).unwrap();
+        assert_eq!(Hak::open(&copy).unwrap().description, "Next edit");
+        assert_eq!(Hak::open(&path).unwrap().data(key("one")).unwrap(), b"new");
+        std::fs::remove_file(&copy).unwrap();
+        hak.set_description("Unsaved");
+        assert!(hak.save(None).is_err());
+        assert!(!copy.exists());
+        assert!(hak.is_dirty());
+        hak.save(Some(&dir.join("rescued.hak"))).unwrap();
+        assert_eq!(hak.data(key("one")).unwrap(), b"old");
+        // An in-place edit also changes the open handle. Its old offsets
+        // cannot be used to reconstruct a copy.
+        std::fs::write(dir.join("rescued.hak"), b"cut short").unwrap();
+        assert!(hak.save(None).is_err());
+        assert!(hak.save(Some(&copy)).is_err());
+        assert!(!copy.exists());
+        // A truncated file may be in the middle of a write. Even when
+        // every item is new, recover to a different folder only.
+        hak.add_sources(vec![entry(b"rebuilt")]).unwrap();
+        let original = dir.join("rescued.hak");
+        std::fs::write(&original, []).unwrap();
+        assert!(hak.save(None).is_err());
+        assert!(hak.is_dirty());
+        hak.save(Some(&dir.join("elsewhere/rescued.hak"))).unwrap();
+        assert_eq!(hak.data(key("one")).unwrap(), b"rebuilt");
+        assert_eq!(original.metadata().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_stale_hak_save_rechecks_before_replacing_the_file() {
+        let dir = mg_testkit::scratch_dir("mg-hak-changed-during-save");
+        let path = dir.join("mine.hak");
+        let other = dir.join("other.hak");
+        write_into(&path, vec![(key("one"), Source::Bytes(b"old"[..].into()))]).unwrap();
+        write_into(&other, vec![(key("two"), Source::Bytes(b"another"[..].into()))]).unwrap();
+        let mut hak = Hak::open(&path).unwrap();
+        hak.set_description("My edit");
+        let job = hak.saving(None).unwrap();
+        let result = job.write(&mut |_| {
+            std::fs::rename(&other, &path).unwrap();
+            true
+        });
+        assert!(result.is_err());
+        assert_eq!(Hak::open(&path).unwrap().data(key("two")).unwrap(), b"another");
+        assert!(!crate::sibling(&path, crate::WRITING).exists());
+        assert!(hak.is_dirty());
+
+        // Two Moonglow writers must not share their staging file. A buffered
+        // write to it after the other writer's rename would edit the live hak.
+        let mut editor = Hak::open(&path).unwrap();
+        editor.set_description("In progress");
+        let result = editor.saving(None).unwrap().write(&mut |_| {
+            write_into(&path, vec![(key("three"), Source::Bytes(b"new"[..].into()))]).unwrap();
+            true
+        });
+        assert!(result.is_err());
+        assert_eq!(Hak::open(&path).unwrap().data(key("three")).unwrap(), b"new");
+        assert!(!crate::sibling(&path, crate::WRITING).exists());
     }
 
     fn write(dir: &Path, name: &str, data: &[u8]) -> PathBuf {
@@ -1320,6 +1532,15 @@ mod tests {
         assert_eq!(plan.write(&out, &skip, &mut |_| true), Ok(2));
         assert_eq!(std::fs::read(out.join("b.txt")).unwrap(), b"mine", "skipped");
         assert_eq!(std::fs::read(out.join("a.txt")).unwrap(), b"aaaa");
+        // A late first file must not keep the last file from being extracted.
+        std::fs::remove_file(out.join("c.txt")).unwrap();
+        write(&out, "a.txt", b"late");
+        assert_eq!(
+            plan.write_files(&out, &skip, Some(&skip), &mut |_| true),
+            Ok((1, vec![key("a")]))
+        );
+        assert_eq!(std::fs::read(out.join("a.txt")).unwrap(), b"late");
+        assert!(out.join("c.txt").is_file());
         let again = dir.join("again");
         let mut calls = 0;
         let wrote = plan.write(&again, &HashSet::new(), &mut |_| {
