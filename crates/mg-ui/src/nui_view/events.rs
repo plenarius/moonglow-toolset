@@ -27,9 +27,8 @@ pub(super) struct EventScript {
     pub(super) code: Option<String>,
 }
 
-/// The event script as it is now: an editor's unsaved text, else the
-/// module's. (An editor's text without changes may be older than the module:
-/// it is read again only while its tab shows.)
+/// Prefer unsaved text. Otherwise read the module, including any changes
+/// made outside the editor's command history.
 pub(super) fn current_script(app: &Moonglow, key: &ResKey) -> Option<String> {
     app.scripts
         .get(key)
@@ -50,21 +49,15 @@ fn current_codepage(app: &Moonglow, key: &ResKey) -> mg_core::Codepage {
 /// takes back what the Creator wrote and leaves what was typed; the
 /// editor, saved, shows the script as the edit leaves it.
 fn write_script(app: &mut Moonglow, key: ResKey, text: String) -> Option<Edit> {
-    if let Some(buf) = app.scripts.get_mut(&key).filter(|b| b.is_dirty()) {
-        let typed = Some(buf.mark_saved());
-        // (In the file's line ends and codepage, as the editor saves it.)
-        // (Its history let go: its places are the text's before.)
-        buf.set_text(text);
-        let data = Some(buf.mark_saved());
-        let store =
-            Command::new(format!("Edit {key}"), vec![Edit::SetResource { key, data: typed }]);
-        if let Err(e) = app.apply(store) {
-            app.log.error(e.to_string());
+    let data = if app.scripts.get(&key).is_some_and(|b| b.is_dirty()) {
+        if !app.store_scripts(&[key]) {
             return None;
         }
-        return Some(Edit::SetResource { key, data });
-    }
-    Some(Edit::SetResource { key, data: Some(crate::text::encode_script(&text)) })
+        app.scripts.get(&key)?.replacement(&text)
+    } else {
+        crate::text::encode_script(&text)
+    };
+    Some(Edit::SetResource { key, data: Some(data) })
 }
 
 /// The script rebuilt around `settings`' handlers as Build would (`None`: a
@@ -296,19 +289,14 @@ fn label(event: &str) -> &str {
 
 fn explanation(event: &str) -> &str {
     match event {
-        "click" => "Runs when the button is clicked.",
-        "open" => "Runs when the window opens.",
-        "close" => {
-            "Runs when the player closes the window with its X. Closing it from a script does not \
-             send it."
-        }
-        "watch" => {
-            "Runs when the value changes, from the player or from a script setting it (at once, \
-             inside that script). sElement is the bind's name."
-        }
-        "focus" | "blur" => "Runs when the text input gains or loses the keyboard.",
-        "range" => "Runs when the rows in view change (scrolling, and when the window opens).",
-        _ => "Runs on the mouse over this control; NuiGetEventPayload has the button and position.",
+        "click" => "Runs when the player clicks the button",
+        "open" => "Runs when the window opens",
+        "close" => "Runs only when the player closes the window with X",
+        "watch" => "Runs immediately when a player or script changes the bind named by sElement",
+        "focus" => "Runs when the text field gains keyboard focus",
+        "blur" => "Runs when the text field loses keyboard focus",
+        "range" => "Runs when the window opens or scrolling changes the visible rows",
+        _ => "Read the mouse button and position with NuiGetEventPayload",
     }
 }
 
@@ -451,7 +439,7 @@ fn insert_menu(ui: &mut Ui, handler: &mg_nui::Handler, s: &Settings) -> Option<S
             ui,
             "Set bind",
             s.bindings.is_empty(),
-            "No binds yet: create one in Bindings",
+            "Create a bind in Bindings first",
             &mut |ui| {
                 for (bind, b) in &s.bindings {
                     if ui.button(bind).clicked() {
@@ -730,6 +718,7 @@ mod tests {
         assert!(!of("c").contains(&"click"), "a check box sends no click");
         assert!(!of("fixed").contains(&"watch"), "nothing to watch without a bind");
         assert!(of("t").contains(&"focus") && of("t").contains(&"blur"));
+        assert_ne!(explanation("focus"), explanation("blur"));
         assert!(of("l").contains(&"range"));
         assert!(!of("b").contains(&"range"));
         assert_eq!(choices(&Target::Window, &doc, &s), ["open", "close"]);

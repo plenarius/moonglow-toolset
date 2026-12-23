@@ -278,11 +278,6 @@ impl Window {
                 dock.remove_surface(s);
             }
             _ => {
-                let tabs: Vec<_> = dock
-                    .iter_all_tabs()
-                    .filter(|(p, _)| p.surface == s)
-                    .map(|(_, t)| t.clone())
-                    .collect();
                 let anchor = match &self.home {
                     Home::Group { neighbors, at, .. } => neighbors
                         .iter()
@@ -299,8 +294,12 @@ impl Window {
                         .map(|p| (p.node_path(), p.tab.0 + 1)),
                     _ => None,
                 });
-                dock.remove_surface(s);
-                for (i, t) in tabs.into_iter().enumerate() {
+                let mut surface = dock.remove_surface(s).expect("the active window");
+                let tabs = surface
+                    .iter_nodes_mut()
+                    .filter_map(Node::get_leaf_mut)
+                    .flat_map(|leaf| leaf.tabs.drain(..));
+                for (i, t) in tabs.enumerate() {
                     if let Some((path, at)) = anchor
                         && let Ok(l) = dock.leaf_mut(path)
                     {
@@ -949,17 +948,17 @@ mod tests {
             app.desktop.windows.push(w);
         }
         app.tables[0].edit.set(0, 1, Some("9".into())).unwrap();
-        assert_eq!(app.save_side_docs(), vec![parent]);
+        assert_eq!(app.save_side_docs(), Some(vec![parent]));
         assert!(!app.tables[0].edit.is_dirty());
         assert!(app.haks[0].hak.is_dirty());
         // A file cannot be the destination directory, even when run as root.
         app.haks[0].hak.path = Some(path.join("invalid.hak"));
-        assert!(!crate::hak_view::save(&mut app, parent, false));
+        crate::hak_view::save_then(&mut app, parent, false, crate::hak_view::Then::Stay);
         assert!(app.failed_saving(&archive).is_some());
         assert!(app.desktop_of(&archive).is_some());
         assert!(app.desktop_of(&Tab::Table(table)).is_some());
         app.haks[0].hak.path = Some(path.clone());
-        assert!(crate::hak_view::save(&mut app, parent, false));
+        crate::hak_view::save_then(&mut app, parent, false, crate::hak_view::Then::Stay);
         assert!(app.failed_saving(&archive).is_none());
         let bytes = Hak::open(&path).unwrap().data(key).unwrap();
         let saved = mg_2da::TwoDa::parse(&bytes, mg_core::Codepage::default()).unwrap();

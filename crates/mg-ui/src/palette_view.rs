@@ -2121,7 +2121,7 @@ fn start_ui(app: &mut Moonglow, ui: &mut egui::Ui, view: &mut PaletteView) {
          position): a blue ring with a red arrow in the area's view.",
     );
     ui.add_space(4.0);
-    let tip = "On, a click in an area's view puts the start location there";
+    let tip = "Click in the area to set the start location";
     ui.toggle_value(&mut view.placing_start, "Place the Start Location").on_hover_text(tip);
     ui.add_space(4.0);
     let at = app.ws.as_mut().and_then(|ws| {
@@ -2142,8 +2142,8 @@ fn start_ui(app: &mut Moonglow, ui: &mut egui::Ui, view: &mut PaletteView) {
     }
     ui.add_space(4.0);
     ui.weak(
-        "In the view, select its marker by a click: drag its ring to move it, its arrow's tip to \
-         turn it; Q and E turn it, and its menu's Adjust Location sets it exactly.",
+        "Select the marker and drag its ring to move it. Turn it with the arrow tip, Q, or E. \
+         Right-click for Adjust Location.",
     );
 }
 
@@ -2167,7 +2167,7 @@ fn lights_ui(app: &mut Moonglow, ui: &mut egui::Ui, view: &mut PaletteView) {
         ui.weak("The game's placeables.2da has none (no game data?).");
         return;
     }
-    let tip = "Chosen, a click in an area's view puts this light there (Shift+click: more)";
+    let tip = "Click in the area to place this light (Shift+click for more)";
     mg_uikit::with_rows(ui, |ui| {
         for light in lights.iter() {
             let on = view.placing_light == Some(light.row);
@@ -2196,7 +2196,7 @@ fn lights_ui(app: &mut Moonglow, ui: &mut egui::Ui, view: &mut PaletteView) {
         let area = view.area.filter(|a| app.area_views.contains_key(a));
         let r = ui
             .add_enabled(area.is_some(), egui::Button::new("Custom Light…"))
-            .on_hover_text("Make a light of your color and reach in a hak, then click to place it")
+            .on_hover_text("Set color and reach in a hak, then click to place the light")
             .on_disabled_hover_text("Open an area first");
         if r.clicked()
             && let Some(area) = area
@@ -2207,8 +2207,8 @@ fn lights_ui(app: &mut Moonglow, ui: &mut egui::Ui, view: &mut PaletteView) {
     }
     ui.add_space(4.0);
     ui.weak(
-        "Placed, a light is a placeable: move and raise it as any. Light Color on its \
-         right-click menu gives it another color; selected, a ring shows where its light ends.",
+        "Move and raise lights like other placeables. Right-click for Light Color or select a \
+         light to see its range.",
     );
 }
 
@@ -2883,7 +2883,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
                 _ => {
                     let both: Arc<std::collections::HashSet<ResRef>> =
                         Arc::new(f.intersection(&r.passing).copied().collect());
-                    view.narrowed = Some((f.clone(), r.passing.clone(), both.clone()));
+                    view.narrowed = Some((f, r.passing.clone(), both.clone()));
                     both
                 }
             })
@@ -2944,7 +2944,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
         let pictures = pictured(view.kind);
         let shown = app.settings.palette_gallery && pictures;
         let list = mg_uikit::IconButton::new(crate::icons::LIST, "List").icon_only(true);
-        if ui.add(list.selected(!shown)).on_hover_text("Show the blueprints by name").clicked() {
+        if ui.add(list.selected(!shown)).on_hover_text("List blueprints by name").clicked() {
             app.settings.palette_gallery = false;
         }
         ui.add_enabled_ui(pictures, |ui| {
@@ -2952,7 +2952,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
                 mg_uikit::IconButton::new(crate::icons::GALLERY, "Gallery").icon_only(true);
             if ui
                 .add(gallery.selected(shown))
-                .on_hover_text("Show the blueprints as pictures, to choose by eye")
+                .on_hover_text("Choose a blueprint by picture")
                 .on_disabled_hover_text(
                     "Only creatures, doors, items, placeables and waypoints have pictures",
                 )
@@ -2983,7 +2983,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
             mg_uikit::menu_rows(ui);
             if ui
                 .add_enabled(app.ws.is_some(), egui::Button::new("Categories…"))
-                .on_hover_text("Add, rename and remove this module's categories for this kind")
+                .on_hover_text("Add, rename, or remove module categories for this type")
                 .clicked()
             {
                 categories = Some(view.kind);
@@ -2991,9 +2991,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
             }
             if ui
                 .add_enabled(app.ws.is_some(), egui::Button::new("Refresh Palette"))
-                .on_hover_text(
-                    "Make the module's custom palette anew from its blueprints and its haks'",
-                )
+                .on_hover_text("Rebuild the custom palette from module and hak blueprints")
                 .clicked()
             {
                 app.actions.push(Action::RefreshPalette(view.kind));
@@ -3013,10 +3011,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
             if view.kind == BlueprintKind::Placeable
                 && ui
                     .button("All Appearances…")
-                    .on_hover_text(
-                        "Every placeable appearance as a picture, to give to the selected \
-                         placeables",
-                    )
+                    .on_hover_text("Choose an appearance for selected placeables by picture")
                     .clicked()
             {
                 app.actions.push(Action::PlaceableGallery);
@@ -3066,8 +3061,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
     if !offered.is_empty() || fold_by_group || gallery_on {
         ui.horizontal_wrapped(|ui| {
             ui.label("Group by").on_hover_text(
-                "The palette's categories, where each blueprint comes from (Source), or a \
-                 grouping from the project's moonglow.toml ([palette.*])",
+                "Group by palette category, Source, or the project's moonglow.toml [palette.*] rules",
             );
             let options: Vec<Option<usize>> =
                 std::iter::once(None).chain((0..offered.len()).map(Some)).collect();
@@ -3086,7 +3080,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
                     .show(ui, &mut pick, &options, |o| text(o).to_string());
             })
             .response
-            .on_disabled_hover_text("No other grouping is offered here");
+            .on_disabled_hover_text("Only this grouping is available");
             if pick != by {
                 match pick {
                     Some(i) => {
@@ -3101,7 +3095,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
             if by.is_some()
                 && ui
                     .check_box(&mut nested, "Then by Category")
-                    .on_hover_text("Each group holds the palette's categories, as they are nested")
+                    .on_hover_text("Keep nested palette categories inside each group")
                     .changed()
             {
                 app.settings.palette_flat.retain(|e| e != ext);
@@ -3127,7 +3121,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut egui::Ui) {
     // blueprints out, with where they are shown again.)
     if hides && !view.show_stock {
         ui.weak("The game's blueprints are hidden")
-            .on_hover_text("The project file hides them, More shows them again");
+            .on_hover_text("Use More to show the game blueprints hidden by this project");
     }
     if !offered.is_empty() {
         let asked = filter_row(app, ui, ext, &offered, filter.as_deref(), &chosen);
@@ -3868,7 +3862,7 @@ fn stock_mark() -> mg_uikit::marks::Badge {
 }
 
 /// What the mark says on hover.
-const STOCK_MARK_TIP: &str = "One of the game's own blueprints";
+const STOCK_MARK_TIP: &str = "Blueprint from the game";
 
 fn blueprint_label(name: &str, resref: Option<ResRef>, cr: Option<f32>) -> String {
     let mut label = name.to_string();
@@ -4194,14 +4188,14 @@ impl Tree<'_> {
         // (Not a project's grouping, which is no group of the palette.)
         let add = self.add && (node.id.is_some() || self.grouping.is_none());
         let (mut made, mut added) = (false, false);
-        // (Only a category the builder made can be deleted, as Edit and
-        // Delete are only for the module's blueprints.)
-        let theirs = |m| crate::palette_categories::builders(m, self.game, kind);
-        let deletable =
-            add && node.id.is_some_and(|id| self.module.is_some_and(|m| theirs(m).contains(&id)));
-        let mut keys = Vec::new();
-        all_under(node, kind, &mut keys);
         mg_uikit::context_menu_keyed(&shown.header_response, keyed, |ui| {
+            // (Only a category the builder made can be deleted, as Edit and
+            // Delete are only for the module's blueprints.)
+            let theirs = |m| crate::palette_categories::builders(m, self.game, kind);
+            let deletable = add
+                && node.id.is_some_and(|id| self.module.is_some_and(|m| theirs(m).contains(&id)));
+            let mut keys = Vec::new();
+            all_under(node, kind, &mut keys);
             menu::menu_groups(ui, |ui, group| {
                 if group == rulings::NEW_IN_A_CONTAINER {
                     if let Some(label) = new
@@ -4221,13 +4215,13 @@ impl Tree<'_> {
                             .on_hover_text("Every blueprint in this category")
                             .clicked()
                         {
-                            self.picks.push(Pick::UpdateInstances(keys.clone()));
+                            self.picks.push(Pick::UpdateInstances(std::mem::take(&mut keys)));
                             ui.close();
                         }
                     }
                     MenuGroup::Plugins if plugins => {
                         if let Some(i) = crate::plugins::menu_commands(ui, self.commands, kinds) {
-                            self.picks.push(Pick::Plugin(i, keys.clone()));
+                            self.picks.push(Pick::Plugin(i, std::mem::take(&mut keys)));
                         }
                     }
                     MenuGroup::Delete if deletable => {
@@ -4445,7 +4439,7 @@ impl Tree<'_> {
                             picks.push(Pick::Edit(key));
                             ui.close();
                         }
-                        let tip = "Its properties, to look at: the game's blueprint isn't changed";
+                        let tip = "Inspect the game blueprint without changing it";
                         if !mine && ui.button(labels::VIEW).on_hover_text(tip).clicked() {
                             picks.push(Pick::View(key));
                             ui.close();
@@ -4453,7 +4447,7 @@ impl Tree<'_> {
                         let together =
                             menu::row_if(ui, mine && n > 1, &format!("Edit {n} Together"));
                         if together.is_some_and(|r| {
-                            r.on_hover_text("One editor: what you change is set on each").clicked()
+                            r.on_hover_text(crate::menu::EDIT_TOGETHER_TIP).clicked()
                         }) {
                             picks.push(Pick::EditTogether(keys.clone()));
                             ui.close();
@@ -4481,8 +4475,7 @@ impl Tree<'_> {
                             if ui
                                 .button("Replace Selected with This")
                                 .on_hover_text(
-                                    "Make the selected objects of this type ones of this \
-                                     blueprint, where they stand",
+                                    "Replace selected objects of this type in place with this blueprint",
                                 )
                                 .clicked()
                             {
@@ -4492,8 +4485,7 @@ impl Tree<'_> {
                             if ui
                                 .button("Replace Selected, Keeping Tags and Scripts")
                                 .on_hover_text(
-                                    "As Replace Selected with This, keeping each one's tag, \
-                                     name, scripts and variables",
+                                    "Replace selected objects but keep their tags, names, scripts, and variables",
                                 )
                                 .clicked()
                             {
@@ -4505,12 +4497,11 @@ impl Tree<'_> {
                             let (text, tip) = match n {
                                 1 => (
                                     "Update Instances".to_string(),
-                                    "Remake the objects placed from it. Ctrl+click chooses \
-                                     several blueprints.",
+                                    "Rebuild placed instances (Ctrl+click selects multiple blueprints)",
                                 ),
                                 n => (
                                     format!("Update Instances of {n}"),
-                                    "Remake the objects placed from them",
+                                    "Rebuild placed instances of the selected blueprints",
                                 ),
                             };
                             if ui.button(text).on_hover_text(tip).clicked() {
@@ -4540,10 +4531,7 @@ impl Tree<'_> {
                         });
                         if ui
                             .button(labels::EDIT_COPY)
-                            .on_hover_text(
-                                "Copy into the module's custom palette, under a ResRef and Tag \
-                                 you give",
-                            )
+                            .on_hover_text("Copy to the custom palette with a new ResRef and Tag")
                             .clicked()
                         {
                             picks.push(Pick::EditCopy(key));
@@ -4565,9 +4553,7 @@ impl Tree<'_> {
                         };
                         if ui
                             .button(label)
-                            .on_hover_text(
-                                "Write it out as a file or an ERF, as in Aurora (File › Export)",
-                            )
+                            .on_hover_text("Export as a file or ERF (Aurora's File › Export)")
                             .clicked()
                         {
                             picks.push(Pick::Export(keys.clone()));
@@ -4600,10 +4586,7 @@ impl Tree<'_> {
                             && !mine
                             && ui
                                 .button("Remove from Palette")
-                                .on_hover_text(
-                                    "Take its entry out of the module's palette. The blueprint \
-                                     stays where it is.",
-                                )
+                                .on_hover_text("Remove the palette entry and keep the blueprint")
                                 .clicked()
                         {
                             picks.push(Pick::RemoveEntry(key));
@@ -4968,7 +4951,7 @@ fn about(app: &Moonglow, key: ResKey) -> Vec<String> {
                 out.push(format!("Spawns {}", listed(creatures)));
             }
             out.push(format!(
-                "{} to {} creatures; {}",
+                "{} to {} creatures ({})",
                 int("RecCreatures"),
                 int("MaxCreatures"),
                 if on("SpawnOption") { "spawns once" } else { "spawns again" }
@@ -5007,7 +4990,7 @@ fn prefabs_ui(app: &mut Moonglow, ui: &mut egui::Ui) {
     );
     let save = ui
         .add_enabled(chosen > 0, egui::Button::new("Save Selection as Prefab…"))
-        .on_hover_text("The objects selected in the area shown, kept as a prefab")
+        .on_hover_text("Reuse the selected area objects as a prefab")
         .on_disabled_hover_text("Select objects in an area first");
     if save.clicked()
         && let Some(area) = area
@@ -5107,7 +5090,7 @@ fn prefabs_ui(app: &mut Moonglow, ui: &mut egui::Ui) {
                         Ok(holds) => ui.label(holds),
                         Err(e) => ui.colored_label(ui.visuals().error_fg_color, e),
                     };
-                    ui.weak("Click, then click in the area to place it. Right-click for more.");
+                    ui.weak("Select a prefab, then click in the area to place it or right-click here for options");
                 });
                 list.seen(ui, slot, r.rect, None, false);
                 if r.clicked() {

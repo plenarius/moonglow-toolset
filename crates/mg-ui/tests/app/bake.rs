@@ -162,11 +162,24 @@ fn a_bake_is_one_step_of_undo_and_tidied_when_unused() {
     h.get_by_label("Unbake Walkmesh").click();
     h.run_steps(3);
     assert_eq!(appearance(&mut h, area, 0), original);
+    // Deleting models while the editor has the previous archive open
+    // would let its next save put those models back without their rows.
+    let open = mg_ui::hak_view::open_at(h.state_mut(), &hak).unwrap();
+    settle(&mut h);
+    h.state_mut().actions.push(mg_ui::Action::Save);
+    settle(&mut h);
+    assert!(h.get_by_label("Tidy Up").accesskit_node().is_disabled());
+    h.get_by_label("Close mg_baked.hak in the hak editor first.");
+    h.key_press(egui::Key::Escape);
+    until(&mut h, "the save question to close", |h| h.query_by_label("Tidy Up").is_none());
+    h.state_mut().actions.push(mg_ui::Action::CloseTabs(vec![Tab::Hak(open)]));
+    until(&mut h, "the clean hak editor to close", |h| h.state().haks.is_empty());
+    settle(&mut h);
     // Saved: no placeable uses the bake now; asked, and tidied.
     h.state_mut().actions.push(mg_ui::Action::Save);
     h.run_steps(3);
-    h.get_by_label_contains("No placeable of this module uses these any longer");
-    h.get_by_label_contains("This module alone was looked at");
+    h.get_by_label_contains("No placeable in this module uses these rows or models");
+    h.get_by_label_contains("Other modules and blueprints in haks may still need these models");
     assert!(h.state().ws.as_ref().unwrap().is_modified(), "held for the answer");
     h.get_by_label("Tidy Up").click();
     h.run_steps(4);

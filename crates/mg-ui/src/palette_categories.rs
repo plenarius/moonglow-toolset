@@ -404,7 +404,7 @@ pub(crate) fn window(app: &mut Moonglow, ctx: &egui::Context) {
         });
         if ui
             .button("New Palette…")
-            .on_hover_text("Start the categories again: from nothing, the game's, or a file")
+            .on_hover_text("Reset categories to empty, game defaults, or a file")
             .clicked()
         {
             new_palette = true;
@@ -456,17 +456,14 @@ pub(crate) fn window(app: &mut Moonglow, ctx: &egui::Context) {
         let mut result: Option<Result<Option<NodePath>, String>> = None;
         ui.horizontal_wrapped(|ui| {
             let where_ = if parent.is_empty() { "at the top" } else { "in the group chosen" };
-            if ui
-                .button("Add Category")
-                .on_hover_text(format!("A new category of that name, {where_}"))
-                .clicked()
+            if ui.button("Add Category").on_hover_text(format!("Add a category {where_}")).clicked()
             {
                 let added = palette::add_category(&mut w.skeleton, &parent, &w.name, codepage);
                 result = Some(added.map(|(path, _)| Some(path)));
             }
             if ui
                 .button("Add Group")
-                .on_hover_text(format!("A new group to hold categories, {where_}"))
+                .on_hover_text(format!("Add a group for categories {where_}"))
                 .clicked()
             {
                 let added = palette::add_group(&mut w.skeleton, &parent, &w.name, codepage);
@@ -474,7 +471,7 @@ pub(crate) fn window(app: &mut Moonglow, ctx: &egui::Context) {
             }
             if ui
                 .add_enabled(chosen.is_some(), egui::Button::new("Rename"))
-                .on_hover_text("Give the one chosen that name (its blueprints stay in it)")
+                .on_hover_text("Rename the selected category and keep its blueprints")
                 .clicked()
                 && let Some(path) = &chosen
             {
@@ -483,7 +480,7 @@ pub(crate) fn window(app: &mut Moonglow, ctx: &egui::Context) {
             }
             if ui
                 .add_enabled(chosen.is_some(), egui::Button::new("Remove"))
-                .on_hover_text("Remove the one chosen, a group with what is in it")
+                .on_hover_text("Remove the selection, including a group's contents")
                 .clicked()
                 && let Some(path) = &chosen
             {
@@ -517,9 +514,7 @@ pub(crate) fn window(app: &mut Moonglow, ctx: &egui::Context) {
                     chosen.is_some() && typed.is_some(),
                     egui::Button::new("Name by StrRef"),
                 )
-                .on_hover_text(
-                    "Name the one chosen by that talk-table line, shown in each player's language",
-                )
+                .on_hover_text("Use a talk-table name in each player's language")
                 .clicked()
                 && let (Some(path), Some(n)) = (&chosen, typed)
             {
@@ -533,9 +528,9 @@ pub(crate) fn window(app: &mut Moonglow, ctx: &egui::Context) {
                 chosen.is_some() && movable && !w.name.trim().is_empty(),
                 egui::Button::new("Move Name to Talk Table"),
             )
-            .on_hover_text("Name the one chosen by a new talk-table line, added with OK")
+            .on_hover_text("Add a talk-table line for the selected name on OK")
             .on_disabled_hover_text(
-                "Needs the module's own talk table, a name typed and one chosen",
+                "Select a category, enter a name, and attach a module talk table",
             )
             .clicked()
             && let Some(path) = &chosen
@@ -592,7 +587,7 @@ pub(crate) fn window(app: &mut Moonglow, ctx: &egui::Context) {
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(r.to.is_some(), egui::Button::new("Move and Remove"))
-                        .on_hover_text("Moves them there, and removes it, as OK keeps the list")
+                        .on_hover_text("Move the blueprints and remove the category on OK")
                         .clicked()
                     {
                         asked = Some(true);
@@ -621,10 +616,7 @@ pub(crate) fn window(app: &mut Moonglow, ctx: &egui::Context) {
         let foot = crate::widgets::Foot::new()
             .main("OK", w.changed)
             .button("Use the Game's Categories", w.own)
-            .tip(
-                "Drop the module's own categories. Blueprints in one the game lacks leave the \
-                 palette.",
-            )
+            .tip("Removing custom categories can hide their blueprints from the palette")
             .cancel();
         ((), foot)
     });
@@ -1000,11 +992,11 @@ pub(crate) fn new_window(app: &mut Moonglow, ctx: &egui::Context) {
                 ui.horizontal_wrapped(|ui| {
                     choose_file = ui
                         .button("Choose File…")
-                        .on_hover_text("A skeleton (.itp), or a module or hak that has one")
+                        .on_hover_text("Choose an .itp skeleton or a module or hak containing one")
                         .clicked();
                     choose_folder = ui
                         .button("Choose Module Folder…")
-                        .on_hover_text("A module kept as a folder of files")
+                        .on_hover_text("A module stored as loose files")
                         .clicked();
                 });
                 match &w.file {

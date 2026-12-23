@@ -365,11 +365,9 @@ impl Panel {
     pub(crate) const LEFT: [Panel; 2] = [Panel::Module, Panel::Resources];
     /// The Left Dock's panel under its tabs, split from them.
     pub(crate) const OUTLINER: Panel = Panel::Outliner;
-    /// Every panel of the docks that takes the arrow keys, each with its
-    /// own (`Panel::keys`): where they are while it is not drawn, they
-    /// leave it ([`keys_leave_panels_not_drawn`]). A new panel with keys
-    /// of its own is named here.
-    pub(crate) const KEYED: [Panel; 38] = [
+    /// All dock panels. Restore saved layouts by name and release arrow
+    /// keys from panels that disappear ([`keys_leave_panels_not_drawn`]).
+    pub(crate) const ALL: [Panel; 38] = [
         Panel::Module,
         Panel::Resources,
         Panel::Outliner,
@@ -528,51 +526,11 @@ impl Panel {
     /// keep it (`Settings::dock_layouts`): `None` for a name this version
     /// does not know (a newer one's panel).
     pub(crate) fn named(name: &str) -> Option<Panel> {
-        let known = [
-            Panel::Module,
-            Panel::Resources,
-            Panel::Palette,
-            Panel::Preview,
-            Panel::Outliner,
-            Panel::Log,
-            Panel::TileProperties,
-            Panel::Properties,
-            Panel::Reference,
-            Panel::Help,
-            Panel::Compiler,
-            Panel::Bookmarks,
-            Panel::SearchResults,
-            Panel::NodeData,
-            Panel::NodeSearch,
-            Panel::Conversation,
-            Panel::Cell,
-            Panel::References,
-            Panel::String,
-            Panel::TalkFile,
-            Panel::Components,
-            Panel::Bindings,
-            Panel::Checks,
-            Panel::Problems,
-            Panel::Textures,
-            Panel::Details,
-            Panel::Entry,
-            Panel::Category,
-            Panel::Faction,
-            Panel::Reaction,
-            Panel::Reactions,
-            Panel::Appearance,
-            Panel::HakConflicts,
-            Panel::ResourcesUsed,
-            Panel::ClaimsTable,
-            Panel::AreasTogether,
-            Panel::LightMaker,
-            Panel::Bake,
-        ];
         #[cfg(test)]
         if let Some(n) = SAMPLE_NAMES.iter().position(|s| *s == name) {
             return Some(Panel::Sample(n as u8));
         }
-        known.into_iter().find(|p| p.name() == name)
+        Self::ALL.into_iter().find(|p| p.name() == name)
     }
 
     /// Its icon on its dock's strip, folded (`Narrow.html`'s rail), on
@@ -653,45 +611,51 @@ impl Panel {
             Panel::Module => "Module: the module tree",
             Panel::Resources => "Resources: the resource browser",
             Panel::Palette => "Palette: the blueprint and tile palettes",
-            Panel::Preview => "Preview: the model of the blueprint open or chosen in the palette",
-            Panel::Outliner => "Outliner: what the editor in front holds",
-            Panel::Log => "Log: what Moonglow reports",
-            Panel::TileProperties => "Tile Properties: the tiles selected",
-            Panel::Properties => "Properties: what is selected",
+            Panel::Preview => "Preview: show the open or selected blueprint's model",
+            Panel::Outliner => "Outliner: contents of the active editor",
+            Panel::Log => "Log: messages from Moonglow",
+            Panel::TileProperties => "Tile Properties: settings for the selected tiles",
+            Panel::Properties => "Properties: settings for the selection",
             Panel::Reference => {
-                "Reference: the functions, variables, constants and templates a script can use"
+                "Reference: browse script functions, variables, constants, and templates"
             }
-            Panel::Help => "Help: the function or constant chosen or under the cursor",
-            Panel::Compiler => "Compiler: what the script's latest compile said",
+            Panel::Help => {
+                "Help: explain the selected function or constant, or one under the cursor"
+            }
+            Panel::Compiler => "Compiler: results of the last compile",
             Panel::Bookmarks => "Bookmarks: the script's bookmarked lines",
-            Panel::SearchResults => "Search Results: what the last search found",
-            Panel::NodeData => "Data: the conversation's line chosen",
+            Panel::SearchResults => "Search Results: matches from the last search",
+            Panel::NodeData => "Data: details of the selected conversation line",
             Panel::NodeSearch => "Search: find and replace in the conversation",
-            Panel::Conversation => "Conversation: the conversation's own settings",
-            Panel::Cell => "Cell: the table's cell chosen",
-            Panel::References => "References: what names the table's row or line chosen",
-            Panel::String => "String: the talk table's line chosen",
+            Panel::Conversation => "Conversation: settings for this conversation",
+            Panel::Cell => "Cell: details of the selected cell",
+            Panel::References => "References: uses of the selected row or line",
+            Panel::String => "String: selected talk table line",
             Panel::TalkFile => "Talk Table: the talk table's lines, language and file",
-            Panel::Components => "Components: the controls to add to the NUI window",
+            Panel::Components => "Components: controls for the NUI window",
             Panel::Bindings => "Bindings: the NUI window's binds",
-            Panel::Checks => "Checks: what the checks of the NUI window found",
-            Panel::Problems => "Problems: what the checks found",
-            Panel::Textures => "Textures: the textures the chosen tile's model draws",
+            Panel::Checks => "Checks: results for this NUI window",
+            Panel::Problems => "Problems: issues found by the checks",
+            Panel::Textures => "Textures: images used by the selected tile",
             Panel::Details => "Details: the hak's file, contents, folder and description",
-            Panel::Entry => "Entry: the journal's entry chosen",
-            Panel::Category => "Category: the journal's category chosen, or the entry's",
-            Panel::Faction => "Faction: the faction chosen, its parent and Global effect",
-            Panel::Reaction => "Reaction: how the chosen faction regards the one chosen",
-            Panel::Reactions => "Reactions: how the chosen faction regards the others",
-            Panel::Appearance => "Appearance: the facts of the appearance chosen in the gallery",
+            Panel::Entry => "Entry: the selected journal entry",
+            Panel::Category => "Category: the selected journal category or the entry's category",
+            Panel::Faction => "Faction: selected faction, parent and Global setting",
+            Panel::Reaction => "Reaction: the selected faction's attitude toward the target",
+            Panel::Reactions => "Reactions: the selected faction's attitude toward other factions",
+            Panel::Appearance => "Appearance: show details for the selected gallery appearance",
             Panel::HakConflicts => {
-                "Hak Pak Conflict Analysis: the resources the module's haks share and override"
+                "Hak Pak Conflict Analysis: compare shared and overridden hak resources"
             }
-            Panel::ResourcesUsed => "Resources Used: what the area's view has loaded",
-            Panel::ClaimsTable => "Claims Table: whose each area is",
-            Panel::AreasTogether => "Edit Areas Together: several areas' shared pages",
-            Panel::LightMaker => "Custom Light: a light of your color and reach, made into a hak",
-            Panel::Bake => "Bake Walkmesh to Transform: what the selected placeables block",
+            Panel::ResourcesUsed => "Resources Used: resources loaded by the area view",
+            Panel::ClaimsTable => "Claims Table: who has claimed each area",
+            Panel::AreasTogether => "Edit Areas Together: change settings across several areas",
+            Panel::LightMaker => {
+                "Custom Light: create a light with custom color and reach in a hak"
+            }
+            Panel::Bake => {
+                "Bake Walkmesh to Transform: movement blocked by the selected placeables"
+            }
             #[cfg(test)]
             Panel::Sample(_) => "A test's panel",
         }
@@ -2768,7 +2732,7 @@ pub(crate) fn keys_leave_panels_not_drawn(app: &mut Moonglow, ctx: &egui::Contex
         }
         return;
     }
-    let Some(owner) = Panel::KEYED.into_iter().find(|p| keys_are(ctx, p.keys())) else { return };
+    let Some(owner) = Panel::ALL.into_iter().find(|p| keys_are(ctx, p.keys())) else { return };
     let held = owner.keys();
     let (front, drawn) = match owner.dock() {
         // (Drawn on its other tab, the Left Dock's tab bar hands them to
@@ -3337,20 +3301,15 @@ pub(crate) fn status_bar(app: &mut Moonglow, ui: &mut Ui) {
         .map(|p| {
             let tip = match p {
                 Panel::Log => {
-                    format!("Show the log, or close it{}", key_note(app, &ctx, Id::ViewLog))
+                    format!("Show or hide the log{}", key_note(app, &ctx, Id::ViewLog))
                 }
-                Panel::Compiler => "Show what the script's latest compile said, or close it".into(),
-                Panel::Help => {
-                    "Show the comment and declaration of the name under the cursor, or close it"
-                        .into()
-                }
-                Panel::Bookmarks => "Show the script's bookmarks, or close them".into(),
-                Panel::SearchResults => "Show what the last search found, or close it".into(),
-                Panel::Checks => {
-                    "Show what the checks of the NUI window found, or close them".into()
-                }
-                Panel::Problems => "Show what the checks found, or close it".into(),
-                _ => format!("Show the {} panel, or close it", p.name()),
+                Panel::Compiler => "Show or hide the latest script compiler output".into(),
+                Panel::Help => "Show or hide the current name's declaration and comment".into(),
+                Panel::Bookmarks => "Show or hide the script's bookmarks".into(),
+                Panel::SearchResults => "Show or hide the last search results".into(),
+                Panel::Checks => "Show or hide NUI window checks".into(),
+                Panel::Problems => "Show or hide the check results".into(),
+                _ => format!("Show or hide the {} panel", p.name()),
             };
             (p, bottom_shows(app, p), tip, p.badge(app, app.active_editor()))
         })
@@ -6674,45 +6633,19 @@ mod tests {
         assert_eq!(chip_fold(&[], &[], more, 0.0), Some((ChipFold::Words, 0.0)));
     }
 
-    /// Each tool section's tab icon is no other panel's, and Custom
-    /// Light's and Bake's are their own (M4's U29 review: under 1400 the
-    /// Right Dock's tabs may be icons alone, and Custom Light's was the
-    /// header's Lighting, Bake's the walkmesh overlay's), named in the
-    /// window's code by their panels alone. (Edit Areas Together's is also
-    /// the header's Together: the review named the other two, whose tabs
-    /// were the icons alone at 1280.)
+    /// At narrow widths only the icons identify the tool tabs. Custom Light
+    /// and Bake used to share their icons with the area header.
     #[test]
     fn the_tools_tabs_have_icons_of_their_own() {
         use super::Panel;
-        let tools = crate::tool_sections::TOOLS;
-        for (i, t) in tools.iter().enumerate() {
-            for u in &tools[i + 1..] {
-                assert_ne!(t.icon(), u.icon(), "{t:?} and {u:?}");
-            }
-            for p in Panel::KEYED.iter().filter(|p| !tools.contains(p)) {
+        for t in crate::tool_sections::TOOLS {
+            for p in Panel::ALL.into_iter().filter(|&p| p != t) {
                 assert_ne!(t.icon(), p.icon(), "{t:?}'s icon is {p:?}'s");
             }
         }
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = vec![src];
-        let mut uses = std::collections::HashMap::<String, usize>::new();
-        while let Some(f) = files.pop() {
-            if f.is_dir() {
-                files.extend(std::fs::read_dir(&f).unwrap().map(|e| e.unwrap().path()));
-            } else if f.extension().is_some_and(|e| e == "rs") {
-                let text = std::fs::read_to_string(&f).unwrap();
-                for t in [Panel::LightMaker, Panel::Bake] {
-                    // (The panel's arm of `Panel::icon`, or a name in the window's
-                    // own table of icons.)
-                    let name = format!("Icon::{:?}", t.icon());
-                    let table = format!("= {:?};", t.icon());
-                    let n = text.matches(&name).count() + text.matches(&table).count();
-                    *uses.entry(name).or_default() += n;
-                }
-            }
-        }
-        for (name, n) in uses {
-            assert_eq!(n, 1, "{name} named {n} times in mg-ui's code");
+        let other = crate::icons::Tools::icons();
+        for panel in [Panel::LightMaker, Panel::Bake] {
+            assert!(!other.contains(&panel.icon()), "{panel:?} shares an icon with a tool");
         }
     }
 

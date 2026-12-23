@@ -515,11 +515,11 @@ fn over(h: &mut Harness<'_, Moonglow>, name: &str) {
 
 /// The hint strip's words for each mode.
 const STRIPS: [&str; 5] = [
-    ".utc the appearance",
-    "A click takes a placeable to place. Right click gives it to the 1 placeable selected.",
-    "1 creature selected in the area. A click gives it the appearance.",
-    "A click takes a placeable to place in an area. A double click makes a blueprint of it.",
-    "Select creatures in an area, then click a picture to give them its appearance.",
+    "Click to apply this appearance to u26_mode_target.utc",
+    "Click to place a new object or right-click for Give to the Selection (1 placeable)",
+    "Click to apply this appearance to the area selection (1 creature)",
+    "Click to place a new object or double-click to create a blueprint.",
+    "Select creatures in the area and click a picture to apply its appearance",
 ];
 
 /// The strip says `STRIPS[at]` and none of the others.
@@ -1396,7 +1396,7 @@ fn the_gallery_holds_from_least_to_greatest_width() {
             assert!(!rec.places.iter().any(|(_, p)| *p == Place::Cut), "{what}: {:?}", rec.places);
             assert!(window.contains_rect(rec.row), "{what}: the header {:?}", rec.row);
             // (Its words, cut with an ellipsis where narrow.)
-            let strip = h.query_all_by_label_contains("A click takes a placeable").next();
+            let strip = h.query_all_by_label_contains("Click to place a new object").next();
             let strip = strip.unwrap_or_else(|| panic!("{what}: no strip")).rect();
             assert!(
                 window.contains_rect(strip),

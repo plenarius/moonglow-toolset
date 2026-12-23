@@ -156,8 +156,7 @@ pub(crate) fn components(app: &mut Moonglow, ui: &mut Ui, editor: Option<&Tab>) 
                             let summary = c.summary;
                             let r = r.on_hover_ui(move |ui| {
                                 ui.label(format!(
-                                    "{summary}. Click to add to the selected layout, or drag into the \
-                                     Outliner or onto the canvas."
+                                    "{summary}\nClick to add to the selection or drag to the Outliner or canvas"
                                 ));
                             });
                             if can_add {
@@ -771,7 +770,7 @@ pub(crate) fn layers(app: &mut Moonglow, ui: &mut Ui, key: ResKey, window: bool)
                     mg_uikit::IconButton::new(mg_uikit::Icon::CollapseAll, "Collapse All")
                         .icon_only(true),
                 )
-                .on_hover_text("Fold every control that holds others")
+                .on_hover_text("Collapse all containers")
                 .clicked();
             if let Some(work) = &state.work {
                 let more = widgets::icon_only(mg_uikit::Icon::MoreHorizontal, OUTLINER_ACTIONS);

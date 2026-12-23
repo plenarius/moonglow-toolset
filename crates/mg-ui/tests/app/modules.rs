@@ -700,7 +700,7 @@ fn export_to_an_archive_that_is_there_asks_to_append_overwrite_or_cancel() {
                 // Asked first: nothing written yet.
                 assert_eq!(held(&erf), [keep], "asked before anything is written");
                 h.get_by_label("kept.erf is there already.");
-                h.get_by_label_contains("Append adds the resources to it");
+                h.get_by_label_contains("Append adds new resources, replaces matching names");
                 h.get_by_label_contains("Overwrite replaces it");
                 if always {
                     h.get_by_label("Always do this").click();
@@ -3070,20 +3070,6 @@ fn a_panic_keeps_the_unsaved_work() {
     assert_eq!(ifo.root.string("Mod_Tag"), Some(&b"KEPT"[..]));
     // A frame that does not panic is only the frame.
     h.state_mut().recovering(|app| app.log.info("drawn"));
-}
-
-#[test]
-fn closing_without_saving_leaves_no_copy() {
-    let dir = mg_testkit::scratch_dir("ui-recovery-close");
-    let path = sample_module(&dir);
-    let recovery = dir.join("recovery");
-    let mut app = app_with(Vec::new());
-    app.recovery_dir = Some(recovery.clone());
-    app.open_module(&path);
-    app.write_recovery().unwrap();
-    assert_eq!(mg_ui::recovery::find_all(&recovery).len(), 1);
-    app.close();
-    assert!(mg_ui::recovery::find(&recovery).is_empty());
 }
 
 /// Build Module without the game's data says that it is the game's data

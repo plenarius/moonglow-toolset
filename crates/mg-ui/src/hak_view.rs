@@ -781,11 +781,25 @@ pub fn open_hak(app: &mut Moonglow) {
     open_at(app, &path);
 }
 
+/// Document for this archive, including a second spelling through a link.
+pub(crate) fn open_index(haks: &[HakDoc], path: &Path) -> Option<usize> {
+    haks.iter().position(|d| d.hak.path.as_deref().is_some_and(|p| crate::same_path(p, path)))
+}
+
+/// A writer that cannot edit the open document must leave its file alone.
+pub(crate) fn require_closed(haks: &[HakDoc], path: &Path) -> Result<(), String> {
+    if open_index(haks, path).is_some() {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        return Err(format!("Close {name} in the hak editor first."));
+    }
+    Ok(())
+}
+
 /// Opens a hak's file in the hak editor (its tab brought to the front if
 /// it is open already); its id.
 pub fn open_at(app: &mut Moonglow, path: &std::path::Path) -> Option<u32> {
-    if let Some(d) = app.haks.iter().find(|d| d.hak.path.as_deref() == Some(path)) {
-        let id = d.id;
+    if let Some(i) = open_index(&app.haks, path) {
+        let id = app.haks[i].id;
         app.actions.push(crate::Action::OpenTab(Tab::Hak(id)));
         return Some(id);
     }
@@ -841,16 +855,20 @@ fn save_to(app: &mut Moonglow, i: usize, ask: bool) -> Result<Option<PathBuf>, (
         .take()
         .or_else(|| app.haks[i].hak.path.clone())
         .or_else(|| hak_dir(app).map(|d| d.join("new.hak")));
-    match app.dialogs.save_file(FileKind::Hak, suggested.as_deref()) {
-        Some(p) if in_game_folder(app, &p) => {
-            let why = "Moonglow doesn't write into the game's folder: save the hak elsewhere";
-            app.log.error(why);
-            app.note_failed(&Tab::Hak(app.haks[i].id), why);
-            Err(())
+    let path = app.dialogs.save_file(FileKind::Hak, suggested.as_deref()).ok_or(())?;
+    let why = if in_game_folder(app, &path) {
+        "Moonglow doesn't write into the game's folder: save the hak elsewhere".to_owned()
+    } else if let Some(open) = open_index(&app.haks, &path) {
+        if open == i {
+            return Ok(None);
         }
-        Some(p) => Ok(Some(p)),
-        None => Err(()),
-    }
+        "Another editor has this hak open. Close it first.".to_owned()
+    } else {
+        return Ok(Some(path));
+    };
+    app.log.error(&why);
+    app.note_failed(&Tab::Hak(app.haks[i].id), why);
+    Err(())
 }
 
 /// After hak `i` was saved: its views made again, the folder it was
@@ -873,48 +891,6 @@ fn after_save(app: &mut Moonglow, i: usize) {
     }
     // The module's haks are read again if this is one.
     app.reload_resources(false);
-}
-
-/// Saves a hak (asking where for a new one, or with `ask`), here and
-/// now: whether it was. A side editor's save in its own right
-/// ([`crate::side_doc::SideDoc::save`]); every save of a hak the window
-/// makes is a job: the hak editor's own Save, its tab's OK and its
-/// question on closing ([`save_then`]), the module's Save and a NUI
-/// window's pictures ([`save_and`], each going on once the hak is
-/// written). A hak the module uses is read again.
-pub(crate) fn save(app: &mut Moonglow, id: u32, ask: bool) -> bool {
-    set_typed(app, id);
-    let Some(i) = app.haks.iter().position(|d| d.id == id) else { return false };
-    let Ok(to) = save_to(app, i, ask) else { return false };
-    let link = to.as_deref().or(app.haks[i].hak.path.as_deref()).and_then(|p| source_link(app, p));
-    let pending = link.as_ref().and(app.haks[i].source_pending.clone());
-    // (Linked to a source: what the save changes is read before it is written.)
-    let saved = match &link {
-        None => app.haks[i].hak.save(to.as_deref()).map(|()| None),
-        Some(_) => (|| {
-            let hak = &mut app.haks[i].hak;
-            let saving = hak.saving(to.as_deref())?;
-            let changes = saving.changes().map(|c| pending.map_or(c.clone(), |p| p.then(c)));
-            let written = saving.write(&mut |_| true)?.ok_or("the save was stopped")?;
-            hak.saved(written)?;
-            Ok(Some(changes))
-        })(),
-    };
-    match saved {
-        Ok(changes) => {
-            after_save(app, i);
-            if let (Some(link), Some(changes)) = (&link, changes) {
-                let outcome = update_with(link, changes);
-                source_done(app, id, outcome);
-            }
-            true
-        }
-        Err(e) => {
-            app.log.error(format!("Could not save the hak: {e}"));
-            app.note_failed(&Tab::Hak(id), e);
-            false
-        }
-    }
 }
 
 /// How far a job that writes `total` bytes is, `done` of them written:
@@ -980,24 +956,12 @@ fn save_job(app: &mut Moonglow, id: u32, ask: bool, then: Then, after: AfterSave
     set_typed(app, id);
     let Some(i) = app.haks.iter().position(|d| d.id == id) else { return after(app, false) };
     app.clear_failed(&Tab::Hak(id));
-    // (One job at a time: started under another, it was not started, and
-    // what was to follow it was dropped without a word. Under a hak's own
-    // save, a second is refused, said why; under another job, the hak is
-    // written here and now, as it was before it was a job.)
-    if let Some(job) = &app.job {
-        if job.title == SAVE_JOB {
-            let why =
-                format!("{SAVE_JOB} is still running: wait for it to finish, or cancel it, first");
-            app.log.error(format!("Could not save the hak: {why}"));
-            app.note_failed(&Tab::Hak(id), why);
-            failed(app, id, then);
-            return after(app, false);
-        }
-        let saved = save(app, id, ask);
-        if !saved {
-            failed(app, id, then);
-        }
-        return after(app, saved);
+    if app.job.as_ref().is_some_and(|job| job.title == SAVE_JOB) {
+        let why = "Save Hak is still running. Wait for it to finish or cancel it.";
+        app.log.error(why);
+        app.note_failed(&Tab::Hak(id), why);
+        failed(app, id, then);
+        return after(app, false);
     }
     // (Not where the Save dialog was canceled: that is no failure.)
     let Ok(to) = save_to(app, i, ask) else {
@@ -1017,88 +981,92 @@ fn save_job(app: &mut Moonglow, id: u32, ask: bool, then: Then, after: AfterSave
     // (Linked to a source: it is updated once the hak is written, with what
     // the save changes, read before; and what an earlier update left.)
     let link = source_link(app, saving.path());
-    let pending = link.as_ref().and(app.haks[i].source_pending.clone());
+    let pending = link.as_ref().and_then(|_| app.haks[i].source_pending.clone());
     // (Taken by the job's end; left here where it never began.)
-    let after = std::rc::Rc::new(std::cell::RefCell::new(Some(after)));
+    let after = std::rc::Rc::new(std::cell::Cell::new(Some(after)));
     let at_end = after.clone();
-    app.start_job_apart(
-        SAVE_JOB,
-        move |cx| {
-            // (A panic is a failure said, and what follows is told so: it
-            // skipped the job's end, and what was to follow with it.)
-            let work = || {
-                let changes = link.as_ref().map(|_| {
-                    cx.progress.say("Reading what the save changes");
-                    saving.changes().map(|c| pending.map_or(c.clone(), |p| p.then(c)))
+    let work = move |progress: &crate::jobs::Progress| {
+        let write = || {
+            let changes = link.as_ref().map(|link| {
+                progress.say("Reading what the save changes");
+                let changes = saving.changes().map(|new| match pending {
+                    Some(old) => old.then(new),
+                    None => new,
                 });
-                let saved = saving.write(&mut |done| written(&cx.progress, done, total));
-                let source = match (&link, changes, &saved) {
-                    (Some(link), Some(changes), Ok(Some(_))) => {
-                        cx.progress.say(format!("Updating the source, {}", link.root.display()));
-                        Some(update_with(link, changes))
+                (link, changes)
+            });
+            let written = saving.write(&mut |n| written(progress, n, total));
+            let source = if matches!(written, Ok(Some(_))) {
+                changes.map(|(link, changes)| {
+                    progress.say(format!("Updating the source, {}", link.root.display()));
+                    update_with(link, changes)
+                })
+            } else {
+                None
+            };
+            (written, source)
+        };
+        // A panic must also tell the next step the save failed.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(write)).unwrap_or_else(|p| {
+            let why = format!("it stopped unexpectedly: {}", crate::jobs::panic_text(&p));
+            (Err(why), None)
+        })
+    };
+    type SaveResult = (Result<Option<mg_module::hak_edit::Saved>, String>, Option<SourceOutcome>);
+    let finish = move |app: &mut Moonglow, (saved, source): SaveResult| {
+        // (A source not updated keeps the tab open, as a failed save
+        // does: what it was to take goes with the tab.)
+        let source_failed = source.as_ref().is_some_and(SourceOutcome::failed);
+        let ok = match app.haks.iter().position(|d| d.id == id) {
+            // (Let go of meanwhile: written, or not.)
+            None => matches!(saved, Ok(Some(_))),
+            Some(i) => {
+                match saved.and_then(|s| s.map(|s| app.haks[i].hak.saved(s)).transpose()) {
+                    Ok(Some(())) => {
+                        after_save(app, i);
+                        // (Changed again while it was written: it stays, with
+                        // what is unsaved.)
+                        let saved =
+                            app.haks.get(i).is_some_and(|d| d.id == id && !d.hak.is_dirty());
+                        if then == Then::Close && saved && !source_failed {
+                            let tab = crate::Tab::Hak(id);
+                            app.side_closing.retain(|t| *t != tab);
+                            app.forget_side(&tab);
+                            app.actions.push(crate::Action::CloseTab(tab));
+                        }
+                        true
                     }
-                    _ => None,
-                };
-                (saved, source)
-            };
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|p| {
-                let why = format!("it stopped unexpectedly: {}", crate::jobs::panic_text(&p));
-                (Err(why), None)
-            })
-        },
-        move |app, (saved, source): (_, Option<SourceOutcome>)| {
-            // (A source not updated keeps the tab open, as a failed save
-            // does: what it was to take goes with the tab.)
-            let source_failed = source.as_ref().is_some_and(SourceOutcome::failed);
-            // (The source's update is said once the hak's save is.)
-            let source_after = |app: &mut Moonglow| {
-                if let Some(outcome) = source {
-                    source_done(app, id, outcome);
-                }
-            };
-            let ok = match app.haks.iter().position(|d| d.id == id) {
-                // (Let go of meanwhile: written, or not.)
-                None => matches!(saved, Ok(Some(_))),
-                Some(i) => {
-                    match saved.and_then(|s| s.map(|s| app.haks[i].hak.saved(s)).transpose()) {
-                        Ok(Some(())) => {
-                            after_save(app, i);
-                            // (Changed again while it was written: it stays, with
-                            // what is unsaved.)
-                            let saved =
-                                app.haks.get(i).is_some_and(|d| d.id == id && !d.hak.is_dirty());
-                            if then == Then::Close && saved && !source_failed {
-                                let tab = crate::Tab::Hak(id);
-                                app.side_closing.retain(|t| *t != tab);
-                                app.forget_side(&tab);
-                                app.actions.push(crate::Action::CloseTab(tab));
-                            }
-                            true
-                        }
-                        // (Stopped: the file is as it was.)
-                        Ok(None) => {
-                            app.log.info("Save Hak: canceled");
-                            false
-                        }
-                        Err(e) => {
-                            app.log.error(format!("Could not save the hak: {e}"));
-                            app.note_failed(&Tab::Hak(id), e);
-                            failed(app, id, then);
-                            false
-                        }
+                    // (Stopped: the file is as it was.)
+                    Ok(None) => {
+                        app.log.info("Save Hak: canceled");
+                        false
+                    }
+                    Err(e) => {
+                        app.log.error(format!("Could not save the hak: {e}"));
+                        app.note_failed(&Tab::Hak(id), e);
+                        failed(app, id, then);
+                        false
                     }
                 }
-            };
-            source_after(app);
-            let after = at_end.borrow_mut().take();
-            if let Some(after) = after {
-                after(app, ok);
             }
-        },
-    );
+        };
+        if let Some(outcome) = source {
+            source_done(app, id, outcome);
+        }
+        if let Some(after) = at_end.take() {
+            after(app, ok);
+        }
+    };
+    // Another job already owns the progress window. Save here as before,
+    // with the same source update and closing behavior.
+    if app.job.is_some() {
+        return finish(app, work(&crate::jobs::Progress::default()));
+    }
+    app.start_job_apart(SAVE_JOB, move |cx| work(&cx.progress), finish);
     // (Its thread could not be started: said in the log.)
-    let left = if app.job.is_none() { after.borrow_mut().take() } else { None };
-    if let Some(after) = left {
+    if app.job.is_none()
+        && let Some(after) = after.take()
+    {
         after(app, false);
     }
 }
@@ -1139,31 +1107,50 @@ fn extract(app: &mut Moonglow, i: usize, keys: &[ResKey]) {
     let Some(dir) = app.dialogs.pick_folder("Extract to", None) else { return };
     let plan = std::sync::Arc::new(app.haks[i].hak.extraction(keys));
     let there = plan.there(&dir);
-    if there.is_empty() {
-        extract_as_job(app, plan, dir, Vec::new());
+    let extracting = Extracting { plan, dir, there };
+    if extracting.there.is_empty() {
+        extract_as_job(app, extracting, false);
     } else {
-        app.haks[i].extracting = Some(Extracting { plan, dir, there });
+        app.haks[i].extracting = Some(extracting);
     }
 }
 
-/// Writes `plan`'s files into `dir`, but for `skip`, as a job: with how
-/// far it is and Cancel (the files written by then stay, none cut short).
-fn extract_as_job(
-    app: &mut Moonglow,
-    plan: std::sync::Arc<mg_module::hak_edit::Extraction>,
-    dir: PathBuf,
-    skip: Vec<ResKey>,
-) {
+fn extract_as_job(app: &mut Moonglow, extracting: Extracting, replace: bool) {
+    let Extracting { plan, dir, there } = extracting;
     let total = plan.size();
-    let to = dir.clone();
-    app.start_job_anywhere(
+
+    app.start_job_apart(
         "Extract Files",
         move |cx| {
-            let skip = skip.into_iter().collect();
-            plan.write(&dir, &skip, &mut |done| written(&cx.progress, done, total))
+            let listed = there.into_iter().collect();
+            let empty = std::collections::HashSet::new();
+            let skip = if replace { &empty } else { &listed };
+            let mut stopped = false;
+            let result = plan.write_files(&dir, skip, Some(&listed), &mut |done| {
+                stopped = !written(&cx.progress, done, total);
+                !stopped
+            });
+            (result, dir, stopped)
         },
-        move |app, wrote| match wrote {
-            Ok(n) => app.log.info(format!("Extracted {n} files to {}", to.display())),
+        move |app, (result, dir, stopped)| match result {
+            Ok((n, appeared)) => {
+                let action =
+                    if stopped { "Extract Files canceled after writing" } else { "Extracted" };
+                app.log.info(format!(
+                    "{action} {} to {}",
+                    crate::text::count(n, "file"),
+                    dir.display()
+                ));
+
+                if !appeared.is_empty() {
+                    let names: Vec<_> = appeared.iter().map(ToString::to_string).collect();
+                    app.log.warn(format!(
+                        "Skipped {} created during extraction: {}",
+                        crate::text::count(names.len(), "file"),
+                        crate::text::some_of(&names, 8)
+                    ));
+                }
+            }
             Err(e) => app.log.error(format!("Extract: {e}")),
         },
     );
@@ -1172,27 +1159,20 @@ fn extract_as_job(
 /// Asks about the files an extraction would write over.
 fn extracting_window(app: &mut Moonglow, ctx: &egui::Context) {
     let Some(i) = app.haks.iter().position(|d| d.extracting.is_some()) else { return };
-    let extracting = app.haks[i].extracting.clone().expect("found");
-    let (n, all) = (extracting.there.len(), extracting.plan.len());
-    let said = format!("{} already has {n} of the {all} files:", extracting.dir.display());
-    let files: Vec<_> = extracting.there.iter().map(|k| (k.to_string(), None)).collect();
-    let tips = [
-        "Write all the files: the hak's take the place of the folder's",
-        "Write the other files and leave the folder's as they are",
-    ];
-    use crate::widgets::Already;
-    let there = &mut app.settings.files_there;
-    let Some(answer) = crate::widgets::files_already(ctx, there, "Folder", &said, &files, tips)
-    else {
+    let extracting = app.haks[i].extracting.as_ref().expect("found");
+    let Some(answer) = crate::widgets::folder_conflicts(
+        ctx,
+        &mut app.settings.files_there,
+        &extracting.dir,
+        extracting.plan.len(),
+        &extracting.there,
+    ) else {
         return;
     };
-    app.haks[i].extracting = None;
-    let skip = match answer {
-        Already::Replace => Vec::new(),
-        Already::Skip => extracting.there,
-        Already::Cancel => return,
-    };
-    extract_as_job(app, extracting.plan, extracting.dir, skip);
+    let extracting = app.haks[i].extracting.take().expect("found");
+    if answer != crate::widgets::Already::Cancel {
+        extract_as_job(app, extracting, answer == crate::widgets::Already::Replace);
+    }
 }
 
 pub(crate) fn size(n: u64) -> String {
@@ -1307,19 +1287,19 @@ fn header(ui: &mut Ui, d: &mut HakDoc, in_game: bool, source: &HakSource) -> Hea
     let all = !d.hak.items().is_empty();
     let folder_tip = match &d.folder {
         Some(f) => {
-            format!("Read {} again: the hak's files as the folder has them now", f.display())
+            format!("Reload the hak from the current files in {}", f.display())
         }
         None => "For a hak built with Build Hak from Folder".to_string(),
     };
     let save_tip = match in_game {
-        true => "Save: a hak of the game is saved with Save As…",
+        true => "Save: use Save As… for a game hak",
         false => "Save: write the hak to its file",
     };
     let header = EditorHeader::new(HAK_HEADER)
         .left(Item::icon(Icon::Import, ADD_FILES).tip("Add Files…: add files to the hak"))
         .left(
             Item::icon(Icon::FolderOpen, ADD_FOLDER)
-                .tip("Add Folder…: add the files of a folder and of the folders in it"),
+                .tip("Add Folder…: add files from this folder and all subfolders"),
         )
         .left(Item::separator())
         .left(
@@ -1392,15 +1372,15 @@ fn header(ui: &mut Ui, d: &mut HakDoc, in_game: bool, source: &HakSource) -> Hea
         )
         .right(Item::button(Icon::Link, LINK_SOURCE).in_more().enabled(source.can_link).tip(
             match &source.linked {
-                Some(dir) => format!("Linked to {dir}: link the hak to another source folder"),
-                None => "Link the hak to its source folder: Save then updates it".to_string(),
+                Some(dir) => format!("Choose a different source folder (currently {dir})"),
+                None => "Link a source folder for Save to update".to_string(),
             },
         ))
         .right(
             Item::button(Icon::Update, UPDATE_SOURCE)
                 .in_more()
                 .enabled(source.linked.is_some() && (d.source_pending.is_some() || d.source_whole))
-                .tip("Update Source: take what the last saves changed into the source again"),
+                .tip("Update Source: unpack the saved hak into its source folder"),
         )
         .right(
             Item::button(Icon::Rename, RENAME)
@@ -1412,7 +1392,7 @@ fn header(ui: &mut Ui, d: &mut HakDoc, in_game: bool, source: &HakSource) -> Hea
             Item::button(Icon::Table, EDIT_TABLE)
                 .in_more()
                 .enabled(table)
-                .tip("Edit the selected 2DA in the 2DA editor. The hak's Save writes it."),
+                .tip("Edit the selected 2DA and save the hak to write your changes"),
         );
     let out =
         crate::widgets::header_with_ok_cancel(ui, header, None, crate::side_doc::OK_CANCEL_TIPS);
@@ -1664,7 +1644,7 @@ fn table(app: &mut Moonglow, ui: &mut Ui, d: &mut HakDoc) -> RowAsked {
         };
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
         let r = r.on_hover_text(match on {
-            true => format!("Sort by {} the other way", words.to_lowercase()),
+            true => format!("Reverse the sort order for {}", words.to_lowercase()),
             false => format!("Sort by {}", words.to_lowercase()),
         });
         if r.clicked() {
@@ -1854,7 +1834,7 @@ fn table(app: &mut Moonglow, ui: &mut Ui, d: &mut HakDoc) -> RowAsked {
                             && ui
                                 .button(EDIT_TABLE)
                                 .on_hover_text(
-                                    "Edit it in the 2DA editor. The hak's Save writes it.",
+                                    "Edit this 2DA and save the hak to write your changes",
                                 )
                                 .clicked()
                         {
@@ -2470,24 +2450,31 @@ pub(crate) fn adding_window(app: &mut Moonglow, ctx: &egui::Context) {
     // (And the files an extraction would write over, the other way.)
     extracting_window(app, ctx);
     let Some(i) = app.haks.iter().position(|d| d.adding.is_some()) else { return };
-    let adding = app.haks[i].adding.clone().expect("found");
+    let adding = app.haks[i].adding.as_ref().expect("found");
     let title = app.haks[i].title();
     let (n, all) = (adding.replaced.len(), adding.files.len());
     let said =
         format!("{} already has {n} of the {all} files chosen:", title.trim_end_matches(" *"));
-    let files: Vec<_> = (adding.replaced.iter())
-        .map(|(path, key)| (key.to_string(), Some(path.display().to_string())))
-        .collect();
-    let tips = [
-        "Add all the files: these take the place of the hak's",
-        "Add the other files and leave the hak's as they are",
-    ];
     use crate::widgets::Already;
-    let there = &mut app.settings.files_there;
-    let Some(answer) = crate::widgets::files_already(ctx, there, "Hak", &said, &files, tips) else {
+    let Some(answer) = crate::widgets::files_already(
+        ctx,
+        &mut app.settings.files_there,
+        "Hak",
+        &said,
+        n,
+        |i| {
+            let (path, key) = &adding.replaced[i];
+            (key.to_string(), Some(path.display().to_string()))
+        },
+        [
+            "Replace the listed hak resources and add the rest",
+            "Skip existing hak resources and add the rest",
+        ],
+    ) else {
         return;
     };
-    app.haks[i].adding = None;
+    let adding = app.haks[i].adding.take().expect("found");
+
     let replace = match answer {
         Already::Replace => true,
         Already::Skip => false,
@@ -2496,7 +2483,7 @@ pub(crate) fn adding_window(app: &mut Moonglow, ctx: &egui::Context) {
     let files: Vec<PathBuf> = if replace {
         adding.files
     } else {
-        let skip: Vec<&PathBuf> = adding.replaced.iter().map(|(p, _)| p).collect();
+        let skip: std::collections::HashSet<_> = adding.replaced.iter().map(|(p, _)| p).collect();
         adding.files.into_iter().filter(|f| !skip.contains(&f)).collect()
     };
     let added = app.haks[i].hak.add_files(&files);
