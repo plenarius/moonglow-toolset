@@ -2825,7 +2825,7 @@ dependencies = [
 
 [[package]]
 name = "mg"
-version = "5.34.0-layonara.1"
+version = "5.35.0-layonara.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3056,8 +3056,10 @@ dependencies = [
  "rars",
  "rayon",
  "regex-lite",
+ "same-file",
  "serde_json",
  "sevenz-rust2",
+ "tempfile",
  "thiserror 2.0.21",
  "toml",
  "toml_edit",
@@ -3465,7 +3467,7 @@ dependencies = [
 
 [[package]]
 name = "moonglow"
-version = "5.34.0-layonara.1"
+version = "5.35.0-layonara.1"
 dependencies = [
  "eframe",
  "egui",

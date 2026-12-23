@@ -287,7 +287,7 @@ fn combat_section(f: &Form<'_>, ui: &mut Ui) {
     });
     if !c.taken_off.is_empty() {
         ui.label(format!("Taken off in the game: {}", c.taken_off.join(", ")))
-            .on_hover_text("The creature may not wear them, so the numbers leave them out.");
+            .on_hover_text("Combat statistics exclude items the creature cannot wear");
     }
     ui.weak(
         "Calculated from the creature and its items. A server's scripts, hooks and NWNX may \
@@ -319,8 +319,7 @@ fn calculated_label(f: &Form<'_>, ui: &mut Ui) {
         ui.label("");
         return;
     };
-    ui.label(c.calculated_text())
-        .on_hover_text("The rating before it is rounded and the adjustment is added.");
+    ui.label(c.calculated_text()).on_hover_text("Challenge rating before rounding and adjustment");
 }
 
 /// The Basic page's sections, in order (the Creature board's): down the
@@ -1000,7 +999,7 @@ fn classes(f: &mut Form<'_>, ui: &mut Ui) {
         }
         if ui
             .add_enabled(!f.several(), egui::Button::new("Levelup Wizard…"))
-            .on_hover_text("Level the creature up by its classes' packages")
+            .on_hover_text("Level up using the packages for this creature's classes")
             .on_disabled_hover_text("It levels one creature up at a time")
             .clicked()
         {
@@ -1680,23 +1679,39 @@ fn sound_set(f: &mut Form<'_>, ui: &mut Ui) {
 fn sound_set_choice(
     f: &mut Form<'_>,
     ui: &mut Ui,
-    sounds: &[Choice],
+    sounds: &std::sync::Arc<Vec<Choice>>,
     gender: Option<i64>,
     kind: Option<i64>,
 ) {
-    let current = f.root.integer("SoundSetFile").unwrap_or(-1);
-    let table = f.app.game.as_deref().and_then(|g| g.table("soundset").ok());
-    let shown: Vec<_> = sounds
-        .iter()
-        .filter(|c| {
-            let col = |l: &str| table.as_ref().and_then(|t| t.get_int(c.row, l)).map(i64::from);
-            c.row as i64 == current
-                || (gender.is_none_or(|g| col("GENDER") == Some(g))
-                    && kind.is_none_or(|k| col("TYPE") == Some(k)))
-        })
-        .cloned()
-        .collect();
-    f.choice(ui, "Sound set", "SoundSetFile", &shown, FieldType::Word);
+    if gender.is_none() && kind.is_none() {
+        f.choice(ui, "Sound set", "SoundSetFile", sounds, FieldType::Word);
+    } else {
+        let current = f.root.integer("SoundSetFile").unwrap_or(-1);
+        let shown: std::sync::Arc<Vec<Choice>> = super::kept_for(
+            ui.ctx(),
+            f.id("utc-soundset-shown"),
+            sounds,
+            &(f.app.load_order, gender, kind, current),
+            || {
+                let table = f.app.game.as_deref().and_then(|g| g.table("soundset").ok());
+                std::sync::Arc::new(
+                    sounds
+                        .iter()
+                        .filter(|c| {
+                            let col = |l: &str| {
+                                table.as_ref().and_then(|t| t.get_int(c.row, l)).map(i64::from)
+                            };
+                            c.row as i64 == current
+                                || (gender.is_none_or(|g| col("GENDER") == Some(g))
+                                    && kind.is_none_or(|k| col("TYPE") == Some(k)))
+                        })
+                        .cloned()
+                        .collect(),
+                )
+            },
+        );
+        f.choice(ui, "Sound set", "SoundSetFile", &shown, FieldType::Word);
+    }
     // Aurora's sound set list plays a sample when clicked.
     let set = f.root.integer("SoundSetFile").unwrap_or(-1);
     let tip = "Play a sample of the sound set";

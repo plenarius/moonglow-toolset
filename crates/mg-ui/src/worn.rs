@@ -58,13 +58,13 @@ pub(crate) fn body_lists(
             .hover_text(hover)
             .show(ui)
     };
-    let hover = "The race whose body armor and cloaks are shown on";
+    let hover = "Choose the race that models armor and cloaks";
     if let Some(row) = list(ui, "Race", &bodies, i64::from(now.appearance), hover) {
         *race = u16::try_from(row).ok().filter(|r| *r != HUMAN);
     }
     let phenotypes = game.body_phenotypes(now.appearance, female);
     if phenotypes.len() > 1 {
-        let hover = "The phenotype of that body";
+        let hover = "Body phenotype";
         if let Some(row) = list(ui, "Phenotype", &phenotypes, i64::from(now.phenotype), hover) {
             *phenotype = u8::try_from(row).unwrap_or(0);
         }

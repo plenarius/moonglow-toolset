@@ -163,11 +163,9 @@ fn illumination(f: &mut Form<'_>, ui: &mut Ui) {
     let r = if let Some(tip) = &shown.tip {
         r.on_hover_text(tip)
     } else if lit {
-        r.on_hover_text(
-            "Whether the placeable's light (placeables.2da LightColor) is on when the game loads it",
-        )
+        r.on_hover_text("Turn on the placeable's light at load time (placeables.2da LightColor)")
     } else {
-        r.on_hover_text("Its appearance has no light, so this is kept for when its row gains one")
+        r.on_hover_text("Keep this setting for an appearance with a light")
     };
     if r.changed() {
         f.set_int(&shown.name, LIGHT_STATE, i64::from(on), FieldType::Byte);
@@ -207,6 +205,7 @@ fn contents(f: &mut Form<'_>, ui: &mut Ui) {
         }
         let ctx = ui.ctx().clone();
         let copied = f.app.item_clip.len();
+        let game = f.app.game.clone();
         let mut row = |_: usize, it: &Struct| (f.entry_icon(&ctx, it), f.entry_name(it, &names));
         let look = inventory::ItemLook {
             row: &mut row,
@@ -216,6 +215,7 @@ fn contents(f: &mut Form<'_>, ui: &mut Ui) {
             equip: false,
             copied,
             palette: &names,
+            game: game.as_deref(),
         };
         let mut out = inventory::item_list(ui, key, &base, items, look);
         // Pasted, dragged from the palette, or dragged out of another

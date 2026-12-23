@@ -461,18 +461,18 @@ pub(crate) fn windows(app: &mut Moonglow, ui: &mut Ui) {
     use crate::widgets::{Already, NameWindow, Named};
     // Import…'s question: windows whose resources the module has.
     if let Some(windows) = &app.nui_import {
-        let taken: Vec<(String, Option<String>)> = (windows.iter())
-            .flat_map(|w| w.taken.iter().map(|k| (k.to_string(), Some(w.from.clone()))))
-            .collect();
+        let taken: Vec<_> =
+            windows.iter().flat_map(|w| w.taken.iter().map(|k| (k, &w.from))).collect();
         let answer = crate::widgets::files_already(
             ui.ctx(),
             &mut app.settings.files_there,
             "Module",
-            "The module has these already, otherwise than the files imported:",
-            &taken,
+            "These resources differ from the copies in the module:",
+            taken.len(),
+            |i| (taken[i].0.to_string(), Some(taken[i].1.clone())),
             [
-                "Imports every window, replacing these",
-                "Imports only the windows the module doesn't have",
+                "Replace the listed resources and import all windows",
+                "Import only windows with no conflicts",
             ],
         );
         if let Some(answer) = answer {
@@ -687,15 +687,9 @@ fn build(app: &mut Moonglow, name: &str, export: bool) {
     // compiled in their older saved state.
     for suffix in ["_e", "_o"] {
         if let Some(key) = ResKey::parse(&format!("{name}{suffix}"), ResType::NSS)
-            && let Some(buf) = app.scripts.get_mut(&key).filter(|b| b.is_dirty())
+            && !app.store_scripts(&[key])
         {
-            let data = Some(buf.mark_saved());
-            if let Err(e) = app
-                .apply(Command::new(format!("Edit {key}"), vec![Edit::SetResource { key, data }]))
-            {
-                app.log.error(e.to_string());
-                return;
-            }
+            return;
         }
     }
     let unsaved: Vec<String> =
@@ -1708,7 +1702,7 @@ fn header(
     };
     let build_tip = match checked.errors {
         0 => "Build & Compile: check the opener include and compile the event script".to_string(),
-        n => format!("Fix the {} first: Checks shows them", count(n, "error")),
+        n => format!("Fix the {} shown in Checks first", count(n, "error")),
     };
     let mut interact = state.preview_interactive;
     // The View popover: how the canvas shows the window, each as its old
@@ -1750,16 +1744,13 @@ fn header(
         .separator()
         .check(
             PopCheck::new(&mut resources, "Resources")
-                .tip("Where each picture and font came from, and what was not found"),
+                .tip("Show sources and missing files for pictures and fonts"),
         )
-        .check(
-            PopCheck::new(&mut clean, "Clean view")
-                .tip("The window alone, without the editor's guides"),
-        )
+        .check(PopCheck::new(&mut clean, "Clean view").tip("Show the window without editor guides"))
         .separator()
         .check(
             PopCheck::new(&mut on_screen, "Preview on screen")
-                .tip("The window on a screen of the size chosen: drag its title to place it"),
+                .tip("Preview at this screen size (drag the title to move)"),
         )
         .custom(|ui| {
             let sizes =
@@ -1798,17 +1789,17 @@ fn header(
         )
         .left(
             Item::icon(Icon::Export, EXPORT)
-                .tip("Export…: build the window, then export it with its settings and scripts"),
+                .tip("Export…: build and export the window, settings, and scripts"),
         )
         .left(
             Item::button(Icon::Import, IMPORT)
                 .in_more()
-                .tip("Bring NUI windows into the module from .jui files or ERF and zip archives"),
+                .tip("Import NUI windows from .jui files or ERF or zip archives"),
         )
         .left(
             Item::button(Icon::Help, HOW_TO_OPEN)
                 .in_more()
-                .tip("What to write in a script of yours to open the window"),
+                .tip("Show script code to open this window"),
         )
         .right(
             Item::toggle(Some(Icon::Play), INTERACT, &mut interact)
@@ -1822,7 +1813,7 @@ fn header(
         )
         .right(
             Item::popover(None, view)
-                .tip("Layout, UI scale, state, zoom, resources, clean view and screen"),
+                .tip("Adjust layout, scale, state, zoom, resources, clean view, and screen"),
         );
     let out =
         crate::widgets::header_with_ok_cancel(ui, header, None, crate::blueprint::OK_CANCEL_TIPS);
@@ -2682,7 +2673,7 @@ fn title_bar(ui: &mut Ui, obj: &mut serde_json::Map<String, Value>, s: &mut Sett
     let mut shown = obj.get("title") != Some(&json!(false));
     if ui
         .check_box(&mut shown, "Title bar")
-        .on_hover_text("Without it the window has no title, close or collapse button")
+        .on_hover_text("Without a title bar, close and collapse buttons disappear")
         .changed()
     {
         const BAR: [&str; 3] = ["title", "closable", "collapsed"];
@@ -3051,9 +3042,9 @@ fn property(
                 more(ui, key, ty, &label, value, s, remove);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let tip = match s.bindings.contains_key(&name) {
-                        true => "Its bind: click to change it or take it off in Property Binding",
+                        true => "Open Property Binding to change or remove this bind",
                         false => {
-                            "There is no such bind: click to choose another in Property Binding"
+                            "Choose another bind in Property Binding to replace the missing one"
                         }
                     };
                     // (Named by its own words, "Bound to NAME": egui 0.37's
@@ -3132,10 +3123,12 @@ fn property(
 /// each).
 fn property_tip(key: &str) -> Option<&'static str> {
     Some(match key {
-        "disabled_tooltip" => "Shown on hover while the control is disabled, as why it is off",
-        "size_constraint" => "The window's least and greatest size: 0 leaves a limit open",
+        "disabled_tooltip" => {
+            "Show this explanation when the pointer hovers over the disabled control"
+        }
+        "size_constraint" => "Set minimum and maximum window size (0 for no limit)",
         "edge_constraint" => "How far the window keeps from the screen's edges",
-        "geometry" => "Where the window opens and its size (-1 centers it)",
+        "geometry" => "Set window position and size (-1 centers it)",
         _ => return None,
     })
 }

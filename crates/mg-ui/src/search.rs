@@ -782,7 +782,7 @@ fn row_picker_in<'c>(
         }
         let mut n = row.unwrap_or(0);
         ui.add_enabled(on, egui::DragValue::new(&mut n).range(0..=65535))
-            .on_hover_text("The row's number (the game's data isn't loaded to name it)");
+            .on_hover_text("Load game data to see the name for this row");
         *row = on.then_some(n);
         return;
     }
@@ -906,8 +906,9 @@ fn condition_ui(ui: &mut Ui, c: &mut Condition, game: Option<&GameData>, salt: &
             row_picker(ui, &id("row"), &listed(game, &table), &mut c.row, None);
             ui.end_row();
             if c.kind == Kind::Spell {
-                crate::widgets::field_label(ui, "As class")
-                    .on_hover_text("Creatures that know or have memorized it as this class");
+                crate::widgets::field_label(ui, "As class").on_hover_text(
+                    "Find creatures that know or memorized this spell as the chosen class",
+                );
                 let classes = Search::Class(0).table().expect("the classes' table");
                 row_picker(
                     ui,
@@ -929,10 +930,10 @@ fn condition_ui(ui: &mut Ui, c: &mut Condition, game: Option<&GameData>, salt: &
                 ui.horizontal(|ui| {
                     let (from, to) = &mut c.levels;
                     ui.add(egui::DragValue::new(from).range(1..=TOP_LEVEL))
-                        .on_hover_text("The fewest levels in the class");
+                        .on_hover_text("Minimum levels in this class");
                     ui.label("to");
                     ui.add(egui::DragValue::new(to).range(1..=TOP_LEVEL))
-                        .on_hover_text("The most levels in the class");
+                        .on_hover_text("Maximum levels in this class");
                     *to = (*to).max(*from);
                 });
                 ui.end_row();
@@ -951,9 +952,8 @@ fn condition_ui(ui: &mut Ui, c: &mut Condition, game: Option<&GameData>, salt: &
             ui.horizontal(|ui| {
                 let hint = if c.number { "e.g. 103, 1.5 or 5..10" } else { "text it contains" };
                 find |= text(ui, &mut c.value, hint);
-                ui.check_box(&mut c.number, "Number").on_hover_text(
-                    "Number fields holding this number (103, 1.5) or in a range (5..10)",
-                );
+                ui.check_box(&mut c.number, "Number")
+                    .on_hover_text("Match a number (103, 1.5) or range (5..10)");
             });
             ui.end_row();
         }
@@ -988,13 +988,13 @@ fn search_ui(ui: &mut Ui, d: &mut AdvancedSearch, game: Option<&GameData>) -> bo
             let (label, hover) = match (c.not, d.any) {
                 (true, _) => (
                     "Not",
-                    "Objects that don't hold this (nor hold, nor are held by, one that does)",
+                    "Exclude objects matching this filter, including matches in containers or contents",
                 ),
                 (false, true) => {
-                    ("Or", "Objects that hold this instead (each found where it is found)")
+                    ("Or", "Also include objects that match this condition")
                 }
                 (false, false) => {
-                    ("And", "Objects that hold this too (or hold, or are held by, one that does)")
+                    ("And", "Also require this match on the object, its container, or its contents")
                 }
             };
             crate::widgets::field_label(ui, label).on_hover_text(hover);
@@ -1029,7 +1029,7 @@ fn search_ui(ui: &mut Ui, d: &mut AdvancedSearch, game: Option<&GameData>) -> bo
                 .width(260.0)
                 .show(ui, &mut d.any, &[false, true], meeting)
                 .on_hover_text(
-                    "All: objects every condition finds. Any: objects any condition finds.",
+                    "Match all conditions or at least one",
                 );
             ui.end_row();
         }
@@ -1060,7 +1060,7 @@ fn search_ui(ui: &mut Ui, d: &mut AdvancedSearch, game: Option<&GameData>) -> bo
         ui.end_row();
         ui.label("");
         ui.check_box(&mut d.regex, "Regular expressions").on_hover_text(
-            "Names and texts are regular expressions, found anywhere unless anchored (^kz_)",
+            "Match regular expressions anywhere in names and text unless anchored (^kz_)",
         );
         ui.end_row();
         ui.label("");
@@ -1221,7 +1221,7 @@ fn act_ui(ui: &mut Ui, d: &mut AdvancedSearch, n: usize, game: Option<&GameData>
                 if a.act == Act::AddClass {
                     crate::widgets::field_label(ui, "Level");
                     ui.add(egui::DragValue::new(&mut a.entry.levels.0).range(1..=TOP_LEVEL))
-                        .on_hover_text("The class's level on each creature it is added to");
+                        .on_hover_text("Set the class level for each creature");
                     ui.end_row();
                 }
             }
@@ -1261,7 +1261,7 @@ fn act_ui(ui: &mut Ui, d: &mut AdvancedSearch, n: usize, game: Option<&GameData>
         let button = egui::Button::new(format!("Change {n} Found"));
         go = ui
             .add_enabled(ok.is_ok() && n > 0, button)
-            .on_hover_text("In one step, undone as one")
+            .on_hover_text("Undo all changes in one step")
             .clicked();
         if let Err(why) = &ok {
             ui.weak(why);
@@ -1334,9 +1334,8 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
     let (mut find, mut go, mut change) = (false, None, false);
     let game = app.game.clone();
     ui.weak(
-        "The module's blueprints, placed objects (and the items they hold), areas and \
-         conversations, by what they hold; and, checked below, the haks' and the game's \
-         blueprints.",
+        "Search blueprints, placed objects, their inventories, areas, and conversations. You can \
+         include blueprints from haks and the game.",
     );
     if game.is_none() {
         ui.weak("The game's data isn't loaded: choose rows by number.");
@@ -1466,9 +1465,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
                                     areas.len(),
                                     if areas.len() == 1 { "Area" } else { "Areas" }
                                 ))
-                                .on_hover_text(
-                                    "Edit Areas Together with the areas of the checked results",
-                                )
+                                .on_hover_text("Open Edit Areas Together for the checked results")
                                 .clicked()
                         {
                             choose_areas = Some((*areas).clone());
@@ -1533,7 +1530,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
                             });
                             if h.layer.is_some() {
                                 tick.on_disabled_hover_text(
-                                    "Read-only: the module has no copy of it",
+                                    "Read-only because the module has no copy",
                                 );
                             }
                             if r.clicked() {
@@ -1667,8 +1664,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
 }
 
 /// Add where missing's tip.
-pub const ADD_TIP: &str = "Also gives the field to those without it, where their kind of object \
-     has it, instead of the game's default";
+pub const ADD_TIP: &str = "Set this value on objects that support the field but use its default";
 
 /// Skill's "At least" field's suffix: " rank" for one, " ranks" else.
 fn rank_suffix(n: u8) -> &'static str {

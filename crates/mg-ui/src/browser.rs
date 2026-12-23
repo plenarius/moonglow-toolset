@@ -300,8 +300,8 @@ fn export_tip(header: &Header) -> String {
     match header.found {
         0 => "Nothing is listed to export".into(),
         _ if !header.narrowed => "Narrow the list to export it".into(),
-        1 => "Write the 1 listed resource into a folder as a file".into(),
-        n => format!("Write the {n} listed resources into a folder as files"),
+        1 => "Export 1 resource to a folder".into(),
+        n => format!("Export {n} listed resources to a folder"),
     }
 }
 
@@ -710,13 +710,11 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, pane: egui::Rect) {
             browser.reveal = true;
             give_keys(ui.ctx(), Keys::Browser);
         }
-        ui.check_box(&mut browser.show_copies, "Overridden copies").on_hover_text(
-            "Also list each resource's copies lower in the load order, which it overrides",
-        );
+        ui.check_box(&mut browser.show_copies, "Overridden copies")
+            .on_hover_text("Show copies that this resource overrides in the load order");
         if browser.shown_has_mdl {
-            ui.check_box(&mut browser.models_as_text, "Models as text").on_hover_text(
-                "Export as Files writes compiled models as the text they compile from",
-            );
+            ui.check_box(&mut browser.models_as_text, "Models as text")
+                .on_hover_text("Export compiled models as source text with Export as Files");
         }
         // (The resources, the copies the game reads; and the copies they
         // override, listed under them. Cut short at the dock's width, the
@@ -870,7 +868,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, pane: egui::Rect) {
                             if !game_talk
                                 && ui
                                     .button("Save As…")
-                                    .on_hover_text("As a file, as it is")
+                                    .on_hover_text("Save a copy of the original resource")
                                     .clicked()
                             {
                                 actions.push(Action::SaveResource(
@@ -881,7 +879,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, pane: egui::Rect) {
                             if k.restype == ResType::MDL
                                 && ui
                                     .button("Save as Text…")
-                                    .on_hover_text("A compiled model as the text it compiles from")
+                                    .on_hover_text("Export a compiled model as source text")
                                     .clicked()
                             {
                                 actions.push(Action::SaveModelText(
@@ -973,7 +971,7 @@ pub(crate) fn table_homes(app: &Moonglow, ui: &mut Ui, key: ResKey) -> Option<Ed
         } else if app.ws.is_some()
             && ui
                 .button("A Copy in the Module")
-                .on_hover_text("The module's own table from then on, over the haks'")
+                .on_hover_text("Use the module copy of this table over the haks")
                 .clicked()
         {
             out = Some(EditTable::Copy(Home::Module));
@@ -983,8 +981,8 @@ pub(crate) fn table_homes(app: &Moonglow, ui: &mut Ui, key: ResKey) -> Option<Ed
         for (name, path) in haks_with(app, key) {
             let open = app.haks.iter().any(|d| d.hak.path.as_deref() == Some(&path));
             let tip = match open {
-                true => "Saves the table into the hak. The hak's Save writes its file.",
-                false => "Opens the hak in the hak editor and saves the table into it",
+                true => "Edit the table here and save the hak to write it",
+                false => "Open the hak editor and save the table in the hak",
             };
             if ui.button(format!("The Table of {name}.hak")).on_hover_text(tip).clicked() {
                 out = Some(EditTable::InHak(path));
@@ -1187,34 +1185,26 @@ fn check_destination(path: &std::path::Path, folder: bool) -> Result<bool, Strin
 }
 
 impl ExportFile {
+    // Check the entire group up front, then each name again at the write.
+    fn check_staging(&self) -> Result<(), String> {
+        if self.existed {
+            let tmp = self.path.with_added_extension("moonglow-tmp");
+            if check_destination(&tmp, false)? {
+                return Err(format!("Temporary file {} already exists", tmp.display()));
+            }
+        }
+        Ok(())
+    }
+
     fn write(&self, data: &[u8]) -> std::io::Result<()> {
-        use std::io::Write;
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
             if self.copy {
                 check_destination(parent, true).map_err(std::io::Error::other)?;
             }
         }
-        // Only the existing destination was approved for replacement.
-        // Use the same sibling as mg_module's replace, but create it
-        // exclusively. A late arrival at either new path must survive.
-        let tmp;
-        let path = if self.existed {
-            tmp = self.path.with_added_extension("moonglow-tmp");
-            &tmp
-        } else {
-            &self.path
-        };
-        let mut new = std::fs::File::create_new(path)?;
-        let mut result = new.write_all(data);
-        drop(new);
-        if self.existed && result.is_ok() {
-            result = std::fs::rename(path, &self.path);
-        }
-        if result.is_err() {
-            let _ = std::fs::remove_file(path);
-        }
-        result
+        self.check_staging().map_err(std::io::Error::other)?;
+        mg_module::write_export_file(&self.path, data, self.existed)
     }
 }
 
@@ -1232,24 +1222,25 @@ pub(crate) struct Exporting {
 /// before it is answered).
 pub(crate) fn exporting_window(app: &mut Moonglow, ctx: &egui::Context) {
     let Some(exporting) = &app.browser.exporting else { return };
-    let files: Vec<_> = exporting
-        .files
-        .iter()
-        .filter(|f| f.existed)
-        .map(|f| (f.key.to_string(), f.copy.then(|| format!("as {} has it", f.layer))))
-        .collect();
+    let files: Vec<_> = exporting.files.iter().filter(|f| f.existed).collect();
     let (n, all) = (files.len(), exporting.files.len());
     let said = format!("{} already has {n} of the {all} files:", exporting.dir.display());
-    let tips = [
-        "Write all the files: these take the place of the folder's",
-        "Write the other files and leave the folder's as they are",
-    ];
     use crate::widgets::Already;
-    let there = &mut app.settings.files_there;
-    let Some(answer) = crate::widgets::files_already(ctx, there, "Folder", &said, &files, tips)
-    else {
+    let Some(answer) = crate::widgets::files_already(
+        ctx,
+        &mut app.settings.files_there,
+        "Folder",
+        &said,
+        n,
+        |i| {
+            let f = files[i];
+            (f.key.to_string(), f.copy.then(|| format!("From {}", f.layer)))
+        },
+        crate::widgets::FOLDER_TIPS,
+    ) else {
         return;
     };
+
     let Some(exporting) = app.browser.exporting.take() else { return };
     match answer {
         Already::Replace => export_as_job(app, exporting, false),
@@ -1261,6 +1252,7 @@ pub(crate) fn exporting_window(app: &mut Moonglow, ctx: &egui::Context) {
 /// What an Export as Files wrote.
 #[derive(Debug, Default)]
 struct Exported {
+    stopped: bool,
     written: usize,
     as_text: usize,
     copies: usize,
@@ -1277,7 +1269,7 @@ fn export_as_job(app: &mut Moonglow, exporting: Exporting, skip: bool) {
         app.log.error("The load order changed. Select the files again in Resources.");
         return;
     }
-    app.start_job_anywhere(
+    app.start_job_to_its_end(
         "Export as Files",
         move |cx| {
             let mut out = Exported::default();
@@ -1289,24 +1281,18 @@ fn export_as_job(app: &mut Moonglow, exporting: Exporting, skip: bool) {
             // Starting a job refreshes the module layer. Never fall back
             // to a different copy if one of the listed sources went away.
             for f in &files {
+                if cx.progress.cancelled() {
+                    out.stopped = true;
+                    return out;
+                }
                 if skip && f.existed {
                     continue;
                 }
-                if f.existed {
-                    let tmp = f.path.with_added_extension("moonglow-tmp");
-                    match check_destination(&tmp, false) {
-                        Ok(false) => {}
-                        Ok(true) => {
-                            out.failed =
-                                Some(format!("Temporary file {} already exists", tmp.display()));
-                            return out;
-                        }
-                        Err(e) => {
-                            out.failed = Some(e);
-                            return out;
-                        }
-                    }
+                if let Err(e) = f.check_staging() {
+                    out.failed = Some(e);
+                    return out;
                 }
+
                 if rm.layers().get(f.source).is_none_or(|l| l.label != *f.layer)
                     || !rm.contains_in(f.source, &f.key)
                 {
@@ -1316,6 +1302,7 @@ fn export_as_job(app: &mut Moonglow, exporting: Exporting, skip: bool) {
             }
             for (at, f) in files.iter().enumerate() {
                 if cx.progress.cancelled() {
+                    out.stopped = true;
                     break;
                 }
                 cx.progress.step(at, files.len());
@@ -1352,7 +1339,8 @@ fn export_as_job(app: &mut Moonglow, exporting: Exporting, skip: bool) {
                 n => format!(", {n} overridden copies in folders of their layers"),
             };
             let n = out.written;
-            app.log.info(format!("Exported {n} resources to {}{models}{copies}", to.display()));
+            let what = if out.stopped { "Export canceled after writing" } else { "Exported" };
+            app.log.info(format!("{what} {n} resources to {}{models}{copies}", to.display()));
             if let Some(e) = out.failed {
                 app.log.error(format!("{e} (the rest were not written)"));
             }
@@ -2261,12 +2249,12 @@ fn find_bar(ui: &mut Ui, id: egui::Id, find: &mut TextFind, keys: &crate::keys::
             find.field_had = r.has_focus() || forward.is_some();
             let previous = mg_uikit::IconButton::new(mg_uikit::Icon::ChevronUp, "Find Previous");
             let b = ui.add(previous.icon_only(true));
-            if b.on_hover_text(tip("The previous match", "Shift+F3")).clicked() {
+            if b.on_hover_text(tip("Go to the previous match", "Shift+F3")).clicked() {
                 forward = Some(false);
             }
             let next = mg_uikit::IconButton::new(mg_uikit::Icon::ChevronDown, "Find Next");
             let b = ui.add(next.icon_only(true));
-            if b.on_hover_text(tip("The next match", &next_keys)).clicked() {
+            if b.on_hover_text(tip("Go to the next match", &next_keys)).clicked() {
                 forward = Some(true);
             }
             ui.check_box(&mut find.options.match_case, "Match Case");
@@ -2839,9 +2827,9 @@ fn resource_header(
         (false, _) => format!("Open a module to copy {key} into it"),
         (true, true) => format!("The module has its own {key}"),
         (true, false) if no_file => {
-            "A module kept as files cannot hold this kind, which has no file extension".to_string()
+            "Folder modules cannot store this resource without a file extension".to_string()
         }
-        (true, false) => "Put a copy in the module, where it can be edited".to_string(),
+        (true, false) => "Copy into the module for editing".to_string(),
     };
     let can_copy = has_module && !in_module && !no_file;
     let table = std::cell::RefCell::new(None);
@@ -2857,8 +2845,8 @@ fn resource_header(
     // (Always in More: a check row, the viewer shown while it is off.)
     if let Some((name, on)) = bytes {
         let tip = match name {
-            crate::viewers::SHOW_TEXT => "Show the model's text in place of its drawing",
-            _ => "Show its first bytes in place of it",
+            crate::viewers::SHOW_TEXT => "Show the model's source text",
+            _ => "Show the first bytes of the resource",
         };
         h = h.right(Item::toggle(None, name, on).tip(tip).in_more());
     }
@@ -2877,14 +2865,13 @@ fn resource_header(
                         haks_with(app, key).into_iter().find(|(n, _)| n == name)
                 {
                     let words = format!("Edit in {name}.hak");
-                    let tip =
-                        "Opens the hak in the hak editor if needed, and saves the table into it";
+                    let tip = "Open the hak editor and save the table in the hak";
                     *table.borrow_mut() = None;
                     h = h.right(Item::words(words.clone()).tip(tip));
                     let out_name = words;
                     let out = h
                         .right(Item::words("Copy to Module").enabled(can_copy).tip(copy_tip))
-                        .right(Item::words("Save As…").tip("Save the resource to a file, as it is"))
+                        .right(Item::words("Save As…").tip("Save a copy of the original resource"))
                         .show(ui);
                     let edit = out.clicked(&out_name).then_some(EditTable::InHak(path));
                     return (out.clicked("Copy to Module"), out.clicked("Save As…"), edit);
@@ -2894,7 +2881,7 @@ fn resource_header(
     }
     let out = h
         .right(Item::words("Copy to Module").enabled(can_copy).tip(copy_tip))
-        .right(Item::words("Save As…").tip("Save the resource to a file, as it is"))
+        .right(Item::words("Save As…").tip("Save a copy of the original resource"))
         .show(ui);
     let table = table.into_inner();
     (out.clicked("Copy to Module"), out.clicked("Save As…"), table)
@@ -3014,7 +3001,7 @@ pub(crate) fn two_da(
     let layered = l.copies.len() > 1;
     ui.horizontal(|ui| {
         ui.check_box(&mut browser.raw_strrefs, "StrRefs as numbers")
-            .on_hover_text("Show StrRef columns as numbers, not their text");
+            .on_hover_text("Show StrRef numbers instead of text");
         if layered {
             let label = |i: Option<usize>| match i {
                 None => "All rows".to_string(),

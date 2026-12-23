@@ -174,20 +174,13 @@ pub(crate) fn string(app: &mut Moonglow, ui: &mut Ui, editor: Option<&Tab>) {
         crate::side_doc::note_pointer(app, ui, &Tab::TalkTable);
     }
     let focus = begin_panel(app, ui, crate::palette_view::Keys::TalkString);
-    // (Read-only: where it is kept, and where Moonglow edits tables.)
+    // Explain why the table is read-only.
     let why = match which {
-        Which::Game => Some(
-            "Read-only: the game's own talk table. Moonglow edits tables in the user folder's \
-             tlk and in the module."
-                .to_string(),
-        ),
+        Which::Game => Some("The game's talk table is read-only".to_string()),
         Which::Module => app.talk.as_ref().filter(|t| !t.editable()).map(|t| {
             let source = t.feminine.iter().map(|(s, _)| s).find(|s| !s.writable());
             let source = source.filter(|_| t.source.writable()).unwrap_or(&t.source);
-            format!(
-                "Read-only: this table is in {source}: change it where that is built (Moonglow \
-                 edits tables in the user folder's tlk and in the module)."
-            )
+            format!("This table is read-only here because it comes from {source}")
         }),
     };
     let scroll =
@@ -544,14 +537,14 @@ pub(crate) fn references(app: &mut Moonglow, ui: &mut Ui, editor: Option<&Tab>) 
             };
             let strref = which.strref(row);
             if !has_module {
-                note(ui, "Open a module: what names the line is found in it and its haks.");
+                note(ui, "Open a module to find uses of this line in the module and its haks.");
                 return;
             }
             let looking = v.looking.as_ref().is_some_and(|l| l.row == row);
             let found = v.references.as_ref().filter(|r| r.0 == row);
             if found.is_none() || looking {
                 let button = mg_uikit::KitButton::new(Some(Icon::References), format!("Find References to Line {strref}"))
-                    .tip("Where the module's blueprints, areas, conversations, scripts and 2DAs name this line");
+                    .tip("Find references in module blueprints, areas, conversations, scripts, and 2DAs");
                 let r = ui.add_enabled(!looking, button);
                 if focus {
                     r.request_focus();
@@ -678,8 +671,7 @@ pub(crate) fn file(app: &mut Moonglow, ui: &mut Ui, editor: Option<&Tab>) {
                             .width(ui.available_width().min(200.0))
                             .show(ui, &mut chosen, &paths, named)
                             .on_hover_text(
-                                "The project keeps this table in several languages. Save or undo \
-                                 changes to switch.",
+                                "Save or undo changes before switching this multilingual table's language",
                             );
                     });
                     language = (chosen != open).then_some(chosen);
@@ -747,9 +739,9 @@ fn module_s_table(app: &mut Moonglow, ui: &mut Ui, name: Option<String>, focus: 
         None => {
             note(
                 ui,
-                "This module has no talk table of its own. A talk table holds text that 2DAs, \
-                 conversations and scripts name by StrRef: needed for new classes, feats, spells \
-                 or items in haks.",
+                "This module has no talk table. Talk tables store text that 2DAs, conversations, \
+                 and scripts reference by StrRef. Use one for new classes, feats, spells, or \
+                 items in haks.",
             );
         }
         Some(n) => {
@@ -810,7 +802,7 @@ fn module_s_table(app: &mut Moonglow, ui: &mut Ui, name: Option<String>, focus: 
     });
     form_row(ui, "", false, |ui| {
         ui.add(egui::Checkbox::new(&mut v.new_feminine, "With a feminine table"))
-            .on_hover_text("For languages whose text differs for female characters");
+            .on_hover_text("Provide alternate text for female characters");
     });
     let exists_id = egui::Id::unique("talk-new-file-exists");
     let made_exists = made_in.as_ref().is_some_and(|f| {

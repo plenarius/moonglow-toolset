@@ -116,11 +116,7 @@ pub(super) fn from_disk(ui: &mut Ui) -> Option<String> {
     if picked.is_some() {
         super::mark_mutated(ui.ctx());
     }
-    if ui
-        .button("From Disk…")
-        .on_hover_text("Add a picture file to the module and use it")
-        .clicked()
-    {
+    if ui.button("From Disk…").on_hover_text("Import and use a picture in the module").clicked() {
         ui.ctx().data_mut(|d| d.insert_temp(asked(), Some(field)));
     }
     picked
@@ -271,7 +267,8 @@ const PICTURES_JOB: &str = "Add Pictures to Hak";
 /// changes; else, one step of its Undo, left for you to save there, which
 /// is said (and is not written: false).
 fn write_hak(app: &mut Moonglow, path: &Path, pictures: Vec<(ResKey, Source)>, then: Written) {
-    if let Some(doc) = app.haks.iter_mut().find(|d| d.hak.path.as_deref() == Some(path)) {
+    if let Some(i) = crate::hak_view::open_index(&app.haks, path) {
+        let doc = &mut app.haks[i];
         let (id, unsaved) = (doc.id, doc.hak.is_dirty());
         let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let added = match doc.hak.add_sources_as("Add pictures", pictures) {
@@ -378,7 +375,7 @@ fn use_hak(app: &mut Moonglow, path: PathBuf, then: Using) {
     }
     let tlk_dir = app.install.as_ref().and_then(|i| i.user_folder("tlk"));
     let tlk_dir = tlk_dir.unwrap_or_else(|| folder.with_file_name("tlk"));
-    app.start_job_anywhere(
+    app.start_module_job_to_its_end(
         "Copy Hak",
         move |cx| {
             let places =
@@ -519,7 +516,7 @@ pub(super) fn page(
         });
         if ui
             .button("Add Images from Disk…")
-            .on_hover_text("Into the module, named as their files")
+            .on_hover_text("Import pictures under their file names")
             .clicked()
         {
             for path in app.dialogs.open_files(FileKind::Images, None) {
@@ -586,10 +583,7 @@ pub(super) fn page(
                     !module_images.is_empty(),
                     egui::Button::new(format!("Move Module Images into {named}")),
                 )
-                .on_hover_text(
-                    "Move this window's pictures from the module into the hak. Undo brings them \
-                     back.",
-                )
+                .on_hover_text("Move the window's pictures into the hak (Undo restores them)")
                 .on_disabled_hover_text("None of this window's pictures is in the module")
                 .clicked()
                 && let Some(path) = chosen_hak(app, name, &state.images_hak)
@@ -615,7 +609,7 @@ pub(super) fn page(
                             }
                         };
                         use_hak(app, at, Box::new(made));
-                    } else if app.haks.iter().any(|d| d.hak.path.as_deref() == Some(at.as_path())) {
+                    } else if crate::hak_view::open_index(&app.haks, &at).is_some() {
                         app.log.info(
                             "The module keeps its pictures until the hak with them is saved: \
                              Move them again once it is",

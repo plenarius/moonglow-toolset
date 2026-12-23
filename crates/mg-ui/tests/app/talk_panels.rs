@@ -211,7 +211,7 @@ fn dialog_tlk_opens_read_only_and_numbered_by_its_strrefs() {
     header.get_by_label("Close");
     assert!(header.query_by_label("OK").is_none() && header.query_by_label("Cancel").is_none());
     choose(&mut h, Which::Game, 7);
-    h.get_by_label_contains("Read-only: the game's own talk table");
+    h.get_by_label_contains("The game's talk table is read-only");
     assert!(shows(&h, "Text", "Well met, traveler."), "its text shown");
     string_field(&h, "Text").click();
     settle(&mut h);
@@ -890,14 +890,12 @@ fn the_talk_header_holds_every_control_from_420_to_1600() {
             h.state_mut().settings.window_sizes.clear();
             show(&mut h, which);
             let tab = which;
-            let mut widths: Vec<f32> = (21..=80).rev().map(|n| n as f32 * 20.0).collect();
-            widths.extend([1399.0, 1400.0, 961.0, 962.0]);
             let mut top = true;
             let end_names: &[&str] = match which {
                 Which::Game => &["Close"],
                 Which::Module => &["OK", "Cancel"],
             };
-            for width in widths {
+            for width in HEADER_WIDTHS.into_iter().rev() {
                 h.set_size(egui::vec2(width, 800.0));
                 settle(&mut h);
                 let what = format!("{mode:?} {tab:?} {width}");
@@ -1341,7 +1339,7 @@ fn a_talk_table_without_a_module_has_its_panels_docked() {
     choose(&mut h, Which::Module, 3);
     assert_eq!(h.state().right_dock_shows(), Some(Panel::String));
     assert!(shows(&h, "Text", "The watch asks for line 3."), "its line in String");
-    h.get_by_label_contains("Open a module: what names the line is found in it");
+    h.get_by_label_contains("Open a module to find uses of this line");
     assert!(h.state().left_dock_rect().is_none(), "the Left Dock not drawn: no panel for it");
     // The game's table, and a module opened and closed beside it.
     h.state_mut().actions.push(mg_ui::Action::ShowGameTalk);

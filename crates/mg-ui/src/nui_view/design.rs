@@ -534,8 +534,7 @@ pub const BINDS_TABLE: &str = "Name, Initial Value, Watch";
 /// Delivery, what each does in its tip.
 pub(super) fn window_settings(ui: &mut Ui, s: &mut Settings) {
     ui.add_space(form::ROW_GAP);
-    let tip = "The ID NuiCreate gives the window and NuiFindWindow finds it by; empty, the \
-               window's name. The resource keeps its name";
+    let tip = "ID for NuiCreate and NuiFindWindow (blank uses the window name)";
     form::row(ui, "Custom window ID", Some(tip), |ui, lead| {
         let width = ui.available_width();
         // (One set is edited where it is, as every field of the form: set
@@ -565,14 +564,10 @@ pub(super) fn window_settings(ui: &mut Ui, s: &mut Settings) {
             }
         }
     });
-    ui.check_box(&mut s.from_resref, "Load JUI from the client by resource name").on_hover_text(
-        "The players' clients must have the JUI then (from a hak or NWSync). Off, the opener \
-         script sends the layout",
-    );
-    ui.check_box(&mut s.event_function, "Events go to the module's event script").on_hover_text(
-        "Build writes the event script as an include whose function the module's OnNuiEvent \
-         script calls",
-    );
+    ui.check_box(&mut s.from_resref, "Load JUI from the client by resource name")
+        .on_hover_text("Load the JUI from a client hak or NWSync instead of sending the layout");
+    ui.check_box(&mut s.event_function, "Events go to the module's event script")
+        .on_hover_text("Build an include for the module's OnNuiEvent script to call");
 }
 
 /// The Bindings panel's body (M4's U19, the NUI board's table): the binds as
@@ -752,7 +747,7 @@ pub(super) fn bindings_table(
         let check = egui::Rect::from_center_size(w.center(), egui::vec2(18.0, 18.0));
         let c = ui
             .put(check, egui::Checkbox::without_text(&mut on))
-            .on_hover_text("A handler runs when the event script's value of it changes");
+            .on_hover_text("Run a handler when its value changes in the event script");
         c.widget_info(|| {
             let said = format!("Watch {name}");
             egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &said)
@@ -807,7 +802,7 @@ pub(super) fn bindings_table(
         }
     }
     if names.is_empty() && used.is_empty() {
-        ui.weak("No binds yet: the plus makes one.");
+        ui.weak("Click + to add the first bind.");
     }
     window_settings(ui, s);
     // The bind chosen: its form (on the Bindings page, the page's).
@@ -883,7 +878,7 @@ fn bind(
         let label = widgets::field_label(ui, "Name");
         ui.add(mg_uikit::text_field(&mut to).desired_width(160.0))
             .labelled_by(label.id)
-            .on_hover_text("A new name for this bind");
+            .on_hover_text("New bind name");
         let taken = to != name && s.bindings.contains_key(&to);
         // (A new bind's name, by the rule the windows that make one have;
         // typed here with no spaces at either end, as the tooltip says.)
@@ -891,7 +886,7 @@ fn bind(
         let why_not = if taken {
             "Another bind has that name"
         } else {
-            "Type a new name: no spaces at either end, no + at the end"
+            "Enter a name without surrounding spaces or a final +"
         };
         if ui
             .add_enabled(to != name && plain && !taken, egui::Button::new("Rename"))
@@ -915,11 +910,9 @@ fn bind(
         ui.ctx().data_mut(|d| d.insert_temp(draft_id, to));
         if ui
             .add_enabled(!in_use, egui::Button::new("Delete"))
-            .on_disabled_hover_text(
-                "Properties use it (listed below): give them a constant value first",
-            )
+            .on_disabled_hover_text("Assign constant values to the listed properties first")
             .on_hover_text(
-                "Its handlers go too. Their code stays in the event script, commented out.",
+                "Remove handlers too, keeping their code as comments in the event script",
             )
             .clicked()
         {

@@ -531,8 +531,8 @@ fn cell_body(
     let Some((row, column)) = app.tables[at].selected else {
         note(
             ui,
-            "Click a cell to select it; double click, Enter or F2 to type in it; Delete \
-             empties it.",
+            "Click a cell to select it. Double-click or press Enter or F2 to edit. Delete clears \
+             the cell.",
         );
         return;
     };
@@ -560,7 +560,7 @@ fn cell_body(
             .font(egui::TextStyle::Monospace)
             .hint_text("****")
             .desired_width(ui.available_width());
-        ui.add(field).on_hover_text("The cell's value: Enter sets it, Escape lets it go")
+        ui.add(field).on_hover_text("Press Enter to set the cell or Escape to cancel")
     });
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Value"));
     let doc = &mut app.tables[at];
@@ -921,7 +921,7 @@ pub(crate) fn references(app: &mut Moonglow, ui: &mut Ui, editor: Option<&Tab>) 
                 return;
             };
             let button = mg_uikit::KitButton::new(Some(Icon::References), format!("Find References to Row {row}"))
-                .tip("Where other tables, blueprints, areas and scripts name this row");
+                .tip("Find references in tables, blueprints, areas, and scripts");
             let r = ui.add(button);
             if focus {
                 r.request_focus();

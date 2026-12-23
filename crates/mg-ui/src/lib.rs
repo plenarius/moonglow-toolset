@@ -216,7 +216,7 @@ pub use mg_render::dx12;
 pub use mg_render::guard as model_guard;
 pub use options::{OptionsDraft, OptionsPage, UI_SCALES};
 pub use settings::{AreasHeight, BuildChoices, GraphicsBackend, OpenEditors, Settings};
-pub use tabs::Tab;
+pub use tabs::{Instances, Tab};
 pub use text::set_edit_language;
 pub use transfer::{ExportDraft, ImportDraft};
 pub use wizards::{AreaWizard, Wizard};
@@ -445,6 +445,9 @@ pub enum Action {
     /// Saves the module to another place (Save As's), once the plugins'
     /// `resource-saving` handlers have had their say.
     SaveAt(ModuleLocation),
+    /// The first save, with the destination and follow-up kept together
+    /// across a plugin question.
+    SaveAtThen(ModuleLocation, Box<Action>),
     /// File › Save As nasher Project…: the module into a nasher project
     /// (made in the folder chosen if it has none).
     SaveAsProjectDialog,
@@ -594,26 +597,10 @@ pub enum Action {
     },
     /// Tools › Reload Resources: haks and folders that changed on disk.
     ReloadResources,
-    /// The scripts that include this one are compiled again (it was
-    /// saved, with Automatically Compile Scripts on Save).
-    CompileIncluders(ResKey),
-    /// Scripts compiled one by one (a script's Compile, a save), each
-    /// with the compiled script made: noted as compiled where the module
-    /// has it now, for Compile All to pass over.
-    NoteCompiled(Vec<(ResKey, Vec<u8>)>),
     /// A script editor's Save (its header's, or the Save key while its
     /// text has the keyboard): the text into the module, not the module
     /// to its file.
     SaveScript(ResKey),
-    /// A script editor's To Scratch, once the script is saved (and
-    /// compiled, if `compiled`): its source copied into the scratch
-    /// folder, and its compiled script only if it compiled just now.
-    ScriptToScratch {
-        key: ResKey,
-        compiled: bool,
-        /// And made a debug file, which goes with it.
-        debug: bool,
-    },
     /// Edit › Prefabs › a prefab: placed with a click in the area shown.
     PlacePrefab(String),
     /// Edit › Find References: where a resource is used.
@@ -1539,8 +1526,9 @@ pub struct Moonglow {
     /// the blueprints).
     pub palette_delete: Option<palette_delete::DeleteDraft>,
     /// The objects placed from the blueprints a Delete window asks about,
-    /// for those blueprints and the module as it was (identity, revision).
-    pub(crate) delete_found: Option<(Vec<ResKey>, (u64, u64), palette_delete::Found)>,
+    /// including the project rules that keep some areas read-only.
+    pub(crate) delete_found:
+        Option<(Vec<ResKey>, palette_delete::Counted, Arc<palette_delete::Found>)>,
     /// The Edit Areas Together window: the areas being chosen.
     pub(crate) area_chooser: Option<area_props::AreaChooser>,
     /// Find and Replace Text's form and the strings it found (Search
@@ -5358,7 +5346,7 @@ impl Moonglow {
                             let all = ui
                                 .add(egui::Button::new(format!("Fix All ({n})")).small())
                                 .on_hover_text(format!(
-                                    "Fix every finding of {check} that has a fix, as one Undo step"
+                                    "Apply all available {check} fixes in one Undo step"
                                 ));
                             if all.clicked() {
                                 fix_all = Some(check.clone());
@@ -5483,8 +5471,8 @@ impl Moonglow {
         // hak is no module's, and one opened with the module, in the same
         // frame, was let go with the last one's tabs.)
         let side: Vec<Tab> = (self.dock.iter_all_tabs())
+            .filter(|(_, t)| side_doc::is_side(t) && self.side_doc(t).is_some())
             .map(|(_, t)| t.clone())
-            .filter(|t| side_doc::is_side(t) && self.side_doc(t).is_some())
             .collect();
         self.close_keeping(&side);
         trace::note(format!(
@@ -5504,24 +5492,7 @@ impl Moonglow {
         if self.game_free_for(|w| w.layers = true)
             && let (Some(game), Some(gi)) = (exclusive(&mut self.game), &self.install)
         {
-            let mg_module::Stacked { missing, wrong, nwsync } = m.stack(&mut game.resman, gi);
-            for h in missing {
-                self.log.warn(text::capitalized(&gi.hak_not_found(&h)));
-            }
-            if let Some(e) = wrong {
-                self.log.error(format!("Could not open the module's haks: {e}"));
-            }
-            // (The NWSync server the project names: its content over the
-            // haks, from what is here; Build › NWSync Content downloads.)
-            if let Some(n) = nwsync {
-                if let Some(line) = n.summary() {
-                    self.log.info(line);
-                }
-                for w in n.warnings() {
-                    self.log.warn(format!("NWSync content: {w}"));
-                }
-                self.nwsync_content.mounted = Some(n);
-            }
+            self.nwsync_content.mounted = stack_module(&m, game, gi, &mut self.log);
             game.invalidate();
             text::set_game_codepage(Some(game.codepage()));
             self.haks_layered = m.haks().unwrap_or_default();
@@ -5711,8 +5682,7 @@ impl Moonglow {
             // before the next.)
             let mut step = |n: usize, total: usize| {
                 c.progress.say(format!("Reading hak {} of {total}", (n + 1).min(total)));
-                c.progress.step(n, total);
-                !c.progress.cancelled()
+                c.progress.advance(n, total)
             };
             let report = mg_module::haks::hak_report_with(&install, &haks, &mut step);
             report.map_err(|e| e.to_string()).transpose()
@@ -5785,8 +5755,7 @@ impl Moonglow {
     /// unsaved, `next`; with only an editor beside it unsaved (a hak whose
     /// write failed, was canceled, or the module's Save does not write),
     /// that editor's question, then `next`.
-    fn saved_then(&mut self, next: Action, logged: usize) {
-        let module_unsaved = self.has_unsaved_work() && !self.only_side_unsaved();
+    fn saved_then(&mut self, next: Action, logged: usize, written: bool) {
         // (The module's save failed, said in the log: its question
         // again, saying why, rather than nothing and the Exit
         // dropped. Not where nothing failed: Save As's dialog
@@ -5795,12 +5764,14 @@ impl Moonglow {
             .rev()
             .find(|(level, _)| *level == Level::Error)
             .map(|(_, m)| m.clone());
-        if module_unsaved && let Some(why) = failed {
-            self.module_failed = Some(why);
-            self.confirm_discard = Some(next);
-        } else if !self.has_unsaved_work() {
+        if !written || self.module_unsaved() {
+            if let Some(why) = failed {
+                self.module_failed = Some(why);
+                self.confirm_discard = Some(next);
+            }
+        } else if !self.side_unsaved() {
             self.run_now(next);
-        } else if self.only_side_unsaved() {
+        } else {
             // (Saved, but for an editor beside it that the module's
             // Save does not save, a new hak say, or a hak that could not
             // be written: its question (why, for that one), then what
@@ -5966,6 +5937,10 @@ impl Moonglow {
         // (Another module's blueprints of these names look different.)
         self.thumbnails.forget(self.viewport.as_ref());
         self.scripts.clear();
+        self.untitled.clear();
+        self.script_names = None;
+        self.script_picker = None;
+        self.game_script_ask = None;
         // (The module's own 2DAs too: kept, the next module's Save would
         // write them into it, and it would look changed from the start.)
         table_view::keep_all_bookmarks(self);
@@ -5977,6 +5952,8 @@ impl Moonglow {
         self.script_tools.seen.clear();
         self.buffers.clear();
         self.held_text = None;
+        self.text_typed = None;
+        self.command_after_text = None;
         self.closed_tabs.clear();
         self.tabs_recent.clear();
         self.tab_cycle = None;
@@ -5992,8 +5969,11 @@ impl Moonglow {
         // window of the same name is its own; Jasperre's report.)
         self.let_go_of_view_targets();
         self.area_views.clear();
+        self.panel_kept = None;
         self.area_contents.clear();
         self.dialog_views.clear();
+        self.dialog_search_forward = None;
+        self.dialog_conversation_heights.clear();
         self.nui_views.clear();
         self.nui_build_error = None;
         self.new_nui = None;
@@ -6009,6 +5989,8 @@ impl Moonglow {
         self.hak_report = None;
         self.claims = Default::default();
         self.resize_area = None;
+        self.resize_steps.clear();
+        self.scaling = None;
         self.rotate_area = None;
         self.shift_height = None;
         self.flatten = None;
@@ -6044,6 +6026,9 @@ impl Moonglow {
         self.problems.remove(&problems::Source::Verify);
         self.area_focus = None;
         self.start_focus = None;
+        self.start_pick = None;
+        self.area_tour = None;
+        self.after_new_area = (false, false);
         self.heard = None;
         self.tree_reveal = None;
         self.tree_area = None;
@@ -6083,6 +6068,7 @@ impl Moonglow {
         self.loc_edit = None;
         self.var_pages.clear();
         self.picker = None;
+        self.open_table = None;
         self.picked.clear();
         self.levelup = None;
         self.store_wizard = None;
@@ -6092,6 +6078,8 @@ impl Moonglow {
         self.script_wizard = None;
         self.placeable_gallery = None;
         self.palette_categories = None;
+        self.palette_new = None;
+        self.palette_category_delete = None;
         self.tag_clash = None;
         self.import = None;
         self.export = None;
@@ -6134,7 +6122,7 @@ impl Moonglow {
         if self.game_free_for(|w| w.layers = true)
             && let Some(game) = exclusive(&mut self.game)
         {
-            remove_layers(&mut game.resman, is_module_layer);
+            game.resman.remove_layers(is_module_layer);
             game.invalidate();
             text::set_game_codepage(Some(game.codepage()));
         }
@@ -6142,13 +6130,24 @@ impl Moonglow {
 
     /// Refreshes the module layer of the game data after edits.
     pub(crate) fn refresh_module_layer(&mut self) {
-        if self.ws.is_none() || !self.game_free_for(|w| w.layers = true) {
-            return;
-        }
-        let (Some(game), Some(ws)) = (exclusive(&mut self.game), &mut self.ws) else { return };
+        let (Some(game), Some(ws)) = (self.game.as_deref(), self.ws.as_mut()) else { return };
         if ws.flush().is_err() {
             return;
         }
+        // An unchanged module needs no exclusive access. Replacing it
+        // here also dropped game tables and shader previews on every Find.
+        let current = game.resman.layers().iter().find(|l| l.label == mg_resman::MODULE_LABEL);
+        if !self.game_waits.any()
+            && current
+                .and_then(|l| l.container.as_mem())
+                .is_some_and(|layer| ws.module.matches_container(layer))
+        {
+            return;
+        }
+        if !self.game_free_for(|w| w.layers = true) {
+            return;
+        }
+        let (Some(game), Some(ws)) = (exclusive(&mut self.game), &self.ws) else { return };
         // (A texture of the module's own replaced, added or removed since
         // the layer was made, through Import or a plugin: the views draw
         // with it as it is now. Only then: this runs after every build
@@ -6386,34 +6385,8 @@ impl Moonglow {
                 self.wizard = Some(Wizard::NewArea(wizard));
             }
             Action::NewArea(spec) => self.new_area(&spec),
-            Action::SaveThen(next) => {
-                // (Not while a hak is being written: what follows would run
-                // on the file half-written.)
-                if self.refuse_save_under_hak() {
-                    return;
-                }
-                // (Areas not this builder's: asked first.)
-                if claims::hold_save(self, Action::SaveThen(next.clone())) {
-                    return;
-                }
-                // (And what the plugins say of what it writes.)
-                if plugin_events::hold_save(self, Action::SaveThen(next.clone())) {
-                    return;
-                }
-                // (And baked models no placeable uses any longer.)
-                if bake_view::hold_save(self, Action::SaveThen(next.clone())) {
-                    return;
-                }
-                self.module_failed = None;
-                let logged = self.log.entries.len();
-                self.save(None);
-                // (Once its haks are written, as jobs: what follows reads
-                // them, and looks at what is unsaved then.)
-                self.when_saved(move |app, _| app.saved_then(*next, logged));
-            }
-            // (The module's Don't Save: an editor beside it with unsaved
-            // changes is asked of by its name first, not dropped with the
-            // module's.)
+            Action::SaveThen(next) => self.request_save(None, Some(next)),
+            Action::SaveAtThen(loc, next) => self.request_save(Some(loc), Some(next)),
             Action::Proceed(next) if self.side_unsaved() => {
                 self.ask_side_docs(Action::Proceed(next));
             }
@@ -6441,20 +6414,13 @@ impl Moonglow {
                 }
             }
             Action::SaveAsProjectDialog => {
-                if let Some(root) = self
-                    .dialogs
-                    .pick_folder("Save As nasher Project", self.module_path().as_deref())
+                if self.ws.is_some()
+                    && !self.refuse_save_under_hak()
+                    && let Some(root) = self
+                        .dialogs
+                        .pick_folder("Save As nasher Project", self.module_path().as_deref())
                 {
-                    let target = match &self.ws {
-                        Some(ws) => match &ws.module.location {
-                            Some(ModuleLocation::Project { root: r, target }) if *r == root => {
-                                target.clone()
-                            }
-                            _ => "default".into(),
-                        },
-                        None => return,
-                    };
-                    self.save(Some(ModuleLocation::Project { root, target }));
+                    self.save_as_chosen(ModuleLocation::Project { root, target: "default".into() });
                 }
             }
             Action::FoldPalettes => self.show_panel(commands::Id::ViewPalettes, false),
@@ -6558,7 +6524,9 @@ impl Moonglow {
             Action::ExportFiles { keys, dependencies, scratch } => {
                 self.run_export_files(keys, dependencies, scratch);
             }
-            Action::ExportConversations { keys, format } => self.export_conversations(keys, format),
+            Action::ExportConversations { keys, format } => {
+                self.export_group(keys, dialog_export::Exported::Conversations(format))
+            }
             Action::ExportAreaFiles(area) => model_view::export_area_files(self, area),
             Action::ExportObject { area, kind, index } => self.run_export_object(area, kind, index),
             Action::OpenInViewer(source) => open_in_viewer::open(self, &source),
@@ -6631,15 +6599,7 @@ impl Moonglow {
                 // (The Viewer looked for again, with the path OK set.)
                 self.find_viewer();
             }
-            Action::Save => {
-                if !self.refuse_save_under_hak()
-                    && !claims::hold_save(self, Action::Save)
-                    && !plugin_events::hold_save(self, Action::Save)
-                    && !bake_view::hold_save(self, Action::Save)
-                {
-                    self.save(None)
-                }
-            }
+            Action::Save => self.request_save(None, None),
             Action::Claim(area) => claims::claim(self, area, false),
             Action::ReleaseClaim(area) => claims::claim(self, area, true),
             Action::ProjectCommand(name) => project_commands::run(self, &name),
@@ -6652,68 +6612,17 @@ impl Moonglow {
                     .and_then(|p| p.parent().map(PathBuf::from))
                     .or_else(|| self.install.as_ref()?.user_folder("modules"));
                 if let Some(dir) = self.dialogs.pick_folder("Save As Folder", start.as_deref()) {
-                    let location = ModuleLocation::Folder(dir);
-                    // Saving in place must still ask about other builders' claims.
-                    if self.ws.as_ref().and_then(|ws| ws.module.location.as_ref())
-                        == Some(&location)
-                    {
-                        self.run_now(Action::Save);
-                    } else {
-                        self.run_now(Action::SaveAt(location));
-                    }
+                    self.save_as_chosen(ModuleLocation::Folder(dir));
                 }
             }
             Action::SaveAsDialog => {
-                // A new module is offered as <name>.mod in the modules folder.
-                let suggested = self.module_path().or_else(|| {
-                    let ws = self.ws.as_ref()?;
-                    let name = ws
-                        .module
-                        .info()
-                        .ok()?
-                        .root
-                        .locstring("Mod_Name")?
-                        .text_in(
-                            mg_core::Language::ENGLISH,
-                            mg_core::Gender::Male,
-                            text::game_codepage(),
-                        )?
-                        .into_owned();
-                    let dir = self.install.as_ref()?.user_folder("modules")?;
-                    Some(dir.join(format!("{name}.mod")))
-                });
-                if let Some(p) = self.dialogs.save_file(FileKind::Module, suggested.as_deref()) {
-                    let loc = if p.extension().is_some() {
-                        ModuleLocation::Archive(p)
-                    } else {
-                        ModuleLocation::Folder(p)
-                    };
-                    self.run_now(Action::SaveAt(loc));
-                }
-            }
-            Action::SaveAt(loc) => {
-                // (What the plugins say of what it writes, as for Save.)
                 if !self.refuse_save_under_hak()
-                    && !plugin_events::hold_save(self, Action::SaveAt(loc.clone()))
+                    && let Some(loc) = self.choose_save_location()
                 {
-                    // Check after a plugin's Save Anyway, before committing any
-                    // pending edits or writing side files. A folder picker has
-                    // no overwrite prompt, even for the companion archive.
-                    if let ModuleLocation::Folder(dir) = &loc
-                        && let Some(ws) = &self.ws
-                        && ws.module.location.as_ref() != Some(&loc)
-                        && let Err(e) = mg_module::folder::check_new_destination(
-                            dir,
-                            !self.settings.no_mod_beside_folder,
-                            !self.settings.no_backups,
-                        )
-                    {
-                        self.log.error(format!("Cannot save to {}: {e}", dir.display()));
-                        return;
-                    }
-                    self.save(Some(loc));
+                    self.save_as_chosen(loc);
                 }
             }
+            Action::SaveAt(loc) => self.request_save(Some(loc), None),
             Action::Close => self.close(),
             Action::Undo | Action::Redo => {
                 // (Over a hak's, a 2DA's, a tileset's or the talk table's
@@ -6752,18 +6661,32 @@ impl Moonglow {
                 }
                 let Some(ws) = &mut self.ws else { return };
                 let step = if redo { ws.next_redo_step() } else { ws.last_step() };
+                // A plugin's edit and its haks form one step. Check the
+                // files before moving either the module or its history.
+                if let Some((_, files)) =
+                    self.plugins.hak_steps.iter().find(|(s, _)| Some(*s) == step)
+                    && let Err(why) =
+                        files.iter().try_for_each(|h| hak_view::require_closed(&self.haks, &h.path))
+                {
+                    self.log.warn(why);
+                    return;
+                }
                 let r = if redo { ws.redo() } else { ws.undo() };
                 match r {
                     Ok(Some(label)) => {
-                        talk_typed::stepped(self, action == Action::Redo, depth);
+                        // Follow the new text even in a background tab. Keep
+                        // editor state when its script did not change.
+                        self.scripts.retain(|key, buffer| {
+                            buffer.follow_module(ws, key)
+                                || buffer.untitled
+                                || buffer.from_game
+                                || buffer.is_dirty()
+                        });
+                        talk_typed::stepped(self, redo, depth);
                         blueprint::follow::retarget(self, followed);
                         if let Some(step) = step {
                             dialog_view::save_as_stepped(self, step, redo);
                         }
-                        // (A script's editor reads its text again where
-                        // the step changed it; one with unsaved text
-                        // keeps it, as it does when its file changes.)
-                        self.scripts.retain(|_, b| b.is_dirty());
                         // (A plugin's haks written with it, before the
                         // module's haks are layered again; Verify's fixes
                         // made as it.)
@@ -6990,20 +6913,18 @@ impl Moonglow {
                 self.test_from_here(area, at, facing, choose)
             }
             Action::ReloadResources => self.reload_resources(true),
-            Action::CompileIncluders(key) => self.compile_includers(key),
-            Action::NoteCompiled(made) => self.note_compiled(&made),
             Action::SaveScript(key) => {
                 script_view::save_script(self, key, script_view::ScriptSave::Save);
-            }
-            Action::ScriptToScratch { key, compiled, debug } => {
-                self.script_to_scratch(key, compiled, debug)
             }
             Action::SaveTalkTable => {
                 talk_view::save(self);
             }
             Action::ExportMinimaps { areas, notes } => match areas.as_slice() {
                 [area] => self.export_minimap(*area, notes),
-                _ => self.export_minimaps(areas, notes),
+                _ => self.export_group(
+                    areas.into_iter().map(|a| ResKey::new(a, ResType::ARE)).collect(),
+                    dialog_export::Exported::Minimaps { notes },
+                ),
             },
             Action::StaticPlaceables(areas) => self.static_placeables(&areas),
             Action::RunPluginCommand { plugin, command, selected, values, open } => {
@@ -7215,8 +7136,20 @@ impl Moonglow {
         let tagged = (tag_clash::made_by(ws, &cmd.edits), format!("“{}”", cmd.label));
         // (What no longer goes with a step of the history is let go of.)
         self.typed.prune(ws.undo_depth(), ws.redo_depth());
+        let scripts = !self.scripts.is_empty()
+            && cmd.edits.iter().any(|edit| edit.key().restype == ResType::NSS);
         ws.apply(cmd)?;
         self.typed.applied();
+        // The NUI Creator and other writers can edit a script behind its
+        // tab. Follow successful writes only. A rename still needs the
+        // buffer under the old name until it moves the tab.
+        if scripts {
+            for (key, buffer) in &mut self.scripts {
+                if ws.changed_at(key) == ws.revision() {
+                    buffer.follow_module(ws, key);
+                }
+            }
+        }
         if ours {
             tool_sections::made(self);
         }
@@ -7230,44 +7163,90 @@ impl Moonglow {
         Ok(())
     }
 
-    /// Puts the script editors' unsaved text into the module (one undoable
-    /// command): the scripts it stored.
-    pub(crate) fn store_script_text(&mut self) -> Vec<ResKey> {
-        if self.ws.is_none() {
-            return Vec::new();
-        }
-        let mut edits = Vec::new();
-        for (key, buf) in self.scripts.iter_mut().filter(|(_, b)| b.module_dirty()) {
-            edits.push(mg_edit::Edit::SetResource { key: *key, data: Some(buf.mark_saved()) });
-            if let Some(w) = buf.unwritable(*key) {
-                self.log.warn(w);
-            }
-        }
-        let stored: Vec<ResKey> = edits
-            .iter()
-            .filter_map(|e| match e {
-                mg_edit::Edit::SetResource { key, .. } => Some(*key),
-                _ => None,
-            })
-            .collect();
-        if !edits.is_empty() {
-            let n = edits.len();
-            if let Err(e) = self.apply(Command::new(format!("Save {n} script(s)"), edits)) {
-                self.log.error(e.to_string());
-            }
-        }
-        stored
+    fn choose_save_location(&mut self) -> Option<ModuleLocation> {
+        let suggested = self.module_path().or_else(|| {
+            let name = self
+                .ws
+                .as_ref()?
+                .module
+                .info()
+                .ok()?
+                .root
+                .locstring("Mod_Name")?
+                .text_in(mg_core::Language::ENGLISH, mg_core::Gender::Male, text::game_codepage())?
+                .into_owned();
+            let dir = self.install.as_ref()?.user_folder("modules")?;
+            Some(dir.join(format!("{name}.mod")))
+        });
+        let path = self.dialogs.save_file(FileKind::Module, suggested.as_deref())?;
+        Some(if path.extension().is_some() {
+            ModuleLocation::Archive(path)
+        } else {
+            ModuleLocation::Folder(path)
+        })
     }
 
-    fn save(&mut self, to: Option<ModuleLocation>) {
+    /// A Save As dialog can point back to this module, including through a
+    /// link. Keep the current nasher target and ask the usual save questions.
+    fn save_as_chosen(&mut self, loc: ModuleLocation) {
+        let same = self.ws.as_ref().and_then(|w| w.module.location.as_ref()).is_some_and(|old| {
+            std::mem::discriminant(old) == std::mem::discriminant(&loc)
+                && same_path(old.path(), loc.path())
+        });
+        self.request_save((!same).then_some(loc), None);
+    }
+
+    fn request_save(&mut self, to: Option<ModuleLocation>, next: Option<Box<Action>>) {
         if self.refuse_save_under_hak() {
             return;
         }
-        // A module never saved is asked a place first: Save As comes back
-        // here with it, and a save called off there does nothing.
-        if to.is_none() && self.ws.as_ref().is_some_and(|ws| ws.module.location.is_none()) {
-            self.run_now(Action::SaveAsDialog);
+        // Choose a new module's location before asking a plugin. A held
+        // save must resume with both the same destination and the same
+        // action to run after the haks finish.
+        let to = if to.is_none() && self.ws.as_ref().is_some_and(|ws| ws.module.location.is_none())
+        {
+            let Some(loc) = self.choose_save_location() else { return };
+            Some(loc)
+        } else {
+            to
+        };
+        let resume = || match (&to, &next) {
+            (None, None) => Action::Save,
+            (None, Some(next)) => Action::SaveThen(next.clone()),
+            (Some(loc), None) => Action::SaveAt(loc.clone()),
+            (Some(loc), Some(next)) => Action::SaveAtThen(loc.clone(), next.clone()),
+        };
+        if (to.is_none() && claims::hold_save(self, resume()))
+            || plugin_events::hold_save(self, resume())
+            || (to.is_none() && bake_view::hold_save(self, resume()))
+        {
             return;
+        }
+        self.module_failed = None;
+        let logged = self.log.entries.len();
+        // Recheck after Save Anyway and before any side files are written.
+        let written = if let Some(ModuleLocation::Folder(dir)) = &to
+            && let Some(ws) = &self.ws
+            && ws.module.location.as_ref() != to.as_ref()
+            && let Err(e) = mg_module::folder::check_new_destination(
+                dir,
+                !self.settings.no_mod_beside_folder,
+                !self.settings.no_backups,
+            ) {
+            self.log.error(format!("Cannot save to {}: {e}", dir.display()));
+            false
+        } else {
+            self.save(to)
+        };
+        if let Some(next) = next {
+            self.when_saved(move |app, _| app.saved_then(*next, logged, written));
+        }
+    }
+
+    /// Whether the module write succeeded. Hak writes can still be in progress.
+    fn save(&mut self, to: Option<ModuleLocation>) -> bool {
+        if self.refuse_save_under_hak() {
+            return false;
         }
         // (A Ctrl + wheel scaling still under way is part of what is saved,
         // and so is Q and E's turning.)
@@ -7281,7 +7260,7 @@ impl Moonglow {
         }
         // Script editors' unsaved text goes into the module first, as saving
         // everything means; so does the talk table, a file of its own.
-        let stored = self.store_script_text();
+        let Some(stored) = self.store_script_text() else { return false };
         // (Compiling on save off: the Compiler tab says they weren't.)
         if !self.settings.auto_compile {
             stored.iter().for_each(|k| self.script_tools.saved_not_compiled(*k));
@@ -7331,51 +7310,39 @@ impl Moonglow {
             self.log.error(
                 "The module was not saved: its talk table, which has lines typed for its fields, could not be (see above)",
             );
-            return;
+            return false;
         }
         // (Tables first: one of a hak's is saved into the hak, which is
         // then written; one of the module's is a step saved below. The
         // haks are written last, as jobs: `save_haks`.)
-        let haks = self.save_side_docs();
-        // (The recovery copy of where it is saved from: named by that
-        // place, which Save As leaves.)
-        let copy_before = self.recovery_archive();
-        let Some(ws) = &mut self.ws else { return self.save_haks(haks, false) };
+        let Some(haks) = self.save_side_docs() else { return false };
+        let Some(ws) = &mut self.ws else {
+            self.save_haks(haks, false);
+            return true;
+        };
         // The custom palettes, as Aurora keeps them: the entries of the
         // blueprints added, changed or deleted since the module was opened
         // or saved are brought up to date, and nothing else is touched
         // (Build's Palettes makes them anew).
-        if let Some(game) = &self.game {
-            let saved = ws.saved().clone();
-            let rebuilt = ws
-                .derive(|module| mg_module::palette::update_custom_palettes(module, &saved, game))
-                .map_err(|e| e.to_string())
-                .and_then(|made| made);
-            if let Err(e) = rebuilt {
-                self.log.error(format!("Custom palettes: {e}"));
-            }
+        if let Some(game) = &self.game
+            && let Err(e) = ws.update_custom_palettes(game)
+        {
+            self.log.error(format!("Custom palettes: {e}"));
         }
         // Options › General: the module as it was, kept as
         // `<name>.BackupMod` (Aurora's name) before it is overwritten.
-        let target = match &to {
-            Some(ModuleLocation::Archive(p)) => Some(p.clone()),
-            Some(_) => None,
-            None => match &ws.module.location {
-                Some(ModuleLocation::Archive(p)) => Some(p.clone()),
-                _ => None,
-            },
-        };
         if !self.settings.no_backups
-            && let Some(p) = target.filter(|p| p.is_file())
+            && let Some(ModuleLocation::Archive(p)) = to.as_ref().or(ws.module.location.as_ref())
+            && p.is_file()
         {
             let backup = p.with_extension("BackupMod");
-            if let Err(e) = std::fs::copy(&p, &backup) {
+            if let Err(e) = std::fs::copy(p, &backup) {
                 self.log.warn(format!("{}: {e}", backup.display()));
             }
         }
         let result = match to {
-            Some(loc) => ws.save_as(&loc).map_err(|e| e.to_string()),
-            None => ws.save().map_err(|e| e.to_string()),
+            Some(loc) => ws.save_as(&loc),
+            None => ws.save(),
         };
         let module_saved = result.is_ok();
         match result {
@@ -7385,21 +7352,16 @@ impl Moonglow {
                 self.log.info(format!("Saved {}", path.display()));
                 self.settings.remember_saved(&path);
                 self.forget_recovery();
-                // (Saved elsewhere, or a new module's first save: the copy
-                // made under its old place holds work that is saved now,
-                // and was offered as unsaved at the next start.)
-                if let Some((archive, note)) = copy_before {
-                    recovery::Copy { archive, note }.remove();
-                }
                 self.keep_locks();
                 self.write_mod_beside_folder();
             }
             Err(e) => {
                 self.log.error(format!("Save failed: {e}"));
-                if e.contains("changed on disk") {
+                if matches!(e, mg_edit::EditError::Module(mg_module::ModuleError::ChangedOnDisk(_)))
+                {
                     self.log.warn(
-                        "Nothing was written. Reopen the project to load those files, \
-                         or save into another folder",
+                        "The module was not written. Review the outside changes, reopen the module, \
+                         or save a copy elsewhere.",
                     );
                 }
             }
@@ -7411,6 +7373,7 @@ impl Moonglow {
         // the save once they are written, and what the save was for goes
         // on then: `when_saved`.)
         self.save_haks(haks, module_saved);
+        module_saved
     }
 
     /// The file that keeps the locks of the open project, if it is one.
@@ -7685,10 +7648,7 @@ impl Moonglow {
                 let lookup = |name: &str, t: ResType| {
                     game.resman.get_named(name, t).ok().map(|d| d.into_owned())
                 };
-                let each = |done: usize, total: usize| {
-                    job.progress.step(done, total);
-                    !job.progress.cancelled()
-                };
+                let each = |done: usize, total: usize| job.progress.advance(done, total);
                 Some(mg_module::models::compile_models_each(&files, &lookup, &each))
             },
             |app, made| {
@@ -7728,7 +7688,7 @@ impl Moonglow {
         }
     }
 
-    /// [`Action::NoteCompiled`]: scripts compiled one by one, noted as
+    /// Scripts compiled one by one, noted as
     /// compiled (as Compile All notes those it compiles) where the module
     /// has the compiled script that was made of each, so that the next
     /// Compile All, here or `mg compile`, passes over them.
@@ -7802,14 +7762,18 @@ impl Moonglow {
             move |job| {
                 let game = job.game.as_deref()?;
                 let mut staged = job.module.clone();
-                let pass = mg_module::build::compile_changed(
+                let pass = mg_module::build::compile_changed_each(
                     &mut staged,
                     &game.resman,
                     external.as_ref(),
                     &known,
                     only,
                     debug,
+                    &|done, total| job.progress.advance(done, total),
                 );
+                if job.progress.cancelled() {
+                    return None;
+                }
                 let edits: Vec<mg_edit::Edit> = staged
                     .keys()
                     .filter(|k| matches!(k.restype, ResType::NCS | ResType::NDB))
@@ -7951,15 +7915,17 @@ impl Moonglow {
             nui_view::generate(self, name, false);
         }
         if !stale.is_empty() {
-            self.save(None);
-            // (The game reads the haks written with it: started once they
-            // are, as jobs, and not where one could not be.)
-            self.when_saved(move |app, saved| match saved {
-                true => app.test_saved_module(choose),
-                false => app.log.error(
-                    "Test Module: the game was not started, as a hak could not be saved (see above)",
-                ),
-            });
+            if self.save(None) {
+                self.when_saved(move |app, saved| {
+                    if saved && !app.module_unsaved() {
+                        app.test_saved_module(choose);
+                    } else {
+                        app.log.error(
+                            "Test Module: save the module and its haks before starting the game.",
+                        );
+                    }
+                });
+            }
             return;
         }
         self.test_saved_module(choose);
@@ -8102,7 +8068,7 @@ impl Moonglow {
         at: [f32; 3],
         facing: f32,
     ) -> Result<Vec<u8>, String> {
-        self.store_script_text();
+        self.store_script_text().ok_or("Could not store the edited scripts")?;
         self.compile_uncompiled();
         let ws = self.ws.as_mut().ok_or("no module")?;
         ws.flush().map_err(|e| e.to_string())?;
@@ -8126,13 +8092,10 @@ impl Moonglow {
             return;
         }
         let Some(game) = exclusive(&mut self.game) else { return };
-        let mut changed = match game.resman.reload_changed(user_content) {
-            Ok(c) => c,
-            Err(e) => {
-                self.log.error(format!("Reload Resources: {e}"));
-                return;
-            }
-        };
+        let (mut changed, error) = game.resman.reload_changes(user_content);
+        if let Some(e) = &error {
+            self.log.error(format!("Reload Resources: {e}"));
+        }
         let tlk_now = self.tlk_stamp.as_ref().and_then(|(path, _)| {
             Some((path.clone(), std::fs::metadata(path).ok()?.modified().ok()?))
         });
@@ -8144,7 +8107,7 @@ impl Moonglow {
         // (And the talk table editor's, from its own files.)
         talk_view::read_again(self);
         if changed.is_empty() {
-            if asked {
+            if asked && error.is_none() {
                 self.log.info("Reload Resources: nothing changed");
             }
             return;
@@ -8366,7 +8329,7 @@ impl Moonglow {
             );
             return false;
         };
-        remove_layers(&mut game.resman, is_hak_layer);
+        game.resman.remove_layers(is_hak_layer);
         self.haks_layered.clear();
         // (The window takes nothing while the command runs: the area views
         // keep what they show, read again after.)
@@ -8416,21 +8379,22 @@ impl Moonglow {
             return;
         }
         let (Some(game), Some(gi)) = (exclusive(&mut self.game), &self.install) else { return };
-        remove_layers(&mut game.resman, is_hak_layer);
-        match game.resman.add_haks(gi, &listed) {
-            Ok(missing) => {
-                for h in missing {
-                    self.log.warn(text::capitalized(&gi.hak_not_found(&h)));
-                }
-            }
-            Err(e) => self.log.error(format!("Could not open the module's haks: {e}")),
+        game.resman.remove_layers(is_hak_layer);
+        let (missing, error) = game.resman.mount_haks(gi, &listed);
+        for h in &missing {
+            self.log.warn(text::capitalized(&gi.hak_not_found(h)));
+        }
+        if let Some(e) = &error {
+            self.log.error(format!("Could not open a module hak: {e}"));
         }
         // (The bake's pending rows, over the haks' table as it is now.)
         mg_module::bake::layer_pending(&mut game.resman, Default::default(), baked.as_ref());
         self.haks_layered = listed;
         self.game_data_changed();
         self.reload_custom_tlk();
-        self.log.info("The haks changed: the game data now has them as listed");
+        if missing.is_empty() && error.is_none() {
+            self.log.info("The haks changed: the game data now has them as listed");
+        }
     }
 
     /// Lays the walkmesh bake's rows the haks' placeables.2da lacks yet
@@ -8948,10 +8912,7 @@ impl Moonglow {
             "Round-Trip Check",
             move |job| {
                 job.progress.say("Saving a copy and reading it back");
-                let progress = |done, total| {
-                    job.progress.step(done, total);
-                    !job.progress.cancelled()
-                };
+                let progress = |done, total| job.progress.advance(done, total);
                 mg_module::roundtrip::check(&job.module, &copy, false, &progress)
             },
             |app, report| match report {
@@ -9354,6 +9315,11 @@ impl Moonglow {
     }
 }
 
+/// Two spellings of the same path, including links to an existing file.
+fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || a.canonicalize().is_ok_and(|p| b.canonicalize().is_ok_and(|q| p == q))
+}
+
 pub(crate) use mg_module::build::user_content;
 
 /// How long the window waits for what reads the game data on a thread of
@@ -9507,7 +9473,7 @@ impl Moonglow {
     /// must be free.
     fn layer_open_module(&mut self) {
         let Some(game) = exclusive(&mut self.game) else { return };
-        remove_layers(&mut game.resman, is_module_layer);
+        game.resman.remove_layers(is_module_layer);
         // (What was mounted replaced, nothing else of the NWSync window:
         // this is reached after edits and before jobs that read the game,
         // and a Sync under way goes on. Closing or opening a module
@@ -9519,23 +9485,7 @@ impl Moonglow {
                 // (Module Properties' hak list as it is now, unsaved
                 // changes included.)
                 let _ = ws.flush();
-                let mg_module::Stacked { missing, wrong, nwsync } =
-                    ws.module.stack(&mut game.resman, gi);
-                for h in missing {
-                    self.log.warn(text::capitalized(&gi.hak_not_found(&h)));
-                }
-                if let Some(e) = wrong {
-                    self.log.error(format!("Could not open the module's haks: {e}"));
-                }
-                if let Some(n) = nwsync {
-                    if let Some(line) = n.summary() {
-                        self.log.info(line);
-                    }
-                    for w in n.warnings() {
-                        self.log.warn(format!("NWSync content: {w}"));
-                    }
-                    self.nwsync_content.mounted = Some(n);
-                }
+                self.nwsync_content.mounted = stack_module(&ws.module, game, gi, &mut self.log);
                 layered = ws.module.haks().unwrap_or_default();
             }
             // (No game install: the module's own layer alone, as
@@ -9653,13 +9603,29 @@ fn is_module_layer(layer: &mg_resman::Layer) -> bool {
         || mg_module::nwsync_content::is_nwsync_layer(layer)
 }
 
-/// Takes the layers `gone` says out of the load order.
-fn remove_layers(resman: &mut mg_resman::ResMan, gone: impl Fn(&mg_resman::Layer) -> bool) {
-    let labels: Vec<String> =
-        resman.layers().iter().filter(|l| gone(l)).map(|l| l.label.clone()).collect();
-    for label in labels {
-        resman.remove(&label);
+/// Mount the module and report the same hak and NWSync diagnostics on open and reload.
+fn stack_module(
+    module: &Module,
+    game: &mut GameData,
+    install: &GameInstall,
+    log: &mut Log,
+) -> Option<mg_module::nwsync_content::Mounted> {
+    let mg_module::Stacked { missing, wrong, nwsync } = module.stack(&mut game.resman, install);
+    for hak in missing {
+        log.warn(text::capitalized(&install.hak_not_found(&hak)));
     }
+    if let Some(e) = wrong {
+        log.error(format!("Could not open the module's haks: {e}"));
+    }
+    if let Some(mounted) = &nwsync {
+        if let Some(line) = mounted.summary() {
+            log.info(line);
+        }
+        for warning in mounted.warnings() {
+            log.warn(format!("NWSync content: {warning}"));
+        }
+    }
+    nwsync
 }
 
 /// The game data to change (its layers, its talk table): only while
@@ -10028,7 +9994,23 @@ mod tests {
         assert!(app.browser.pictures.is_empty());
         assert!(!app.browser.bytes_shown.is_empty());
 
+        // A module dropped over a picker can replace its workspace.
+        // The old picker must not apply an answer to the new one.
+        let mut module = mg_module::Module::new();
+        module.set(ResKey::new(key.resref, ResType::TWODA), b"2DA V2.0\n\nX\n0 a\n".to_vec());
+        app.ws = Some(mg_edit::Workspace::new(module));
+        crate::table_view::open_table_window(&mut app);
+        crate::palette_categories::open_new(&mut app, mg_rules::ObjectKind::Item);
+        app.open_script_picker(crate::script_field::Purpose::Select(egui::Id::unique("field")), "");
+        app.game_script_ask = Some(key);
+        assert!(
+            app.open_table.is_some() && app.palette_new.is_some() && app.script_picker.is_some()
+        );
         app.close_keeping(&[]);
+        assert!(
+            app.open_table.is_none() && app.palette_new.is_none() && app.script_picker.is_none()
+        );
+        assert!(app.game_script_ask.is_none());
         assert!(app.closed_tabs.is_empty());
         assert!(app.confirm_delete.is_none());
         assert!(!app.claims.held);

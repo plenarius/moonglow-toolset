@@ -108,12 +108,11 @@ pub(crate) struct CommandsState {
     last: Option<Last>,
     /// The running command's input, where it reads what is typed.
     input: Option<Input>,
-    /// Whether a command is running (the job's window shows its output),
-    /// whether the project's files were let go for it (a project's
-    /// command; not an upload), and the module's haks.
+    /// The job's window shows the running command's output.
     running: bool,
-    let_go: bool,
-    released: bool,
+    /// A project command pauses watching and may also release the haks.
+    /// An upload leaves both alone.
+    released: Option<bool>,
     /// The Command Output window is open.
     pub(crate) show: bool,
     /// Lines in the command's window not yet in the log (taken as an
@@ -797,21 +796,20 @@ pub(crate) fn run_steps(
     let state = &mut app.project_commands;
     state.last = Some(Last { label: label.clone(), ..Last::default() });
     state.running = true;
-    state.let_go = let_go.is_some();
-    state.released = released;
+    state.released = let_go.map(|_| released);
     let (send, typed) = std::sync::mpsc::channel::<Option<String>>();
     state.input = input.then(|| Input { text: String::new(), hidden: false, send, focused: false });
-    let title = label.clone();
-    let finished = std::rc::Rc::new(std::cell::Cell::new(false));
-    let done = finished.clone();
-    let let_go = let_go.is_some();
-    app.start_job_anywhere(
-        title,
+    app.start_job_apart(
+        label.clone(),
         move |cx| {
             let n = steps.len();
             // (End Input closes the input of what runs after too.)
             let mut closed = false;
             for (i, step) in steps.into_iter().enumerate() {
+                // A previous command can finish just as Cancel is pressed.
+                if cx.progress.cancelled() {
+                    return (Ended::Canceled, i);
+                }
                 if let Some(note) = step.note {
                     let mut o = output.lock().unwrap_or_else(|e| e.into_inner());
                     o.lines.push((Said::Note, note));
@@ -824,7 +822,6 @@ pub(crate) fn run_steps(
             (Ended::Exited(Some(0)), 0)
         },
         move |app, (ended, step): (Ended, usize)| {
-            done.set(true);
             take_output(app);
             let said = match &ended {
                 Ended::Exited(Some(0)) => {
@@ -851,20 +848,9 @@ pub(crate) fn run_steps(
                 }
             };
             ended_with(app, said);
-            if let_go {
-                reopened(app, released);
-            }
             then(app, &ended, step);
         },
     );
-    // (A job that could not start, or called off: the files are taken
-    // back at once.)
-    if !app.busy() && !finished.get() {
-        ended_with(app, "Canceled (stopped).".to_string());
-        if let_go {
-            reopened(app, released);
-        }
-    }
 }
 
 /// Runs one program to its end (or until the job is called off): its
@@ -955,11 +941,7 @@ fn ended_with(app: &mut Moonglow, said: String) {
     if let Some(last) = &mut state.last {
         last.ended = Some(said);
     }
-}
-
-/// After a command: the haks opened again, and the module's files read
-/// again (on a thread of their own, as the watch's are).
-fn reopened(app: &mut Moonglow, released: bool) {
+    let Some(released) = state.released.take() else { return };
     take_output(app);
     app.hold_areas_end();
     if released {
@@ -1067,21 +1049,21 @@ pub(crate) fn job_ui(app: &mut Moonglow, ui: &mut Ui) {
         }
         let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let send =
-            ui.button("Send").on_hover_text("Gives the command this line, as typed in a terminal");
+            ui.button("Send").on_hover_text("Send this line to the command as terminal input");
         if send.clicked() || entered {
             sent = Some(std::mem::take(&mut input.text));
             r.request_focus();
         }
         let hide = ui
             .check_box(&mut input.hidden, "Hide")
-            .on_hover_text("Show dots for what is typed and keep it out of the output");
+            .on_hover_text("Mask what you type and omit it from the output");
         // (The keys back in the line, to type in it.)
         if hide.changed() {
             r.request_focus();
         }
         close = ui
             .button("End Input")
-            .on_hover_text("Closes the command's input: a command reading to its end goes on")
+            .on_hover_text("Close input so a command waiting for end of input can continue")
             .clicked();
     });
     if let Some(line) = sent {
@@ -1144,7 +1126,7 @@ fn output_window(app: &mut Moonglow, ctx: &egui::Context) {
             });
             let foot = crate::widgets::Foot::new()
                 .main("Copy", true)
-                .tip("Copies the output, a line each")
+                .tip("Copy the command output as text")
                 .leave("Close");
             ((), foot)
         });
@@ -1177,15 +1159,10 @@ pub(crate) fn has_output(app: &Moonglow) -> bool {
 pub(crate) fn tip(c: &ProjectCommand) -> String {
     match &c.run {
         Some(run) if !c.lets_haks_go() => {
-            format!(
-                "Saves the module, runs {run} in the project's folder with the haks open, and \
-                 reads its files again"
-            )
+            format!("Save, run {run} in the project folder with haks open, then reload")
         }
-        Some(run) => format!(
-            "Saves the module, runs {run} in the project's folder, and reads its files again"
-        ),
-        None => "The project's moonglow.toml gives it no command for this system".to_string(),
+        Some(run) => format!("Save, run {run} in the project folder, then reload"),
+        None => "No command for this system in the project's moonglow.toml".to_string(),
     }
 }
 
@@ -1193,18 +1170,12 @@ pub(crate) fn tip(c: &ProjectCommand) -> String {
 /// reads; and the running command's output, into the log.
 pub(crate) fn window(app: &mut Moonglow, ctx: &egui::Context) {
     take_output(app);
-    // (A command canceled: its job hands nothing over, so what it let go
-    // is taken back here. The haks stayed closed and the project's files
-    // unwatched after a Cancel, before.)
+    // A failed spawn or panic has no completion callback.
     if app.project_commands.running && !app.busy() {
-        ended_with(app, "Canceled (stopped).".to_string());
-        let released = app.project_commands.released;
-        if app.project_commands.let_go {
-            reopened(app, released);
-        }
+        ended_with(app, "Stopped.".to_string());
     }
     output_window(app, ctx);
-    let Some(ask) = app.project_commands.ask.clone() else { return };
+    let Some(ask) = &app.project_commands.ask else { return };
     // (Asked of another project than the one open now, or of one closed
     // since: its command is not this module's to run.)
     if ask.upload.is_none() && project_root(app).as_deref() != Some(ask.root.as_path()) {
@@ -1234,37 +1205,33 @@ pub(crate) fn window(app: &mut Moonglow, ctx: &egui::Context) {
             });
             ui.add_space(4.0);
             ui.label(
-                "It runs as you, with everything you may do: a project's files can name any \
-                 program. Allow it only if you trust where this project came from, and the \
-                 command reads as you expect.",
+                "This command can run any program with your permissions. Allow it only if \
+                 you trust the project and understand the command.",
             );
+            ui.weak("Moonglow remembers your permission on this computer for this folder until the command changes.");
             ui.weak(if ask.upload.is_some() {
-                "Allowed, it runs without asking until its text changes (kept in Moonglow's own \
-                 settings for this folder, not in the project). It runs once for each part of \
-                 the repository in turn, so that the web server never serves a manifest whose \
-                 data isn't there yet."
+                "The command runs once per part, uploading data before the manifest that needs it."
             } else {
-                "Allowed, it runs without asking until its text changes (kept in Moonglow's own \
-                 settings for this folder, not in the project). Moonglow saves the module first, \
-                 and reads its files again after."
+                "Moonglow saves the module first and reloads its files afterward."
             });
+
             ((), crate::widgets::Foot::new().main("Allow and Run", true).no_enter().cancel())
         });
     let (run, cancel) = match footed {
         Some(f) => (f.pressed.main(), f.pressed.cancelled()),
         None => (false, false),
     };
+    if !run && !cancel && open {
+        return;
+    }
+    let Some(ask) = app.project_commands.ask.take() else { return };
     if run {
-        app.project_commands.ask = None;
         allow_and_run(app, &ask);
-    } else if cancel || !open {
-        app.project_commands.ask = None;
-        if ask.on_open {
-            app.log.info(format!(
-                "{} was not run (the project asks again the next time its module opens)",
-                ask.label
-            ));
-        }
+    } else if ask.on_open {
+        app.log.info(format!(
+            "{} was not run (the project asks again the next time its module opens)",
+            ask.label
+        ));
     }
 }
 

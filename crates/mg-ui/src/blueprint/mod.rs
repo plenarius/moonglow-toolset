@@ -411,10 +411,8 @@ pub(crate) fn ok_cancel(ui: &mut Ui, first: &(ResKey, GffPath), viewed: bool) ->
 }
 
 /// [`ok_cancel`]'s tips: OK's and Cancel's.
-pub(crate) const OK_CANCEL_TIPS: [&str; 2] = [
-    "Close the window: its changes are kept",
-    "Close the window and set back its changes, as one Undo step",
-];
+pub(crate) const OK_CANCEL_TIPS: [&str; 2] =
+    ["Keep changes and close the window", "Undo the window's changes in one step and close it"];
 
 /// [`ok_cancel`] for a window that says what its two buttons do itself
 /// (`tips`: OK's and Cancel's).
@@ -900,7 +898,7 @@ pub(crate) fn entry_mark(ui: &mut Ui, having: usize, total: usize) {
     }
     let text = format!("{MIXED} {having} of {total}");
     ui.colored_label(ui.visuals().warn_fg_color, text).on_hover_text(format!(
-        "{having} of the {total} have it. A change goes to those, an addition to the rest."
+        "{having} of {total} have this field (edit those or add to the rest)"
     ));
 }
 
@@ -1250,7 +1248,7 @@ impl Form<'_> {
     pub(crate) fn gallery_button(&mut self, ui: &mut Ui, kind: crate::appearance_gallery::Kind) {
         if ui
             .button("Gallery…")
-            .on_hover_text("Every appearance as a picture, from this one on. Click one to give it.")
+            .on_hover_text("Browse from this appearance and click a picture to apply it")
             .clicked()
         {
             let gallery = crate::appearance_gallery::Gallery::of(kind, self.key, self.path.clone());
@@ -1277,17 +1275,14 @@ impl Form<'_> {
             let text = egui::RichText::new(problem.to_string()).color(ui.visuals().error_fg_color);
             let why = match kind {
                 _ if problem.problem.is_part() => {
-                    "The game draws the rest without it. Pick another part, or add its model to a \
-                     hak."
+                    "Add the missing part's model to a hak or choose another part"
                 }
                 // (The game draws no waypoint: its flag is the toolset's.)
                 mg_rules::ObjectKind::Waypoint => {
-                    "The area view draws no flag. Pick another appearance or add the model to a \
-                     hak."
+                    "Restore the flag by changing its appearance or adding the model to a hak"
                 }
                 _ => {
-                    "The game draws nothing for it, and Aurora may crash. Pick another, or add the \
-                     model."
+                    "Add the model or change appearances to prevent invisible objects and possible Aurora crashes"
                 }
             };
             ui.add(egui::Label::new(text).wrap()).on_hover_text(why);
@@ -2362,7 +2357,7 @@ impl Form<'_> {
             let button = egui::Button::new(OUTLINE_COLOR_DEFAULT).small();
             reset = ui
                 .add_enabled(set, button)
-                .on_hover_text("Draws the outline in its usual color again")
+                .on_hover_text("Restore the default outline color")
                 .clicked();
             picked
         })
@@ -2696,7 +2691,10 @@ impl Form<'_> {
             let now = ui.ctx().cumulative_frame_nr();
             let mut query = ui
                 .data_mut(|d| d.remove_temp::<Filter>(state))
-                .filter(|(seen, also, _)| now.saturating_sub(*seen) <= 1 && *also == self.also)
+                .filter(|(seen, also, _)| {
+                    now.saturating_sub(*seen) <= 1
+                        && (Arc::ptr_eq(also, &self.also) || *also == self.also)
+                })
                 .map(|(_, _, q)| q)
                 .unwrap_or_default();
             let picked = list.show_retaining(ui, &mut query);
@@ -2765,7 +2763,7 @@ impl Form<'_> {
                 .clicked();
             save = ui
                 .button("Save Script Set")
-                .on_hover_text("Save these scripts as a script set file (.ini)")
+                .on_hover_text("Save these scripts as a script set (.ini)")
                 .clicked();
         });
         if load {
@@ -2850,8 +2848,9 @@ impl Form<'_> {
             self.hold_resref(ui, what, label, current);
             let key = ResKey::new(current, edit);
             let in_module = self.app.ws.as_ref().is_some_and(|w| w.module.contains(&key));
-            let in_game = self.app.game.as_deref().is_some_and(|g| g.resman.contains(&key));
-            if current.is_empty() || !(in_module || in_game) {
+            if current.is_empty()
+                || !(in_module || self.app.game.as_deref().is_some_and(|g| g.resman.contains(&key)))
+            {
                 // (Empty, or a name nothing has: New makes it, as File ›
                 // New Conversation does, and gives it to the object.)
                 let module = self.app.ws.is_some();
@@ -2864,23 +2863,33 @@ impl Form<'_> {
                 let tip = if !module {
                     "Open a module to make a conversation in it".to_string()
                 } else if current.is_empty() {
-                    format!("Make a new conversation for this {kind} and open it")
+                    format!("Create and open a conversation for this {kind}")
                 } else {
-                    format!("The module has no conversation of this name: make it for this {kind} and open it")
+                    format!("Create the missing conversation for this {kind} and open it")
                 };
                 let button = ui.add_enabled(module, egui::Button::new("New").small());
-                if button.on_hover_text(tip).on_disabled_hover_text("Open a module to make a conversation in it").clicked() {
+                if button
+                    .on_hover_text(tip)
+                    .on_disabled_hover_text("Open a module to make a conversation in it")
+                    .clicked()
+                {
                     let name = if current.is_empty() {
                         self.new_conversation_name()
                     } else {
                         current.to_string()
                     };
                     self.app.new_dialog = Some(name);
-                    self.app.new_dialog_for =
-                        Some((self.targets().map(|(k, p)| (k, p.clone())).collect(), label.to_string()));
+                    self.app.new_dialog_for = Some((
+                        self.targets().map(|(k, p)| (k, p.clone())).collect(),
+                        label.to_string(),
+                    ));
                 }
             } else if ui.add(egui::Button::new("Edit").small()).clicked() {
-                self.app.actions.push(Action::OpenTab(if in_module { tab(key) } else { Tab::Resource(key) }));
+                self.app.actions.push(Action::OpenTab(if in_module {
+                    tab(key)
+                } else {
+                    Tab::Resource(key)
+                }));
             }
         });
     }
@@ -2994,7 +3003,7 @@ impl Form<'_> {
     pub(crate) fn blueprint_resref(&mut self, ui: &mut Ui) {
         if self.several_blueprints() {
             ui.weak(format!("{} and {} more", self.key.resref, self.also.len()))
-                .on_hover_text("≠ before a field: the others have another value there");
+                .on_hover_text("≠ marks fields with different values");
             return;
         }
         if self.is_instance() {
@@ -3002,7 +3011,7 @@ impl Form<'_> {
             let field = BlueprintKind::from_restype(self.restype())
                 .map_or("TemplateResRef", |k| k.resref_field());
             let template = self.root.resref(field).map(|r| r.to_string()).unwrap_or_default();
-            ui.label(template).on_hover_text("The blueprint it was placed from");
+            ui.label(template).on_hover_text("Original blueprint");
             return;
         }
         let current = self.key.resref;
@@ -3107,11 +3116,6 @@ pub(crate) fn after_apply(app: &mut Moonglow, derived: Derived) {
 /// command, and points its editor at the new name.
 pub(crate) fn rename(app: &mut Moonglow, from: ResKey, to: ResRef) {
     app.rename_resource(from, to, false);
-}
-
-/// A blueprint editor tab.
-pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, key: ResKey) {
-    edit(app, ui, key, GffPath::root());
 }
 
 /// The blueprint type of the object at `path` in a GIT (its list's).
@@ -3458,28 +3462,28 @@ pub(crate) fn fit(ui: &Ui, want: f32) -> f32 {
     }
 }
 
-/// The Properties of the object at `path` in the document `key` (a
-/// blueprint at the root, or an object placed in an area's GIT).
-pub(crate) fn edit(app: &mut Moonglow, ui: &mut Ui, key: ResKey, path: GffPath) {
-    edit_many(app, ui, key, path, Vec::new());
-}
-
-/// The Properties of several objects or blueprints of one type at once
-/// (Aurora's multi-editor for placed objects): shown as the first, each
-/// field changed set on all.
-pub(crate) fn edit_many(
-    app: &mut Moonglow,
-    ui: &mut Ui,
-    key: ResKey,
-    path: GffPath,
-    also: Vec<(ResKey, GffPath)>,
-) {
+/// A Properties window uses all its paths for Cancel and those after
+/// the first for the form. Both lists belong to the tab. Rebuild them
+/// only when the objects change, including a move in the GIT.
+pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, tab: &Tab) {
+    let (targets, also) =
+        kept_for_key(ui.ctx(), ui.scope_id().with("property-targets"), tab, || {
+            let git = |area| ResKey::new(area, ResType::GIT);
+            let all: Vec<_> = match tab {
+                Tab::Instance { area, path } => vec![(git(*area), path.clone())],
+                Tab::Instances { objects } => {
+                    objects.iter().map(|(a, p)| (git(*a), p.clone())).collect()
+                }
+                Tab::Blueprint(key) => vec![(*key, GffPath::root())],
+                Tab::Blueprints(keys) => keys.iter().map(|k| (*k, GffPath::root())).collect(),
+                _ => unreachable!("not a Properties window"),
+            };
+            let also = Arc::new(all[1..].to_vec());
+            (Arc::new(all), also)
+        });
+    let (key, path) = targets[0].clone();
     let Some(root) = object_now(app, ui, &key, &path) else { return };
     let restype = instance_type(&path).unwrap_or(key.restype);
-    // The window this is, and the objects it edits.
-    let targets: Vec<(ResKey, GffPath)> =
-        std::iter::once((key, path.clone())).chain(also.iter().cloned()).collect();
-    let tab = tab_of(key, &path, &also);
     let (held, is_viewed) = looked_at(app, &key);
     // (Named, for a screen reader and the tests: the Properties panel
     // draws the same fields.)
@@ -3490,8 +3494,8 @@ pub(crate) fn edit_many(
         true => format!("{kind} blueprint header"),
         false => format!("{kind} properties header"),
     };
-    let title = Title { header, icon: crate::tabs::icon(&tab), name: &name, sub: &sub };
-    let pop_in = !path.0.is_empty() && app.docked_instance_tabs.contains(&tab);
+    let title = Title { header, icon: crate::tabs::icon(tab), name: &name, sub: &sub };
+    let pop_in = !path.0.is_empty() && app.docked_instance_tabs.contains(tab);
     let (pressed, popped_in) =
         ok_cancel_header_with(ui, &title, is_viewed || held.is_some(), OK_CANCEL_TIPS, pop_in);
     if popped_in {
@@ -3505,7 +3509,7 @@ pub(crate) fn edit_many(
         crate::plugin_pages::with_titled_pages(app, pages, titles, restype, &path);
     let page_key = (key, path.clone());
     let asked = app.blueprint_pages.get(&page_key).copied();
-    let page = asked.or_else(|| app.open_tabs.page(&tab, &pages)).unwrap_or(pages[0]);
+    let page = asked.or_else(|| app.open_tabs.page(tab, &pages)).unwrap_or(pages[0]);
     let mut top = pages.iter().position(|p| *p == page).unwrap_or(0);
     // (The pages one after another on one scroll, the list at their left:
     // `blueprint_pages` keeps the page at the top, and a page put there
@@ -3524,7 +3528,7 @@ pub(crate) fn edit_many(
     let shown = FormShown {
         key,
         path,
-        also: Arc::new(also),
+        also,
         root,
         restype,
         page,
@@ -3541,7 +3545,7 @@ pub(crate) fn edit_many(
         true => _ = app.blueprint_pages.insert(page_key, pages[top]),
         false => ui.ctx().request_repaint(),
     }
-    window_drawn(app, pending, &tab, &targets, pressed);
+    window_drawn(app, pending, tab, &targets, pressed);
 }
 
 /// What a Properties window's header calls what it edits (its name, and
@@ -3642,8 +3646,7 @@ pub const WINDOW_GROUP: &str = "Properties window";
 pub const OUTLINE_COLOR_LABEL: &str = "Outline color";
 
 /// The Outline color button's tip.
-pub const OUTLINE_COLOR_TIP: &str =
-    "Moonglow's own color for this outline, which Aurora drops when it saves";
+pub const OUTLINE_COLOR_TIP: &str = "Aurora discards this custom outline color on save";
 
 /// The Outline color row's button that takes the color off.
 pub const OUTLINE_COLOR_DEFAULT: &str = "Default";
@@ -4086,8 +4089,7 @@ pub(crate) fn mixed_mark(ui: &mut Ui, tip: impl Into<egui::WidgetText>) -> egui:
 }
 
 /// The tip of [`MIXED`].
-const MIXED_TIP: &str = "The objects differ here: this shows the first one's. What you set goes to \
-                         each.";
+const MIXED_TIP: &str = "Values differ (showing the first, editing all)";
 
 /// The look of a form that can't be changed (the game's blueprint, opened
 /// by View): its fields are flat and dim, and don't answer the pointer.

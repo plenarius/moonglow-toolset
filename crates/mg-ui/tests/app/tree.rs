@@ -511,7 +511,7 @@ fn deleting_says_what_names_it_and_takes_those_chosen_together() {
     h.state_mut().actions.push(mg_ui::Action::DeleteDialog(hello));
     h.run_steps(3);
     h.get_by_label("Delete hello.nss and its compiled script?");
-    h.get_by_label("1 place in the module names it, left as they are:");
+    h.get_by_label("1 place will still refer to it:");
     h.get_by_label("  start › creature GREETER › OnSpawn");
     h.get_by_label("Spelled out in scripts (1), which may mean it:");
     h.get_by_label_contains("caller.nss line 2: ExecuteScript(\"hello\", OBJECT_SELF);");
@@ -526,7 +526,7 @@ fn deleting_says_what_names_it_and_takes_those_chosen_together() {
     h.state_mut().actions.push(mg_ui::Action::DeleteDialog(yard_are));
     h.run_steps(3);
     h.get_by_label("Delete the area yard and everything placed in it?");
-    h.get_by_label("1 place in the module names it, left as they are:");
+    h.get_by_label("1 place will still refer to it:");
     h.get_by_label("  start › door TO_YARD › LinkedTo");
     h.get_by_label("Edit › Undo brings back what is deleted.");
     h.get_by_label("Cancel").click();
@@ -3065,6 +3065,15 @@ fn several_conversations_are_exported_as_ink_twine_text_and_csv() {
     h.run_steps(3);
     assert!(h.state().dialog_export_ask.is_none());
     assert_ne!(read(ink.join("gate.ink")), b"kept", "overwritten");
+    // The replacement applies only to files in the question.
+    std::fs::remove_file(ink.join("well.ink")).unwrap();
+    std::fs::write(ink.join("gate.ink"), b"old").unwrap();
+    export(&mut h, "gate", "Export as Ink…", &ink);
+    std::fs::write(ink.join("well.ink"), b"late").unwrap();
+    h.get_by_label("Replace 2").click();
+    settle(&mut h);
+    assert_eq!(read(ink.join("well.ink")), b"late");
+    assert_ne!(read(ink.join("gate.ink")), b"old");
     // One that can't be read: named, with why; the rest written.
     h.get_by_label("broken").click_modifiers(egui::Modifiers::COMMAND);
     h.run_steps(2);

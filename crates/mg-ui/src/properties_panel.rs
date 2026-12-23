@@ -31,11 +31,10 @@ use crate::{Action, Moonglow, Tab};
 
 /// What the panel says with nothing selected.
 pub const NOTHING_SELECTED: &str =
-    "Click an object to see its properties here, or drag a box over several of one type.";
+    "Select an object or drag a box around several of the same type.";
 /// Open in Tab's name and tip.
 pub const OPEN_IN_TAB: &str = "Open in Tab";
-const OPEN_IN_TAB_TIP: &str =
-    "Open these properties in a tab or window of their own, with OK and Cancel";
+const OPEN_IN_TAB_TIP: &str = "Open Properties separately with OK and Cancel";
 
 /// What is selected in an area, as the panel shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,13 +53,11 @@ pub(crate) fn selected(app: &Moonglow, area: ResRef) -> Selected {
     let Some(&(kind, _)) = view.selection.first() else {
         return Selected::Nothing(view.start_selected);
     };
-    if view.selection.iter().all(|(k, _)| *k == kind) {
-        return Selected::Objects(kind, view.selection.len());
+    let kinds = view.selection.iter().fold(0u16, |bits, (k, _)| bits | (1 << k.index()));
+    match kinds.count_ones() {
+        1 => Selected::Objects(kind, view.selection.len()),
+        n => Selected::Mixed(view.selection.len(), n as usize),
     }
-    let mut kinds: Vec<ObjectKind> = view.selection.iter().map(|(k, _)| *k).collect();
-    kinds.sort_by_key(|k| k.index());
-    kinds.dedup();
-    Selected::Mixed(view.selection.len(), kinds.len())
 }
 
 /// The area the editor `editor` is (the active docked one, or the floating
@@ -127,9 +124,23 @@ fn window_of(app: &Moonglow, area: ResRef) -> Option<Tab> {
 /// as the frame began where the dock is out of reach: a dragged out
 /// area's window draws its panel while the editor area is drawn.)
 fn open_on(app: &Moonglow, area: ResRef, paths: &[GffPath]) -> Option<Tab> {
+    let chosen = std::cell::OnceCell::new();
     let theirs = |t: &Tab| match t {
         Tab::Instance { area: a, path } => *a == area && paths.contains(path),
-        Tab::Instances { objects } => objects.iter().any(|(a, p)| *a == area && paths.contains(p)),
+        Tab::Instances { objects } => objects.iter().any(|(a, p)| {
+            if *a != area {
+                return false;
+            }
+            if paths.first() == Some(p) {
+                return true;
+            }
+            if paths.len() <= 8 || objects.len() <= 8 {
+                return paths.contains(p);
+            }
+            chosen
+                .get_or_init(|| paths.iter().collect::<std::collections::HashSet<_>>())
+                .contains(p)
+        }),
         _ => false,
     };
     let docked = app.dock.iter_all_tabs().map(|(_, t)| t);
@@ -162,7 +173,7 @@ pub(crate) fn open_in_tab_button(app: &Moonglow, ui: &mut Ui, editor: Option<&Ta
     let button = mg_uikit::IconButton::new(mg_uikit::Icon::OpenInTab, OPEN_IN_TAB).icon_only(true);
     ui.add_enabled(can, button)
         .on_hover_text(OPEN_IN_TAB_TIP)
-        .on_disabled_hover_text("Select an object, or several of one type, to open them")
+        .on_disabled_hover_text("Select one object or several of the same type")
         .clicked()
 }
 

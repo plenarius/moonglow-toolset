@@ -29,6 +29,7 @@ use super::controls::{self as names, Toggle};
 use super::header_menu::{self, Ask};
 use super::tools::AreaTool;
 use super::{AreaView, Fade, copy_selection, held_menu, share_shown};
+use crate::terrain_mode::rotate_keys;
 use crate::{Action, Moonglow};
 
 /// The header's accessible name (its group), which tests find its
@@ -63,7 +64,7 @@ pub(crate) const CLEAR_MEASURE: &str = "Clear Measure";
 pub(crate) const BRUSH_IN_HAND: &str = "Brush in Hand";
 pub(crate) const ERASER: &str = "Eraser";
 /// More's tooltip.
-const MORE_TIP: &str = "More: controls with no room on the row, and To Scratch";
+const MORE_TIP: &str = "More: show hidden controls and To Scratch";
 
 /// The gap between a combo box's lead icon and its box.
 const LEAD_GAP: f32 = 2.0;
@@ -128,7 +129,7 @@ fn grids_on_lines(squares: u8) -> Vec<u16> {
 /// (`squares` across a tile), which of its steps reach every line of it.
 fn snap_grid_tip(squares: u8) -> String {
     if squares <= 1 {
-        return "Choose the grid that objects snap to".into();
+        return "Choose the grid spacing for snapping objects".into();
     }
     let on: Vec<String> = grids_on_lines(squares).into_iter().map(grid_text).collect();
     let list = match on.as_slice() {
@@ -138,7 +139,7 @@ fn snap_grid_tip(squares: u8) -> String {
         [] => String::new(),
     };
     let side = squares_text(squares);
-    format!("Choose the grid that objects snap to: {list} reach every line of the {side} grid")
+    format!("Snap steps that reach every {side} grid line include {list}")
 }
 
 pub(crate) fn angle_text(degrees: u16) -> String {
@@ -154,10 +155,10 @@ fn snap_toggle(ui: &mut Ui, on: &mut bool, icon: Icon, name: &str, tip: &str) {
 
 /// The tooltips of Snap to Grid and Snap to Angle, each with its key
 /// where the builder gave it one.
-#[derive(Clone)]
 struct SnapTips {
     grid: String,
     angle: String,
+    step: String,
 }
 
 /// Snap to Grid and its combo box (`value`: the grid and whether it
@@ -178,11 +179,11 @@ fn snap_combo(ui: &mut Ui, value: &Cell<(u16, bool)>, width: f32, squares: u8, t
 
 /// Snap to Angle and its combo box, with any other angle in whole
 /// degrees.
-fn turn_combo(ui: &mut Ui, value: &Cell<(u16, bool)>, width: f32, tip: &str) {
+fn turn_combo(ui: &mut Ui, value: &Cell<(u16, bool)>, width: f32, tips: &SnapTips) {
     let (mut v, mut on) = value.get();
     let shown = angle_text(v);
     combo_row(ui);
-    snap_toggle(ui, &mut on, crate::icons::TURN, names::SNAP_TO_ANGLE, tip);
+    snap_toggle(ui, &mut on, crate::icons::TURN, names::SNAP_TO_ANGLE, &tips.angle);
     let r = crate::widgets::dropdown("snap-angle")
         .selected_text(shown)
         .width(width)
@@ -205,7 +206,7 @@ fn turn_combo(ui: &mut Ui, value: &Cell<(u16, bool)>, width: f32, tip: &str) {
                 });
             },
         )
-        .on_hover_text("Choose the angle that objects snap to and Q and E turn by");
+        .on_hover_text(&tips.step);
     name_combo(ui, &r, SNAP_ANGLE);
     value.set((v, on));
 }
@@ -215,7 +216,7 @@ fn fade_combo(ui: &mut Ui, value: &Cell<Fade>, width: f32) {
     let mut v = value.get();
     combo_row(ui);
     lead_icon(ui, crate::icons::FADE, names::FADE_GEOMETRY);
-    let tip = "Hide the roofs and upper walls the game fades, to see what is under them";
+    let tip = "Hide roofs and upper walls that fade in the game";
     let r = crate::widgets::dropdown("fade-geometry")
         .selected_text(v.name())
         .width(width)
@@ -284,7 +285,7 @@ fn tool_mark(ui: &mut Ui, icon: Icon, name: &str) {
     ui.painter().text(at, egui::Align2::LEFT_CENTER, name, font, t.text_2);
     let label = format!("Tool in hand: {name}");
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
-    r.on_hover_text("The tool in hand. The controls after it are its own.");
+    r.on_hover_text("The current tool and its controls");
 }
 
 /// The width of [`tool_mark`] for `name`.
@@ -374,7 +375,6 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
     // AreaTiles board.)
     let tiling = tool == AreaTool::Tiles;
     let mut tile_properties = !app.settings.hide_tile_properties;
-    let tile_tips = tiling.then(|| tiles_tips(app, ui.ctx()));
     let selected = view.selection.len();
     let prefab = (selected > 1).then(|| format!("Save {selected} as Prefab…"));
     let warning = warnings(view);
@@ -385,7 +385,6 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
     let brush = crate::terrain_mode::active(app, view);
     let erasing = brush.as_ref().is_some_and(|b| b.brush == mg_area::terrain::Brush::Eraser);
     let mut eraser = erasing;
-    let eraser_key = app.keymap.label(crate::keys::Cmd::Eraser, &ctx);
 
     // The toggles' commands asked since the last frame (TB-6), on the
     // locals as a click would.
@@ -429,12 +428,17 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
             T::TileProperties => {}
         }
     }
+    use crate::keys::Cmd;
+    let turns =
+        rotate_keys(&keymap.label(Cmd::TurnLeft, &ctx), &keymap.label(Cmd::TurnRight, &ctx));
+    let step = "Set the angle for snapping and turning";
     let snap_tips = SnapTips {
-        grid: keyed(Toggle::SnapToGrid, "Snap to Grid: moved and placed objects stop on the grid"),
-        angle: keyed(
-            Toggle::SnapToAngle,
-            "Snap to Angle: turned objects stop at each step of the angle",
+        step: if turns.is_empty() { step.to_string() } else { format!("{step} ({turns})") },
+        grid: keyed(
+            Toggle::SnapToGrid,
+            "Snap to Grid: align objects to the grid when moving or placing",
         ),
+        angle: keyed(Toggle::SnapToAngle, "Snap to Angle: turn objects in fixed steps"),
     };
 
     // The widths of the parts of the caller's, measured as the header
@@ -476,26 +480,23 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
     }
     if painting {
         let (snap, turn) = (&snap, &turn);
-        let tips = snap_tips.clone();
+        let tips = &snap_tips;
         let placing = move |ui: &mut Ui| {
             snap_combo(ui, snap, snap_width, squares_now, &tips.grid);
             ui.add_space(LEAD_GAP);
-            turn_combo(ui, turn, turn_width, &tips.angle);
+            turn_combo(ui, turn, turn_width, tips);
         };
         h = crate::paint_mode::header_items(h, ui, &paint, placing, layout.tool, layout.full);
     }
-    if let Some(tile_tips) = tile_tips.as_ref() {
-        let has = !view.tile_selection.is_empty();
-        let paste = app.tile_clip.as_ref().zip(view.terrain.as_ref());
-        let paste = paste.is_some_and(|(c, t)| c.tileset == t.tileset);
-        h = tiles_items(h, has, paste, tile_tips, &mut tile_properties, layout.tool, layout.full);
+    if tiling {
+        h = tiles_items(h, app, view, &ctx, &mut tile_properties, &layout);
     }
     if tool == AreaTool::Ruler {
         let copy = app.keymap.label_of("copy", &ctx);
         let copy = if copy.is_empty() { "Ctrl+C".to_string() } else { copy };
         let item = Item::button(Icon::Copy, COPY_MEASURE)
             .enabled(measured)
-            .tip(format!("Copy Measure: the two points and the measure, as text ({copy})"));
+            .tip(format!("Copy Measure: copy both points and the measurement as text ({copy})"));
         h = h.left(item);
         let item = Item::button(Icon::Close, CLEAR_MEASURE)
             .shown_words("Clear")
@@ -519,10 +520,8 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
         h = h.left(item);
     }
     if tool == AreaTool::Terrain {
-        let tip = match eraser_key.as_str() {
-            "" => "Eraser: paint each tile back to the tileset's default terrain".to_string(),
-            k => format!("Eraser: paint each tile back to the tileset's default terrain ({k})"),
-        };
+        let tip = format!("Eraser: {}", crate::terrain_mode::ERASE_TIP);
+        let tip = keymap.titled(&tip, Cmd::Eraser, &ctx);
         h = h.left(Item::toggle(Some(crate::icons::ERASER), ERASER, &mut eraser).tip(tip));
     }
     if tool == AreaTool::Select {
@@ -534,7 +533,7 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
             })
             .primary();
         h = h.left(if shown(names::SNAP_TO_GRID) { grid } else { grid.in_more() });
-        let (value, tip) = (&turn, &snap_tips.angle);
+        let (value, tip) = (&turn, &snap_tips);
         let angle_control = move |ui: &mut Ui| turn_combo(ui, value, turn_width, tip);
         let angle = Item::custom(names::SNAP_TO_ANGLE, lead + turn_width, angle_control)
             .more(lead + turn_width, move |ui| {
@@ -550,8 +549,7 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
         if shown(names::TOGETHER) {
             let tip = keyed(
                 Toggle::Together,
-                "Together: turn several selected objects about their middle as one. Off, each turns \
-             in place.",
+                "Together: rotate around the selection center (off rotates each object in place)",
             );
             has_placing = true;
             if !layout.toggles {
@@ -565,8 +563,7 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
         if shown(names::ONTO_OBJECTS) {
             let tip = keyed(
                 Toggle::OntoObjects,
-                "Onto Objects: put what is placed, or dragged with Stick to Ground, on the placeable \
-             or door under it",
+                "Onto Objects: place or drag onto doors and placeables (drag with Stick to Ground)",
             );
             has_placing = true;
             if !layout.toggles {
@@ -581,8 +578,7 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
         if shown(names::STICK_TO_GROUND) {
             let tip = keyed(
                 Toggle::StickToGround,
-                "Stick to Ground: a drag sets placeables, doors, items and stores on the floor under \
-             them, and Space held during a drag flips it",
+                "Stick to Ground: drag objects along the floor (hold Space to reverse)",
             );
             let icon = crate::icons::STICK_TO_GROUND;
             has_placing = true;
@@ -618,7 +614,7 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
             if shown(name) {
                 let row = PopCheck::new(on, kind.label()).name(name.as_str());
                 let row = row.icon(crate::icons::object(kind));
-                pop = pop.check(row.tip(keyed(Toggle::Show(kind), "Show or hide them")));
+                pop = pop.check(row.tip(keyed(Toggle::Show(kind), "Toggle this object type")));
                 any = true;
             }
         }
@@ -640,8 +636,7 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
             pop = pop.action(PopAction::new("None").icon(crate::icons::SHOW_NONE).tip(tip));
         }
         if any || all || none {
-            let tip =
-                format!("Show: which kinds of placed objects the view draws, {count} of 10 shown");
+            let tip = format!("Show: choose which object types to display ({count} of 10 shown)");
             let item = Item::popover(Some(Icon::Eye), pop).words_icon(true).tip(tip);
             let item = if layout.show_words {
                 item.count(format!("{count}/10"))
@@ -672,8 +667,7 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
     }
     if shown(names::DAY_AND_NIGHT) {
         if compact {
-            let tip =
-                keyed(Toggle::DayAndNight, "Day and Night: show the area at night (off: by day)");
+            let tip = keyed(Toggle::DayAndNight, "Day and Night: switch between day and night");
             let item = Item::toggle(
                 Some(if moon { crate::icons::NIGHT } else { Icon::Sun }),
                 names::DAY_AND_NIGHT,
@@ -964,7 +958,7 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
     h = shortcuts_on(h, "Audio shortcuts", shortcuts);
     if shown(names::AREA_PROPERTIES) {
         let item = Item::button(crate::icons::AREA_PROPERTIES, names::AREA_PROPERTIES)
-            .tip("Area Properties: edit the area's name, size, scripts and settings");
+            .tip("Area Properties: edit the area's name, size, scripts, and settings");
         h = h.right(layout.place(
             if layout.properties_words { item.words_icon(false) } else { item.icon_only() },
             layout.properties,
@@ -989,7 +983,7 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
     if shown(names::TO_SCRATCH) {
         let scratch_tip = crate::transfer::scratch_tip(
             app.settings.scratch_dir.as_deref(),
-            "the area and the blueprints, scripts and conversations it uses",
+            "the area and its blueprints, scripts, and conversations",
         );
         let item = Item::button(crate::icons::TO_SCRATCH, names::TO_SCRATCH).tip(scratch_tip);
         h = h.right(item.in_more());
@@ -998,7 +992,7 @@ pub(super) fn header(app: &mut Moonglow, ui: &mut Ui, view: &mut AreaView) {
     // (the palette's Prefabs has them).
     if let Some(prefab) = &prefab {
         let item = Item::button(crate::icons::PREFABS, prefab.as_str())
-            .tip("Keep the selected objects as a group, to place again in any module");
+            .tip("Save the selection as a group for use in any module");
         h = h.right(item.in_more());
     }
     h = h.right(Item::button(Icon::Settings, header_menu::CUSTOMIZE).in_more());
@@ -1256,29 +1250,6 @@ pub(crate) const PASTE: &str = "Paste Tiles";
 pub(crate) const DELETE: &str = "Delete Tiles";
 pub(crate) const TILE_PROPERTIES: &str = "Tile Properties";
 
-/// Select Tiles' commands' tips, with their keys as bound (the AreaTiles
-/// board's words).
-struct TilesTips {
-    refine: String,
-    previous: String,
-    next: String,
-    rotate: String,
-    cut: String,
-    copy: String,
-    paste: String,
-    delete: String,
-}
-
-/// Rotate Tile's keys in its tip: `turn` (a quarter counterclockwise)
-/// and `clockwise`, each where it is bound.
-fn rotate_keys(turn: String, clockwise: String) -> String {
-    match (turn, clockwise) {
-        (k, c) if c.is_empty() => k,
-        (k, c) if k.is_empty() => format!("{c} clockwise"),
-        (k, c) => format!("{k}, or {c} clockwise"),
-    }
-}
-
 /// Delete Tiles' keys in its tip: Delete, and the Eraser's `eraser` where
 /// it is bound.
 fn delete_keys(eraser: String) -> String {
@@ -1288,92 +1259,95 @@ fn delete_keys(eraser: String) -> String {
     }
 }
 
-/// The tips of Select Tiles' commands, each with its keys as Options ›
-/// Keyboard has them.
-fn tiles_tips(app: &Moonglow, ctx: &egui::Context) -> TilesTips {
-    use crate::keys::Cmd;
-    let key = |cmd: Cmd| app.keymap.label(cmd, ctx);
-    let with = |words: &str, keys: String| match keys.is_empty() {
-        true => words.to_string(),
-        false => format!("{words} ({keys})"),
-    };
-    let rotate = rotate_keys(key(Cmd::RotateTile), key(Cmd::RotateTileClockwise));
-    // (egui's own Copy, Cut and Paste, which Options › Keyboard doesn't
-    // bind.)
-    let ctrl = if ctx.os() == egui::os::OperatingSystem::Mac { "Cmd" } else { "Ctrl" };
-    let edit = |key: char| format!("{ctrl}+{key}");
-    TilesTips {
-        refine: with("Refine Tile: the next tile that fits here", key(Cmd::RefineTile)),
-        previous: with(
-            "Previous Tile Appearance: a step back through them",
-            key(Cmd::PreviousTileAppearance),
-        ),
-        next: with("Next Tile Appearance: another tile of this kind", key(Cmd::NextTileAppearance)),
-        rotate: with("Rotate Tile: a quarter turn where it still fits", rotate),
-        cut: with("Cut Tiles", edit('X')),
-        copy: with("Copy Tiles", edit('C')),
-        paste: with("Paste Tiles: click to place the copies", edit('V')),
-        delete: with(
-            "Delete Tiles: remove crossers, and a group or a feature whole",
-            delete_keys(key(Cmd::Eraser)),
-        ),
+/// Keep the shortcut last, including when the command is disabled.
+fn tile_tip(name: &str, action: &str, keys: &str) -> String {
+    let mut tip = String::with_capacity(name.len() + action.len() + keys.len() + 5);
+    tip.push_str(name);
+    if !action.is_empty() {
+        tip.push_str(": ");
+        tip.push_str(action);
     }
+    if !keys.is_empty() {
+        tip.push_str(" (");
+        tip.push_str(keys);
+        tip.push(')');
+    }
+    tip
 }
 
-/// Select Tiles' commands in the header's left group, in place of the
-/// Select tool's options (the AreaTiles board): Refine Tile, the joined ‹
-/// Appearance ›, Rotate, a line, Cut, Copy and Paste joined, Delete and
-/// the Tile Properties toggle. What acts on the tiles selected is grayed
-/// with none (`has`); Paste where no tiles of the area's tileset are
-/// copied (`paste`).
+/// Select Tiles replaces the Select tool's options. Both widths use the same
+/// tips and shortcuts, including the reason a command is unavailable.
 fn tiles_items<'a>(
     h: EditorHeader<'a>,
-    has: bool,
-    paste: bool,
-    tips: &'a TilesTips,
+    app: &Moonglow,
+    view: &AreaView,
+    ctx: &egui::Context,
     tile_properties: &'a mut bool,
-    named: bool,
-    full: bool,
+    layout: &Layout,
 ) -> EditorHeader<'a> {
-    let none = "Select tiles first";
-    let tip = |t: &str| if has { t.to_string() } else { format!("{t}. {none}.") };
-    let refine = Item::button(crate::icons::REFINE, REFINE).icon_only().enabled(has);
-    let appearance = Item::joined(APPEARANCE, {
-        let mut parts = vec![
-            Joined::button(crate::icons::PREVIOUS_APPEARANCE, PREVIOUS).tip(tip(&tips.previous)),
-        ];
-        if named {
-            parts.push(Joined::words(APPEARANCE));
-        }
-        parts.push(Joined::button(crate::icons::NEXT_APPEARANCE, NEXT).tip(tip(&tips.next)));
-        parts
-    })
-    .enabled(has);
-    let rotate = Item::button(Icon::Rotate, ROTATE)
-        .shown_words("Rotate")
-        .enabled(has)
-        .tip(tip(&tips.rotate));
-    if !full {
+    use crate::keys::Cmd;
+    let has = !view.tile_selection.is_empty();
+    let paste = app.tile_clip.as_ref().zip(view.terrain.as_ref());
+    let paste = paste.is_some_and(|(c, t)| c.tileset == t.tileset);
+    let key = |cmd| app.keymap.label(cmd, ctx);
+    let tip = |name: &str, action: &str, keys: String| {
+        tile_tip(name, if has { action } else { "select tiles first" }, &keys)
+    };
+    let refine = Item::button(crate::icons::REFINE, REFINE).icon_only().enabled(has).tip(tip(
+        REFINE,
+        "use the next tile that fits here",
+        key(Cmd::RefineTile),
+    ));
+    let appearance =
+        Item::joined(APPEARANCE, {
+            let mut parts = vec![Joined::button(crate::icons::PREVIOUS_APPEARANCE, PREVIOUS).tip(
+                tip(PREVIOUS, "use the previous matching tile", key(Cmd::PreviousTileAppearance)),
+            )];
+            if layout.tool {
+                parts.push(Joined::words(APPEARANCE));
+            }
+            parts.push(Joined::button(crate::icons::NEXT_APPEARANCE, NEXT).tip(tip(
+                NEXT,
+                "use the next matching tile",
+                key(Cmd::NextTileAppearance),
+            )));
+            parts
+        })
+        .enabled(has);
+    let turns = rotate_keys(&key(Cmd::RotateTile), &key(Cmd::RotateTileClockwise));
+    let rotate = Item::button(Icon::Rotate, ROTATE).shown_words("Rotate").enabled(has).tip(tip(
+        ROTATE,
+        "turn 90° counterclockwise where it fits",
+        turns,
+    ));
+
+    // egui handles the clipboard keys independently of Options › Keyboard.
+    let ctrl = if ctx.os() == egui::os::OperatingSystem::Mac { "Cmd" } else { "Ctrl" };
+    let cut_tip = tip(CUT, "", format!("{ctrl}+X"));
+    let copy_tip = tip(COPY, "", format!("{ctrl}+C"));
+    let paste_tip = tile_tip(
+        PASTE,
+        if paste { "click to place the copies" } else { "copy tiles from this tileset first" },
+        &format!("{ctrl}+V"),
+    );
+    let delete_tip = tip(
+        DELETE,
+        crate::tile_select::delete_tip(app.settings.edit_group_tiles),
+        delete_keys(key(Cmd::Eraser)),
+    );
+    if !layout.full {
         let mut menu = Popover::new("Tiles").title(Some(Icon::Cut), "Tiles");
         for (name, enabled, why) in [
-            (CUT, has, tip(&tips.cut)),
-            (COPY, has, tip(&tips.copy)),
-            (
-                PASTE,
-                paste,
-                if paste {
-                    tips.paste.clone()
-                } else {
-                    format!("{}. Copy tiles of this tileset first.", tips.paste)
-                },
-            ),
-            (DELETE, has, tip(&tips.delete)),
+            (CUT, has, cut_tip),
+            (COPY, has, copy_tip),
+            (PASTE, paste, paste_tip),
+            (DELETE, has, delete_tip),
         ] {
             menu = menu.action(PopAction::new(name).enabled(enabled).tip(why));
         }
         menu = menu.check(PopCheck::new(tile_properties, TILE_PROPERTIES));
         return h
-            .left(refine.tip(tip(&tips.refine)))
+            .left(refine)
             .left(appearance)
             .left(rotate.icon_only())
             .left(Item::popover(Some(Icon::Cut), menu).tip("Tile commands and Tile Properties"));
@@ -1381,18 +1355,15 @@ fn tiles_items<'a>(
     let clipboard = Item::joined(
         TILE_CLIPBOARD,
         vec![
-            Joined::button(Icon::Cut, CUT).enabled(has).tip(tip(&tips.cut)),
-            Joined::button(Icon::Copy, COPY).enabled(has).tip(tip(&tips.copy)),
-            Joined::button(Icon::Paste, PASTE).enabled(paste).tip(match paste {
-                true => tips.paste.clone(),
-                false => format!("{}. Copy tiles of this tileset first.", tips.paste),
-            }),
+            Joined::button(Icon::Cut, CUT).enabled(has).tip(cut_tip),
+            Joined::button(Icon::Copy, COPY).enabled(has).tip(copy_tip),
+            Joined::button(Icon::Paste, PASTE).enabled(paste).tip(paste_tip),
         ],
     );
-    let delete = Item::button(Icon::Delete, DELETE).icon_only().enabled(has).tip(tip(&tips.delete));
+    let delete = Item::button(Icon::Delete, DELETE).icon_only().enabled(has).tip(delete_tip);
     let props = Item::toggle(None, TILE_PROPERTIES, tile_properties)
-        .tip("Tile Properties of the tiles selected, in the Right Dock");
-    h.left(refine.tip(tip(&tips.refine)))
+        .tip("Open Tile Properties for the selection in the Right Dock");
+    h.left(refine)
         .left(appearance)
         .left(rotate)
         .left(Item::separator())
@@ -1449,67 +1420,59 @@ fn tiles_asked(
     }
 }
 
-pub(crate) const START_TIP: &str =
-    "Show Start Location: its marker is a blue ring with a red arrow";
+pub(crate) const START_TIP: &str = "Show Start Location: display a blue ring with a red arrow";
 const ALL_TIP: &str = "Show every kind of placed object";
 const NONE_TIP: &str = "Hide every kind of placed object";
-const SHADOWS_TIP: &str = "Shadows: show the game's shadows, or hide them all";
-const SHADOWS_ARROW_TIP: &str = "Which shadows, and their quality";
+const SHADOWS_TIP: &str = "Shadows: show or hide all shadows";
+const SHADOWS_ARROW_TIP: &str = "Shadows: choose shadow types and quality";
 const PLACED_TIP: (&str, &str) =
     ("Play the area's placed sound objects", "Play Placed Sounds: the area's placed sound objects");
 const AMBIENT_TIP: (&str, &str) =
     ("Play the area's ambient sound", "Play Ambient Sound: the area's ambient sound");
 const MUSIC_TIP: (&str, &str) =
     ("Play the area's ambient music", "Play Ambient Music: the area's ambient music");
-const SUN_TIP: &str =
-    "The sun's by day and the moon's at night, cast by tiles and static placeables";
-const CREATURES_TIP: &str =
-    "Creatures, doors and dynamic placeables cast shadows too, as at the game's best detail";
-const LIGHTS_TIP: &str = "Without sun or moon, creatures, doors and dynamic placeables cast shadows from the nearest lights";
+const SUN_TIP: &str = "Show sun and moon shadows from tiles and static placeables";
+const CREATURES_TIP: &str = "Show shadows from creatures, doors, and dynamic placeables";
+const LIGHTS_TIP: &str = "Use nearby lights for creature, door, and dynamic placeable shadows without sunlight or moonlight";
 /// (Grayed out without Creature shadows, its check kept: the lights'
 /// shadows are the creatures', as in the game.)
-const LIGHTS_OFF_TIP: &str = "Check Creature Shadows first: creatures cast these";
-const PLAYER_LIGHT_TIP: &str =
-    "Light the start location as the game lights the player in a dim area";
+const LIGHTS_OFF_TIP: &str = "Enable Creature Shadows first";
+const PLAYER_LIGHT_TIP: &str = "Show the player's light at the start location in dim areas";
 // (Each pair: the popover row's tip beside its words, and the tip of its
 // icon alone on the wide row, which names it first: the style guide.)
 const ANIMATIONS_TIP: (&str, &str) = (
-    "Play placed objects' animations, in every area view. Off, they hold still.",
-    "Animations: play placed objects' animations in every area view. Off, they hold still.",
+    "Animate placed objects in all area views",
+    "Animations: animate placed objects in all area views",
 );
 const GRASS_TIP: (&str, &str) = (
-    "Draw the tileset's and the area's own grass, in every area view",
-    "Grass: draw the tileset's and the area's own grass, in every area view",
+    "Draw tileset and area grass in all area views",
+    "Grass: draw tileset and area grass in all area views",
 );
 const TILE_BORDER_TIP: (&str, &str) = (
-    "Draw the tileset's edge tiles past the area's edge, as the game does",
-    "Tile Border: draw the tileset's edge tiles past the area's edge",
+    "Draw the tileset's border tiles beyond the area",
+    "Tile Border: draw the tileset's border tiles beyond the area",
 );
-const SKY_TIP: (&str, &str) = (
-    "Draw the area's skybox around the view, as the game does",
-    "Sky: draw the area's skybox around the view, as the game does",
-);
+const SKY_TIP: (&str, &str) = ("Draw the area's skybox", "Sky: draw the area's skybox");
 const NO_SKY_TIP: (&str, &str) = (
     "This area has no skybox, so Sky changes nothing here",
     "Sky: this area has no skybox, so Sky changes nothing here",
 );
 const SHADERS_TIP: (&str, &str) = (
-    "Draw with the game's own shaders. Off, with Moonglow's own (every 3D view).",
-    "Shaders: draw with the game's own shaders. Off, with Moonglow's own.",
+    "Switch all 3D views between game shaders and Moonglow's shaders",
+    "Shaders: use game shaders in all 3D views (off uses Moonglow's)",
 );
 const MINIMAP_TIP: (&str, &str) = (
-    "Show the area's map in a corner: click or drag on it to look there",
-    "Minimap: the area's map in a corner. Click it to look there.",
+    "Click or drag on the corner map to look around",
+    "Minimap: show the corner map and click or drag to look around",
 );
 const GROUND_TIP: &str = "Show the ground's walkmesh, walkable faces in green";
-const OBJECTS_TIP: &str =
-    "Show where placeables and doors keep creatures out: placeables orange, doors blue";
+const OBJECTS_TIP: &str = "Show blocked areas in orange for placeables and blue for doors";
 const TRAPS_TIP: (&str, &str) = (
-    "Outline trapped doors and placeables in red, as the game shows a found trap",
+    "Outline trapped doors and placeables in red",
     "Traps: outline trapped doors and placeables in red",
 );
 const GUIDES_TIP: (&str, &str) = (
-    "Show where a placeable or door you move lines up with others",
+    "Show alignment guides when moving placeables or doors",
     "Alignment Guides: show where a moved object lines up",
 );
 const RANGES_TIP: (&str, &str) = (
@@ -1519,11 +1482,12 @@ const RANGES_TIP: (&str, &str) = (
 /// The wide row's arrows and the Overlays switch's icon (the proposal's
 /// section 5.2).
 const LIGHTING_ARROW_TIP: &str = "Lighting settings: Fog and Player's Light";
-const OVERLAYS_ARROW_TIP: &str = "Overlay settings: grid, minimap, guides, traps and sound ranges";
+const OVERLAYS_ARROW_TIP: &str =
+    "Overlays: adjust the grid, minimap, guides, traps, and sound ranges";
 const OVERLAYS_TIP: &str = "Overlays: show or hide every overlay at once";
-const GRID_TIP: &str = "Grid: show the tile grid. Hold or right-click to subdivide it.";
-const WALKMESH_TIP: &str = "Walkmesh: show the walkmeshes chosen last, or hide them";
-const WALKMESH_ARROW_TIP: &str = "Which walkmeshes: the ground's and the objects'";
+const GRID_TIP: &str = "Grid: show the tile grid (hold or right-click to subdivide)";
+const WALKMESH_TIP: &str = "Walkmesh: show or hide the last selected walkmeshes";
+const WALKMESH_ARROW_TIP: &str = "Walkmesh: choose ground and object walkmeshes";
 
 /// The view has the same budget no matter which tool is active. The
 /// numbers are usable pane widths in points, after the warning badge.
@@ -1680,7 +1644,7 @@ fn shadow_limit(view: &AreaView, lit: bool, night: bool, kinds: Shadows) -> Opti
         && !mg_area::View::light_shadows_cast(kinds.creatures, kinds.lights)
     {
         return Some(
-            "This time of day has no sky shadows. Enable Creature Shadows and Light Shadows for nearby lights.",
+            "No sky shadows now. Enable Creature Shadows and Light Shadows for nearby lights.",
         );
     }
     None
@@ -1731,12 +1695,8 @@ fn quality_row(ui: &mut Ui, quality: &Cell<crate::settings::ShadowQuality>) {
     use crate::settings::ShadowQuality::{Fast, High};
     ui.label("Quality");
     let choices = [
-        (Fast, "Fast", "A shadow map: cheap in every area, its edges stepped up close"),
-        (
-            High,
-            "High",
-            "Stencil shadow volumes, as sharp as the game's. Slower in the largest areas.",
-        ),
+        (Fast, "Fast", "Use faster shadow maps with stepped edges up close"),
+        (High, "High", "Draw sharp stencil shadows at a higher cost in large areas"),
     ];
     let width: f32 = (choices.iter())
         .map(|(_, w, _)| text_width(ui, w) + 2.0 * metrics::CONTROL_PADDING_X)
@@ -1782,7 +1742,7 @@ fn shadows_popover<'a>(
 }
 
 const SUBDIVIDE_TIP: &str = "Divide each tile of the grid into smaller squares";
-const SUBDIVIDE_OFF_TIP: &str = "Check Grid first: Subdivide divides its tiles";
+const SUBDIVIDE_OFF_TIP: &str = "Turn on Grid to subdivide tiles";
 
 /// A Subdivide choice's words: the side of its squares.
 fn squares_text(squares: u8) -> String {
@@ -1884,10 +1844,9 @@ mod tests {
         }
         assert_eq!(
             snap_grid_tip(4),
-            "Choose the grid that objects snap to: 0.25 m, 0.5 m, and 2.5 m reach every line \
-             of the 2.5 m grid"
+            "Snap steps that reach every 2.5 m grid line include 0.25 m, 0.5 m, and 2.5 m"
         );
-        assert_eq!(snap_grid_tip(1), "Choose the grid that objects snap to", "as before");
+        assert_eq!(snap_grid_tip(1), "Choose the grid spacing for snapping objects");
         assert_eq!(GRIDS.map(grid_text)[3], "2 m");
         assert_eq!(
             super::super::GRID_SQUARES.map(squares_text),
@@ -1900,10 +1859,12 @@ mod tests {
     #[test]
     fn tile_tips_name_each_key_for_what_it_does() {
         let s = |t: &str| t.to_string();
-        assert_eq!(rotate_keys(s("R"), s("Shift+R")), "R, or Shift+R clockwise");
-        assert_eq!(rotate_keys(s("R"), s("")), "R");
-        assert_eq!(rotate_keys(s(""), s("Shift+R")), "Shift+R clockwise");
+        assert_eq!(rotate_keys("R", "Shift+R"), "R, or Shift+R clockwise");
+        assert_eq!(rotate_keys("R", ""), "R");
+        assert_eq!(rotate_keys("", "Shift+R"), "Shift+R clockwise");
         assert_eq!(delete_keys(s("E")), "Delete, or Eraser (E)");
         assert_eq!(delete_keys(s("")), "Delete", "no empty parentheses when Eraser is unbound");
+        assert_eq!(tile_tip(CUT, "", "Ctrl+X"), "Cut Tiles (Ctrl+X)");
+        assert_eq!(tile_tip(PASTE, "copy tiles first", ""), "Paste Tiles: copy tiles first");
     }
 }

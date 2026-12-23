@@ -102,6 +102,15 @@ fn a_placeable_s_model_files_are_exported() {
     assert!(h.state().model_export.is_none());
     assert_eq!(std::fs::read(dir.join(model)).unwrap(), b"mine");
     assert!(dir.join(walk).is_file());
+    std::fs::remove_file(dir.join(walk)).unwrap();
+    h.state_mut().dialogs =
+        Box::new(NoDialogs { folders: vec![dir.clone()], ..Default::default() });
+    mg_ui::model_view::export_files(h.state_mut(), &source);
+    settle(&mut h);
+    std::fs::write(dir.join(walk), b"late").unwrap();
+    h.get_by_label("Skip Those").click();
+    settle(&mut h);
+    assert_eq!(std::fs::read(dir.join(walk)).unwrap(), b"late");
     // Replace writes them all; Cancel none.
     for (button, replaced) in [("Cancel", false), ("Replace", true)] {
         let again = NoDialogs { folders: vec![dir.clone()], ..Default::default() };
@@ -2927,7 +2936,7 @@ fn fields_that_differ_among_blueprints_edited_together_are_marked() {
     // The mark says what it means.
     h.get_all_by_value("mixed").next().unwrap().hover();
     h.run();
-    assert!(h.query_by_label_contains("The objects differ here").is_some());
+    assert!(h.query_by_label_contains("Values differ (showing the first, editing all)").is_some());
     assert_eq!(marks(&mut h, "Advanced"), 3, "the conversation, No Interrupt, the variables");
     assert_eq!(marks(&mut h, "Comments"), 1);
     assert_eq!(marks(&mut h, "Visuals"), 1, "the mouse cursor");
@@ -4819,7 +4828,7 @@ fn a_placeable_s_appearance_is_chosen_from_pictures() {
     h.run_steps(3);
     assert_eq!(field(&mut h, &key).integer("Appearance"), Some(next.row as i64));
     assert!(h.state().dock.find_tab(&Tab::PlaceableGallery).is_some(), "the gallery stays, a tab");
-    assert!(h.query_by_label_contains("A click gives my_chest.utp the appearance").is_some());
+    assert!(h.query_by_label_contains("Click to apply this appearance to my_chest.utp").is_some());
 }
 
 /// The Appearance Gallery opens scrolled to the object's own appearance,
