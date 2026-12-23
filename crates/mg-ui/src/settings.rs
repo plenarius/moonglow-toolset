@@ -1058,6 +1058,8 @@ pub struct Settings {
     /// each is installed (and enabled) once, and updated while it is the
     /// version installed; one the user removed stays removed.
     pub plugins_bundled: Vec<String>,
+    /// Plugins whose preview values the builder switched off, by ID across projects.
+    pub disabled_plugin_previews: Vec<String>,
     /// What each plugin's events were allowed, kept between runs: the
     /// plugin (its id, its code's digest and its folder; an installed
     /// plugin's id and version before 4.0.0, carried over to its code once),
@@ -3622,6 +3624,7 @@ mod tests {
                 ("area_traps", "false"),
                 ("no_sky", "false"),
                 ("plugins_bundled", "[]"),
+                ("disabled_plugin_previews", "[]"),
                 ("tree_tags", "false"),
                 ("tree_extensions", "false"),
                 ("appearance_portrait", "false"),
@@ -3863,6 +3866,19 @@ mod tests {
         mine.area_right_layout = Some(AreaRightLayout::one_tab_bar());
         let merged: Settings = ron::from_str(&mine.saved_over(&started, &reset)).unwrap();
         assert_eq!(merged.area_right_layout, Some(AreaRightLayout::one_tab_bar()));
+    }
+
+    #[test]
+    fn plugin_previews_default_to_on_and_keep_their_own_switch() {
+        let (mut settings, unread) =
+            Settings::read_fields(r#"(plugins_enabled:["test.shape"])"#).unwrap();
+        assert!(unread.is_empty());
+        assert!(settings.disabled_plugin_previews.is_empty());
+        settings.disabled_plugin_previews.push("test.shape".into());
+        let (saved, unread) = Settings::read_fields(&settings.saved_text()).unwrap();
+        assert!(unread.is_empty());
+        assert_eq!(saved.plugins_enabled, ["test.shape"]);
+        assert_eq!(saved.disabled_plugin_previews, ["test.shape"]);
     }
 
     /// Build Module's choices (BR90): Aurora's defaults in settings from

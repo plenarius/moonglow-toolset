@@ -87,13 +87,13 @@ mod tests {
         assert_eq!(with("").unwrap().layonara_api, "1");
     }
 
-    /// Upstream's numbering is upstream's (0.17 since 5.33.0); the fork's
+    /// Upstream's numbering is upstream's (0.18 since 5.34.0); the fork's
     /// additions are numbered apart.
     #[test]
     fn api_is_upstreams_and_layonara_api_the_forks() {
-        assert_eq!((crate::API, super::API), ("0.17", "2"));
-        let e = Manifest::parse(&PLUGIN.replace("0.10", "0.18")).unwrap_err();
-        assert!(e.contains("plugin API 0.18"), "{e}");
+        assert_eq!((crate::API, super::API), ("0.18", "2"));
+        let e = Manifest::parse(&PLUGIN.replace("0.10", "0.19")).unwrap_err();
+        assert!(e.contains("plugin API 0.19"), "{e}");
         let two = Manifest::parse(&PLUGIN.replace("layonara_api = \"1\"", "layonara_api = \"2\""));
         assert_eq!(two.unwrap().layonara_api, "2");
         let e = Manifest::parse(&PLUGIN.replace("layonara_api = \"1\"", "layonara_api = \"3\""));
