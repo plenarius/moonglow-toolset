@@ -16,6 +16,8 @@ use mg_image::Rgba;
 #[derive(Debug, Default)]
 pub struct BuiltinCache {
     entries: Mutex<HashMap<(wgpu::TextureFormat, u32), Arc<crate::renderer::BuiltinPipelines>>>,
+    pub(crate) post_depth: std::sync::OnceLock<wgpu::RenderPipeline>,
+    pub(crate) selection: [std::sync::OnceLock<wgpu::RenderPipeline>; 2],
 }
 
 impl BuiltinCache {

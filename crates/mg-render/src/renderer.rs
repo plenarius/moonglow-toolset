@@ -108,6 +108,8 @@ struct FrameUniform {
     fog_color: [f32; 4],
     light_params: [f32; 4],
     time: [f32; 4],
+    cutaway: [f32; 4],
+    cut_plane: [f32; 4],
 }
 
 #[repr(C)]
@@ -188,6 +190,7 @@ pub(crate) fn depth_compare(sky: bool) -> wgpu::CompareFunction {
 }
 
 mod kept;
+pub(crate) mod selection;
 pub use kept::{STALE_TEXTURES_KEPT, STALE_TEXTURES_KEPT_INTEGRATED, TextureMemory};
 mod pictures;
 use pictures::{PictureKey, Pictures};
@@ -730,6 +733,7 @@ struct Draw<'a> {
     /// of one mesh together ([`crate::batch`]).
     bounds: Option<Bounds>,
     instance: u32,
+    selected: bool,
     /// A solid draw the sun's shadows fall on: drawn before the others,
     /// the shadows laid between.
     receives: bool,
@@ -915,7 +919,7 @@ pub struct GameProgram {
 }
 
 /// What [`GamePipelines`] are kept by ([`Renderer::game_pipelines`]).
-type GamePipelinesKey = (usize, crate::game::Traits, bool, bool, bool, crate::game::GamePass);
+type GamePipelinesKey = (usize, crate::game::Traits, bool, bool, bool, bool, crate::game::GamePass);
 
 /// The tile run's hypotheses of how the client gives a tile's meshes of one
 /// texture their alpha at night (item 6, paper A; first written for the tile
@@ -1018,7 +1022,7 @@ pub struct Renderer {
     game: crate::game::GameShaders,
     /// The pipelines of each mesh's slots ([`Renderer::game_pipelines`]): by
     /// the slots (their place), what chooses its stock pair, its
-    /// `NO_DISCARD`, whether it is skinned, and its pass.
+    /// `NO_DISCARD`, keyholing, skinning, tangents and pass.
     game_pipelines: crate::game::Fast<GamePipelinesKey, Option<GamePipelines>>,
     /// The program pair's key of each of a mesh's slots whose pipeline is
     /// still being made: asked for with it each frame until it is, not
@@ -1211,6 +1215,8 @@ struct Cache {
     /// The particles' materials, by their texture's name: a batch's is
     /// found by that alone (kept while the materials are).
     particle_materials: HashMap<Option<String>, u32>,
+    /// Checked once per source, on the first batch outside the view.
+    particle_positions_fixed: Option<bool>,
     /// Whether the source is still held (`None`: the source of all that
     /// give none, never let go of).
     watch: Option<std::sync::Weak<u64>>,
@@ -2706,6 +2712,7 @@ impl Renderer {
                 vs: "vsparticle".into(),
                 fs: "fsparticle".into(),
                 no_discard: blend != ParticleBlend::PunchThrough,
+                cutaway: false,
                 skinned: false,
                 tangents: true,
                 twosided: false,
@@ -3015,12 +3022,14 @@ impl Renderer {
         slots: &Arc<Slots>,
         traits: crate::game::Traits,
         no_discard: bool,
+        cutaway: bool,
         skinned: bool,
         tangents: bool,
         pass: crate::game::GamePass,
     ) -> Option<GamePipelines> {
         use crate::game::{GamePass, PipelineKey};
-        let at = (Arc::as_ptr(slots) as usize, traits, no_discard, skinned, tangents, pass);
+        let at =
+            (Arc::as_ptr(slots) as usize, traits, no_discard, cutaway, skinned, tangents, pass);
         if let Some(p) = self.game_pipelines.get(&at) {
             return p.clone();
         }
@@ -3028,7 +3037,7 @@ impl Renderer {
         let key = self.game_keys_pending.remove(&at).unwrap_or_else(|| {
             let (vs, fs, _) = crate::game::program_pair(slots.custom.as_ref(), traits);
             let twosided = slots.twosided;
-            PipelineKey { vs, fs, no_discard, skinned, tangents, twosided, pass }
+            PipelineKey { vs, fs, no_discard, cutaway, skinned, tangents, twosided, pass }
         });
         let (format, samples, wait) = (self.color_format, self.sample_count, !self.game_background);
         use crate::game::Ready;
@@ -3888,7 +3897,7 @@ impl Renderer {
         size: (u32, u32),
     ) {
         self.draw_scene(
-            gpu, assets, scene, camera, target, resolve, depth, size, None, false, None,
+            gpu, assets, scene, camera, target, resolve, depth, size, None, false, None, None,
         );
     }
 
@@ -3921,6 +3930,7 @@ impl Renderer {
             Some(copies),
             false,
             None,
+            None,
         );
     }
 
@@ -3946,6 +3956,7 @@ impl Renderer {
             targets.size,
             Some(&targets.copies),
             true,
+            None,
             None,
         );
     }
@@ -3992,6 +4003,7 @@ impl Renderer {
             Some(&targets.copies),
             true,
             Some(encoder),
+            None,
         );
     }
 
@@ -4032,6 +4044,7 @@ impl Renderer {
         copies: Option<&crate::framebuffer::Copies>,
         stable_targets: bool,
         given: Option<&mut wgpu::CommandEncoder>,
+        selection: Option<selection::Request<'_>>,
     ) {
         // (A scene drawn into a caller's encoder reads what this one is
         // about to write to the queue, unless its encoder was submitted
@@ -4074,7 +4087,9 @@ impl Renderer {
         let copies = copies.filter(|_| self.game_shaders);
         self.water_now = self.game_water && copies.is_some();
         let view = camera.view();
-        let proj = camera.projection(size.0 as f32 / size.1.max(1) as f32);
+        let aspect = size.0 as f32 / size.1.max(1) as f32;
+        let proj = camera.projection(aspect);
+        let cutaway = scene.cutaway.and_then(|c| c.project(camera, aspect));
         let area_dir = view.transform_vector3(scene.area.direction).normalize_or_zero();
         // The lights' shadows: which creatures cast them from which light.
         // (The sun's, what casts them and where their map is, are worked
@@ -4103,13 +4118,20 @@ impl Renderer {
                 [max_inv, falloff, size.0 as f32, size.1 as f32]
             },
             time: [scene.time, 0.0, 0.0, 0.0],
+            cutaway: cutaway.as_ref().map_or([0.0; 4], |c| {
+                [c.center.x, c.center.y, c.settings.min_diameter, c.settings.max_diameter]
+            }),
+            cut_plane: cutaway
+                .as_ref()
+                .map_or([0.0; 4], |c| [c.limit, c.settings.player.z, c.settings.min_height, 0.0]),
         };
         gpu.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         // What the game's shaders share across the frame's draws.
         let game_frame = self.game_shaders.then(|| {
             let (max_intensity_inv, falloff) = attenuation_params();
             crate::game::FrameValues {
-                proj: camera.projection_gl(size.0 as f32 / size.1.max(1) as f32),
+                proj: camera.projection_gl(aspect),
+                cutaway,
                 view,
                 size: (size.0.max(1) as f32, size.1.max(1) as f32),
                 near: camera.near,
@@ -4225,12 +4247,13 @@ impl Renderer {
         // The sun's shadows' plan, on a thread of its own beside the meshes'
         // draws where there are many (every mesh of a large area tried, a
         // twentieth of its frame).
-        let aspect = size.0 as f32 / size.1.max(1) as f32;
         let plan = || crate::shadow::plan_and_receivers(scene, camera, aspect, for_volumes);
         let (shadow_plan, receivers) = std::thread::scope(|threads| {
             let apart = scene.instances.len() >= PLAN_APART && scene.shadows.is_some();
             let planning = apart.then(|| threads.spawn(plan));
             for (instance, (inst, is_sky, fade_color)) in all.enumerate() {
+                let selected = !is_sky && selection.as_ref().is_some_and(|s| (s.mark)(inst));
+                let dissolve = cutaway.is_some() && !is_sky && inst.can_cut_away();
                 // (Only where the frame has shadows: else the solid draws keep
                 // their order.) Grass too, as the client darkens it; it isn't
                 // a receiver of the map's (which bounds the map by them).
@@ -4519,8 +4542,6 @@ impl Renderer {
                     {
                         // (`NO_DISCARD`: the material's, and the mesh's alpha
                         // as it is now.)
-                        // (The skybox and shiny water: 1 whatever their
-                        // textures' alpha, read from the client.)
                         let no_discard = traits.sky
                             || (traits.water && slots.custom.is_none())
                             || crate::game::no_discard(
@@ -4548,6 +4569,7 @@ impl Renderer {
                             slots,
                             traits,
                             no_discard,
+                            dissolve,
                             mesh.skin.is_some(),
                             // (The engine makes a mesh tangents for a render
                             // hint alone, the model's or its MTR's.)
@@ -4602,6 +4624,7 @@ impl Renderer {
                                 }),
                                 env_cube,
                                 alpha_discard: ALPHA_DISCARD,
+                                cutaway: dissolve,
                                 frame_lights,
                                 light_index: &light_set,
                                 lights: lights_id,
@@ -4623,6 +4646,7 @@ impl Renderer {
                             let geometry = crate::game::Geometry::Mesh(mesh);
                             let mut draw =
                                 self.game.push(p, material, geometry, dynamic_range, f, &d);
+                            draw.selected = selected && pass.depth_write();
                             // (A solid draw that reads the framebuffer's copies,
                             // shiny water through `fswater`, or whose material
                             // samples the framebuffer: after them, and after
@@ -4667,6 +4691,7 @@ impl Renderer {
                                         game_batch,
                                         bounds,
                                         instance: instance as u32,
+                                        selected,
                                         receives: false,
                                         // (A see-through mesh drawn in one
                                         // part that reads the copy, shiny
@@ -4702,6 +4727,7 @@ impl Renderer {
                                         game_batch: batches.0,
                                         bounds,
                                         instance: instance as u32,
+                                        selected,
                                         receives: soft_receives && !reads_fb,
                                         late: reads_fb,
                                         after_soft: false,
@@ -4837,7 +4863,7 @@ impl Renderer {
                         // tangent frame is taken from the derivatives.)
                         light_count: [
                             chosen.len() as u32,
-                            0,
+                            u32::from(dissolve),
                             bone_base,
                             u32::from(mesh.tangents_made),
                         ],
@@ -4868,6 +4894,7 @@ impl Renderer {
                         game_batch: None,
                         bounds,
                         instance: instance as u32,
+                        selected,
                         receives: (receives && pass == Pass::Opaque && !own_water) || soft_receives,
                         late: false,
                         after_soft: own_water,
@@ -5264,8 +5291,25 @@ impl Renderer {
 
         // Particles: punch-through, then blended by render order, then
         // additive; their textures bind like meshes'.
-        let mut batches: Vec<&crate::particles::ParticleBatch> =
-            scene.particles.iter().filter(|b| !b.vertices.is_empty()).collect();
+        // Simulation has already advanced. Avoid the upload and, for the
+        // last soft particle, the framebuffer copy. Never cull a shader
+        // that might move the batch back into the picture.
+        let mut batches: Vec<_> = scene
+            .particles
+            .iter()
+            .filter(|b| {
+                if b.vertices.is_empty() {
+                    return false;
+                }
+                let fixed = &mut self.cache.particle_positions_fixed;
+                if self.game_shaders && *fixed == Some(false) {
+                    return true;
+                }
+                !frustum.hides_points(b.vertices.iter().map(|v| Vec3::from(v.pos)))
+                    || (self.game_shaders
+                        && !*fixed.get_or_insert_with(|| assets.projects_particles_in_place()))
+            })
+            .collect();
         batches.sort_by_key(|b| {
             let rank = match b.blend {
                 ParticleBlend::PunchThrough => 0,
@@ -5567,7 +5611,7 @@ impl Renderer {
                 self.drawn.sun_map_drawn = maps.cast(gpu, encoder, plan, &mut kept_view.sun);
             }
             if let Some(plan) = &light_plan {
-                self.drawn.light_maps_drawn = maps.cast_lights(gpu, encoder, plan);
+                self.drawn.light_maps_drawn = maps.cast_lights(gpu, encoder, plan, camera, size);
             }
         }
         {
@@ -5902,6 +5946,16 @@ impl Renderer {
                 }
                 self.drawn.outlines = outlines.len();
             }
+        }
+        if let Some(request) = selection {
+            self.draw_mask(
+                encoder,
+                request.mask,
+                frame_group.as_ref().expect("frame group built above"),
+                &draws,
+                &order,
+                game_draws.iter().chain(&game_blended),
+            );
         }
         if let Some((queries, i)) = &stamps {
             stamp(encoder, queries, i + 1);
@@ -7173,9 +7227,11 @@ mod tests {
                 panic!("{name}: Frame is no struct");
             };
             assert_eq!(*span as usize, std::mem::size_of::<super::FrameUniform>(), "{name}");
-            assert_eq!(members.len(), 9, "{name}");
-            // (The last field, which the copies lacked, where it is written.)
-            let time = members.last().unwrap();
+            assert_eq!(members.len(), 11, "{name}");
+            let plane = members.last().unwrap();
+            assert_eq!((plane.name.as_deref(), plane.offset), (Some("cut_plane"), 256));
+            assert_eq!(std::mem::offset_of!(super::FrameUniform, cut_plane), 256);
+            let time = &members[8];
             assert_eq!((time.name.as_deref(), time.offset), (Some("time"), 224), "{name}");
             assert_eq!(std::mem::offset_of!(super::FrameUniform, time), 224);
         }

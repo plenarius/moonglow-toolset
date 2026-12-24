@@ -1,8 +1,22 @@
 # Update log
 
+## 2026-12-24
+
+* **Update** (Layonara's fork): Upstream Moonglow 5.36.0 merged in, the version `5.36.0-layonara.1` (`Cargo.toml`). `Cargo.lock` is upstream's with the fork's crates added.
+
 ## 2026-12-23
 
 * **Update** (Layonara's fork): Upstream Moonglow 5.35.0 merged in, the version `5.35.0-layonara.1` (`Cargo.toml`). `Cargo.lock` is upstream's with the fork's crates added. The manifest reader now fills one `Manifest` as upstream's does, with `[network]`, `[signin]`, `new = "module"` and `layonara_api` in it; the fork's plugin chapters (network, sign-in, hak download and upload, bundled plugins, `above_nwsync`) are carried into upstream's rewritten manual.
+* Clarified how [the tileset editor](manual/04-areas.md#making-tilesets)
+  handles typing while a file changes in another program.
+* Updated the [renderer architecture](PLAN.md#55-renderer) and the
+  [Rust view APIs](PLAN.md#views-in-rust-applications). The examples
+  in the crates cover wall openings, picks, current depth, visible
+  samples, and presentation from a separate texture.
+* Documented [playback and effects](PLAN.md#playback-and-effects),
+  including reverse loops, particle bursts at the start of a loop, a
+  limit for a single stop, beams between two objects, and independent
+  flights and impacts.
 
 ## 2026-12-22
 
