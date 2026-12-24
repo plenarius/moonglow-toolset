@@ -884,6 +884,10 @@ fn a_dragon_s_box_is_around_its_pause_not_its_rest() {
     // straight down over both boxes, a grid of them.
     let stance = c.stance(c.idle.as_deref(), 0.0);
     let (posed_box, rest_box) = (c.bounds_of(&stance), c.bounds());
+    let posed = c.prepare_pick(&stance);
+    let still = c.prepare_pick(&c.stance(None, 0.0));
+    assert_eq!(posed.bounds(), posed_box);
+    assert_eq!(still.bounds(), rest_box);
     let (low, high) = (posed_box.0.min(rest_box.0), posed_box.1.max(rest_box.1));
     let inside = |p: glam::Vec3, (min, max): (glam::Vec3, glam::Vec3)| {
         p.x >= min.x - 0.01 && p.x <= max.x + 0.01 && p.y >= min.y - 0.01 && p.y <= max.y + 0.01
@@ -897,11 +901,19 @@ fn a_dragon_s_box_is_around_its_pause_not_its_rest() {
                 high.z + 1.0,
             );
             let down = glam::Vec3::NEG_Z;
-            if c.ray_hit_in(&stance, at, down).is_some() {
+            let hit = posed.ray_hit(at, down);
+            let rest_hit = still.ray_hit(at, down);
+            // Check against individual rays across both boxes without
+            // skinning the whole model again at every point of the grid.
+            if i % 8 == 4 && j % 8 == 4 {
+                assert_eq!(hit, c.ray_hit_in(&stance, at, down));
+                assert_eq!(rest_hit, c.ray_hit(at, down));
+            }
+            if hit.is_some() {
                 posed_hits += 1;
                 assert!(inside(at, posed_box), "a hit at {at:?} out of the box {posed_box:?}");
             }
-            if c.ray_hit(at, down).is_some() && !inside(at, posed_box) {
+            if rest_hit.is_some() && !inside(at, posed_box) {
                 rest_outside += 1;
             }
         }
@@ -947,6 +959,13 @@ fn a_ray_down_through_a_table_meets_its_top_facing_up() {
     let nearest = c.ray_hit_in(&stance, from, glam::Vec3::NEG_Z).unwrap();
     let first = crossings.iter().map(|c| c.0).fold(f32::MAX, f32::min);
     assert_eq!(nearest, first);
+    // Cut through the tabletop. Its underside is still on the same model.
+    let below = |t| at(t) < (up[0] + down[0]) * 0.5;
+    let hit = c.ray_hit_in_where(&stance, from, glam::Vec3::NEG_Z, below);
+    assert_eq!(hit.map(at), Some(down[0]));
+    let kept = c.prepare_pick(&stance);
+    assert_eq!(kept.ray_hit_where(from, glam::Vec3::NEG_Z, below), hit);
+    assert_eq!(kept.ray_hit_where(from, glam::Vec3::NEG_Z, |_| false), None);
 }
 
 /// A look at creatures of custom content (GitHub issue 5): `MG_PROBE_USER`

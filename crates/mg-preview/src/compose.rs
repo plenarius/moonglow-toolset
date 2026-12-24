@@ -1449,10 +1449,10 @@ impl Composed {
 
     /// Its models with the nodes `stance` has: the base's, and each
     /// part's with where it hangs.
-    fn models_in<'a>(
+    fn models_in<'a: 's, 's>(
         &'a self,
-        stance: &'a Stance,
-    ) -> impl Iterator<Item = (&'a GpuModel, &'a [Mat4], Mat4)> {
+        stance: &'s Stance,
+    ) -> impl Iterator<Item = (&'a GpuModel, &'s [Mat4], Mat4)> + 's {
         let base = std::iter::once((&*self.base.gpu, stance.base.as_slice(), Mat4::IDENTITY));
         let parts =
             self.parts.iter().zip(&stance.parts).map(|(p, (posed, hung))| {
@@ -1475,12 +1475,21 @@ impl Composed {
     /// ([`Composed::stance`]): a creature as it stands in its pause, where
     /// its box is.
     pub fn ray_hit_in(&self, stance: &Stance, origin: Vec3, dir: Vec3) -> Option<f32> {
-        let mut best: Option<f32> = None;
-        self.ray_triangles(stance, origin, dir, |t, _, _, _, _| {
-            if best.is_none_or(|b| t < b) {
-                best = Some(t);
-            }
-        });
+        self.ray_hit_in_where(stance, origin, dir, |_| true)
+    }
+
+    /// As [`Self::ray_hit_in`], skipping crossings the view has cut away.
+    /// `keep(t)` tests a distance in units of `dir`. Crossings can come in
+    /// any order. Rejected faces never hide a farther face of this model.
+    pub fn ray_hit_in_where(
+        &self,
+        stance: &Stance,
+        origin: Vec3,
+        dir: Vec3,
+        keep: impl Fn(f32) -> bool,
+    ) -> Option<f32> {
+        let mut best = None;
+        self.pick_meshes(stance, |mesh, _| best = mesh.nearer(origin, dir, best, &keep));
         best
     }
 
@@ -1521,15 +1530,29 @@ impl Composed {
         out
     }
 
-    /// Each drawn triangle a ray (from `origin` along `dir`, in the
-    /// preview's own space) crosses, with its nodes as `stance` has them,
-    /// given to `crossed`: how far along (in units of `dir`), its corners,
-    /// its vertices' indices in its mesh, the mesh, and the inverse of
-    /// where the mesh stands. A skinned mesh is where its bones put it, as
-    /// it is drawn: its corners are in the preview's space and there is no
-    /// inverse; another's are in the mesh's own space (an affine map keeps
-    /// the ray's parameter), and those of a mesh whose box the ray passes
-    /// are not tried.
+    /// Prepare one pose for several rays. The box and all the rays use
+    /// the same skinned vertices. Rigid meshes keep their own vertices.
+    /// Make a new pick when the pose changes.
+    pub fn prepare_pick(&self, stance: &Stance) -> PreparedPick<'_> {
+        let mut meshes = Vec::new();
+        let mut bounds: Option<(Vec3, Vec3)> = None;
+        self.pick_meshes(stance, |mesh, world| {
+            let reached = match &mesh.space {
+                PickSpace::Skin(points) => mg_render::box_of(points.iter().copied()),
+                PickSpace::Rigid { min, max, .. } => mg_render::box_of(
+                    mg_render::box_corners(*min, *max).map(|p| world.transform_point3(p)),
+                ),
+            };
+            if let Some((a, b)) = reached {
+                let (low, high) = bounds.unwrap_or((a, b));
+                bounds = Some((low.min(a), high.max(b)));
+            }
+            meshes.push(mesh);
+        });
+        PreparedPick { meshes, bounds: bounds.unwrap_or_else(|| self.bounds_of(stance)) }
+    }
+
+    // For one ray, release each skin as soon as it has been visited.
     fn ray_triangles(
         &self,
         stance: &Stance,
@@ -1537,37 +1560,25 @@ impl Composed {
         dir: Vec3,
         mut crossed: impl FnMut(f32, [Vec3; 3], [u32; 3], &mg_mdl::Mesh, Option<Mat4>),
     ) {
+        self.pick_meshes(stance, |mesh, _| mesh.visit(origin, dir, &mut crossed));
+    }
+
+    fn pick_meshes<'a>(&'a self, stance: &Stance, mut each: impl FnMut(PickMesh<'a>, Mat4)) {
         for (gm, nodes, to) in self.models_in(stance) {
             for m in &gm.meshes {
                 let Some(mesh) = gm.model.nodes.get(m.node).and_then(|n| n.mesh()) else {
                     continue;
                 };
-                let triangles = mesh.triangles();
                 if let Some(places) = skinned_places(gm, m, nodes, to) {
-                    let places: Vec<_> = places.collect();
-                    let corner = |i: u32| places.get(i as usize).copied();
-                    for tri @ [a, b, c] in triangles {
-                        if let (Some(a), Some(b), Some(c)) = (corner(a), corner(b), corner(c))
-                            && let Some(t) = ray_triangle(origin, dir, a, b, c)
-                        {
-                            crossed(t, [a, b, c], tri, mesh, None);
-                        }
-                    }
-                    continue;
-                }
-                let node = nodes.get(m.node).copied().unwrap_or(Mat4::IDENTITY);
-                let inverse = (to * node).inverse();
-                let (o, d) = (inverse.transform_point3(origin), inverse.transform_vector3(dir));
-                if ray_box(o, d, m.min, m.max).is_none() {
-                    continue;
-                }
-                let corner = |i: u32| mesh.vertices.get(i as usize).copied().map(Vec3::from);
-                for tri @ [a, b, c] in triangles {
-                    if let (Some(a), Some(b), Some(c)) = (corner(a), corner(b), corner(c))
-                        && let Some(t) = ray_triangle(o, d, a, b, c)
-                    {
-                        crossed(t, [a, b, c], tri, mesh, Some(inverse));
-                    }
+                    each(
+                        PickMesh { mesh, space: PickSpace::Skin(places.collect()) },
+                        Mat4::IDENTITY,
+                    );
+                } else {
+                    let world = to * nodes.get(m.node).copied().unwrap_or(Mat4::IDENTITY);
+                    let space =
+                        PickSpace::Rigid { min: m.min, max: m.max, inverse: world.inverse() };
+                    each(PickMesh { mesh, space }, world);
                 }
             }
         }
@@ -1653,6 +1664,97 @@ pub struct Stance {
     base: Vec<Mat4>,
     /// Each part's nodes (`None`: at rest), and where it hangs.
     parts: Vec<(Option<Vec<Mat4>>, Mat4)>,
+}
+
+/// The drawn triangles in one pose, for repeated picks in the model's space.
+/// See [`Composed::prepare_pick`].
+#[derive(Debug)]
+pub struct PreparedPick<'a> {
+    meshes: Vec<PickMesh<'a>>,
+    bounds: (Vec3, Vec3),
+}
+
+impl PreparedPick<'_> {
+    /// The same box as [`Composed::bounds_of`].
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        self.bounds
+    }
+
+    /// Nearest hit in units of `dir`, as for [`Composed::ray_hit_in`].
+    pub fn ray_hit(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        self.ray_hit_where(origin, dir, |_| true)
+    }
+
+    /// Nearest retained hit as in [`Composed::ray_hit_in_where`].
+    pub fn ray_hit_where(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        keep: impl Fn(f32) -> bool,
+    ) -> Option<f32> {
+        ray_box(origin, dir, self.bounds.0, self.bounds.1)?;
+        self.meshes.iter().fold(None, |best, mesh| mesh.nearer(origin, dir, best, &keep))
+    }
+}
+
+#[derive(Debug)]
+struct PickMesh<'a> {
+    mesh: &'a mg_mdl::Mesh,
+    space: PickSpace,
+}
+
+#[derive(Debug)]
+enum PickSpace {
+    Skin(Vec<Vec3>),
+    Rigid { min: Vec3, max: Vec3, inverse: Mat4 },
+}
+
+impl PickMesh<'_> {
+    fn nearer(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        mut best: Option<f32>,
+        keep: &impl Fn(f32) -> bool,
+    ) -> Option<f32> {
+        self.visit(origin, dir, |t, _, _, _, _| {
+            if best.is_none_or(|b| t < b) && keep(t) {
+                best = Some(t);
+            }
+        });
+        best
+    }
+
+    fn visit(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        mut crossed: impl FnMut(f32, [Vec3; 3], [u32; 3], &mg_mdl::Mesh, Option<Mat4>),
+    ) {
+        // Skin corners are in model space. For a rigid mesh, transform
+        // the ray instead. The affine map preserves its parameter.
+        let (o, d, inverse) = match &self.space {
+            PickSpace::Skin(_) => (origin, dir, None),
+            PickSpace::Rigid { min, max, inverse } => {
+                let (o, d) = (inverse.transform_point3(origin), inverse.transform_vector3(dir));
+                if ray_box(o, d, *min, *max).is_none() {
+                    return;
+                }
+                (o, d, Some(*inverse))
+            }
+        };
+        let corner = |i: u32| match &self.space {
+            PickSpace::Skin(points) => points.get(i as usize).copied(),
+            PickSpace::Rigid { .. } => self.mesh.vertices.get(i as usize).copied().map(Vec3::from),
+        };
+        for tri @ [a, b, c] in self.mesh.triangles() {
+            if let (Some(a), Some(b), Some(c)) = (corner(a), corner(b), corner(c))
+                && let Some(t) = ray_triangle(o, d, a, b, c)
+            {
+                crossed(t, [a, b, c], tri, self.mesh, inverse);
+            }
+        }
+    }
 }
 
 /// A drawn mesh's skin, if it is skinned: its bones, and each vertex's

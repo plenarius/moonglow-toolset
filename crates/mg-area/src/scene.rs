@@ -27,7 +27,8 @@ use crate::live::{Drawn, EffectKey, Live, Notice, ObjectKey};
 mod effects;
 use crate::walk::Walkmesh;
 use crate::{AreaModel, AreaObject, AreaTile, Lighting, ObjectKind, TILE_SIZE};
-pub use effects::{EffectError, placed_models};
+pub(crate) use effects::Anchor;
+pub use effects::{EffectError, Projectile, placed_models};
 
 /// How many objects' particles are simulated in a frame at most (an area
 /// of hundreds of torches still draws at once): those nearest the view.
@@ -69,6 +70,11 @@ fn nearest(places: impl Iterator<Item = (usize, Vec3)>, eye: Vec3, most: usize) 
     by.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     by.truncate(most);
     by.into_iter().map(|(_, i)| i).collect()
+}
+
+/// Static scenery has the same eligibility when drawn and picked.
+fn static_placeable(object: &AreaObject) -> bool {
+    object.kind == ObjectKind::Placeable && object.is_static
 }
 
 /// How to show the area.
@@ -157,6 +163,9 @@ pub struct View {
     /// server sends any: zero but for the wallpaper's tint the area's GIT
     /// gives (`tdod_wallpaper`, `scriptableVec1`: `mg_rules::tint`).
     pub script_uniforms: Option<mg_render::ScriptUniforms>,
+    /// A view through walls to the drawn player, independent of the
+    /// player's light and the camera's target. `None` leaves walls intact.
+    pub cutaway: Option<mg_render::Cutaway>,
 }
 
 impl View {
@@ -182,6 +191,7 @@ impl View {
             ground: 0.0,
             player: None,
             script_uniforms: None,
+            cutaway: None,
         }
     }
 
@@ -602,22 +612,22 @@ pub struct SimKey {
     /// A visual effect's ([`AreaScene::apply_effect`]): on `object`, or at
     /// a location where that is `None`.
     effect: Option<EffectKey>,
-    /// A gone effect model's particles living out: by its number
-    /// ([`crate::live::Leftover`]), no effect's.
-    leftover: Option<u64>,
+    /// One application, even if the effect key and model are reused
+    /// before a draw. Its remaining particles keep this after it ends.
+    serial: Option<u64>,
     at: (usize, usize),
 }
 
 impl SimKey {
     const fn placed(at: (usize, usize)) -> SimKey {
-        SimKey { object: None, effect: None, leftover: None, at }
+        SimKey { object: None, effect: None, serial: None, at }
     }
 
     /// Of keyed object `object`'s model `model` (its address), its
     /// `source`th that emits.
     fn keyed(object: ObjectKey, source: usize, model: &mg_mdl::Model) -> SimKey {
         let at = (source, std::ptr::from_ref(model) as usize);
-        SimKey { object: Some(object), effect: None, leftover: None, at }
+        SimKey { object: Some(object), effect: None, serial: None, at }
     }
 
     /// Of effect `effect` on `object` (`None`: at a location), its
@@ -625,12 +635,13 @@ impl SimKey {
     fn of_effect(
         object: Option<ObjectKey>,
         effect: EffectKey,
+        serial: u64,
         n: usize,
         source: usize,
         model: &mg_mdl::Model,
     ) -> SimKey {
         let at = ((n << 16) + source, std::ptr::from_ref(model) as usize);
-        SimKey { object, effect: Some(effect), leftover: None, at }
+        SimKey { object, effect: Some(effect), serial: Some(serial), at }
     }
 
     /// Of a gone effect model's particles living out (leftover `serial`),
@@ -638,7 +649,7 @@ impl SimKey {
     /// ([`SimKey::of_effect`]) less the effect.
     fn of_leftover(serial: u64, n: usize, source: usize, model: &mg_mdl::Model) -> SimKey {
         let at = ((n << 16) + source, std::ptr::from_ref(model) as usize);
-        SimKey { object: None, effect: None, leftover: Some(serial), at }
+        SimKey { object: None, effect: None, serial: Some(serial), at }
     }
 
     /// The seed of its simulation's random numbers: each its own.
@@ -667,7 +678,7 @@ fn carry_over<T>(
     let kind = |place: usize| place / OBJECT_PLACES;
     let (key_place, key_look) = key.at;
     let from = (sims.keys())
-        .filter(|k| k.object.is_none())
+        .filter(|k| k.object.is_none() && k.serial.is_none())
         .filter(|k| k.at.1 == key_look && kind(k.at.0) == kind(key_place) && !wanted.contains(k))
         // (The nearest place: the one it most likely was.)
         .min_by_key(|k| k.at.0.abs_diff(key_place))
@@ -1596,24 +1607,51 @@ impl AreaScene {
         Some(BareLight { color: lamp.color, on: true, reach: lamp.cutoff, stock: false })
     }
 
-    /// Object `i`'s model as shown, the inverse of where it stands, and
-    /// `ray`'s origin and direction in the model's own space; `None` for an
-    /// object without a model to meet (see [`AreaScene::ray_hit`]).
-    fn ray_in_model(
-        &self,
-        area: &AreaModel,
-        i: usize,
-        ray: &crate::pick::Ray,
-    ) -> Option<(&Arc<Shown>, glam::Mat4, Vec3, Vec3)> {
+    fn pick_model(&self, area: &AreaModel, i: usize) -> Option<(&Arc<Shown>, Mat4)> {
         let shown = self.objects.get(i).and_then(Option::as_ref)?;
         let o = area.objects.get(i)?;
         if self.as_arrow(o, Some(shown)) || !shown.composed.has_meshes() {
             return None;
         }
-        let inverse = o.model_transform().inverse();
-        let (origin, dir) =
-            (inverse.transform_point3(ray.origin), inverse.transform_vector3(ray.dir));
-        Some((shown, inverse, origin, dir))
+        Some((shown, o.model_transform().inverse()))
+    }
+
+    fn ray_in_model(
+        &self,
+        area: &AreaModel,
+        i: usize,
+        ray: &crate::pick::Ray,
+    ) -> Option<(&Arc<Shown>, Mat4, Vec3, Vec3)> {
+        let (shown, inverse) = self.pick_model(area, i)?;
+        let local = ray.transformed(inverse);
+        Some((shown, inverse, local.origin, local.dir))
+    }
+
+    /// Prepare one object's live pose for a group of rays. This shares the
+    /// skinned vertices across the bounds check and every ray. Returns
+    /// `None` for objects without a model to meet, as [`Self::ray_hit_live`]
+    /// does. For a single ray use that method directly.
+    ///
+    /// ```
+    /// # fn pick(scene: &mg_area::AreaScene, area: &mg_area::AreaModel, live: &mg_area::Live,
+    /// #         i: usize, center: &mg_area::pick::Ray, margin: &[mg_area::pick::Ray]) -> Option<f32> {
+    /// let object = scene.prepare_pick_live(area, i, live)?;
+    /// object.ray_hit(center).or_else(|| {
+    ///     margin.iter().filter_map(|ray| object.ray_hit(ray)).min_by(f32::total_cmp)
+    /// })
+    /// # }
+    /// ```
+    pub fn prepare_pick_live(
+        &self,
+        area: &AreaModel,
+        i: usize,
+        live: &Live,
+    ) -> Option<crate::pick::LivePick<'_>> {
+        let (shown, inverse) = self.pick_model(area, i)?;
+        let object = &area.objects[i];
+        let posed = live_stance(object, shown, live);
+        let model = shown.composed.prepare_pick(posed.as_ref().unwrap_or(&shown.stance));
+        Some(crate::pick::LivePick { inverse, model, static_placeable: static_placeable(object) })
     }
 
     /// How far along `ray` it meets object `i`'s model itself (its
@@ -1627,8 +1665,7 @@ impl AreaScene {
         i: usize,
         ray: &crate::pick::Ray,
     ) -> Option<Option<f32>> {
-        let (shown, _, origin, dir) = self.ray_in_model(area, i, ray)?;
-        Some(shown.composed.ray_hit_in(&shown.stance, origin, dir))
+        self.ray_hit_visible(area, i, ray, None, None)
     }
 
     /// [`AreaScene::ray_hit`] of an object as [`Live`] has it: a keyed
@@ -1642,10 +1679,29 @@ impl AreaScene {
         ray: &crate::pick::Ray,
         live: &Live,
     ) -> Option<Option<f32>> {
+        self.ray_hit_visible(area, i, ray, Some(live), None)
+    }
+
+    /// The nearest model hit visible through a view's wall cutaway.
+    /// Project [`View::cutaway`] with [`mg_render::Cutaway::project`] once
+    /// for this camera. Pass the same `live` as the scene if it has one.
+    /// As in [`AreaScene::ray_hit`], `Some(None)` means no triangle was
+    /// hit. For hits on tiles, apply [`mg_render::ProjectedCutaway::cuts`]
+    /// directly to the world position.
+    pub fn ray_hit_visible(
+        &self,
+        area: &AreaModel,
+        i: usize,
+        ray: &crate::pick::Ray,
+        live: Option<&Live>,
+        cutaway: Option<&mg_render::ProjectedCutaway>,
+    ) -> Option<Option<f32>> {
         let (shown, _, origin, dir) = self.ray_in_model(area, i, ray)?;
-        let posed = live_stance(&area.objects[i], shown, live);
+        let object = &area.objects[i];
+        let posed = live.and_then(|live| live_stance(object, shown, live));
         let stance = posed.as_ref().unwrap_or(&shown.stance);
-        Some(shown.composed.ray_hit_in(stance, origin, dir))
+        let keep = ray.visible_hits(static_placeable(object), cutaway);
+        Some(shown.composed.ray_hit_in_where(stance, origin, dir, keep))
     }
 
     /// [`AreaScene::bounds`] of an object as [`Live`] has it: a keyed
@@ -1786,11 +1842,11 @@ impl AreaScene {
             let transform = o.model_transform();
             let place = object_place(o);
             let now = live_now(o, shown, live);
+            let player = o.key.and_then(|k| live?.player(k));
             let (animation, time) = match &now {
                 // (A static placeable's model stands at its start, and its
                 // emitters run on, as on the view's clock: on its own.)
-                Some(_) if o.kind == ObjectKind::Placeable && o.is_static => {
-                    let player = o.key.and_then(|k| live?.player(k));
+                Some(_) if static_placeable(o) => {
                     (c.idle.as_deref(), player.map_or(view.time, |p| p.time()))
                 }
                 Some(now) => now.played(),
@@ -1818,14 +1874,18 @@ impl AreaScene {
                     });
                     sim.ground = o.position.z;
                     if new {
+                        // Warm up a steady fountain at a fixed pose. Only
+                        // the visible update consumes a loop's first step.
                         let mut ahead = 0.0;
                         while ahead < PARTICLES_AHEAD {
-                            let step = PARTICLES_AHEAD_STEP;
-                            sim.update(model, playing, t, step, pose, at);
-                            ahead += step;
+                            sim.update(model, playing, t, PARTICLES_AHEAD_STEP, pose, at);
+                            ahead += PARTICLES_AHEAD_STEP;
                         }
                     }
-                    sim.update(model, playing, t, dt, pose, at);
+                    match player.and_then(|p| p.loop_step()).filter(|_| e.held_at.is_none()) {
+                        Some(s) => sim.update_looping(model, playing, t, dt, pose, at, s),
+                        None => sim.update(model, playing, t, dt, pose, at),
+                    }
                     batches.extend(sim.batches(model, playing, t, pose, at, camera));
                     thrown.extend(
                         sim.chunks(model, playing, t, pose, at).into_iter().filter_map(chunk),
@@ -2148,7 +2208,8 @@ impl AreaScene {
     /// `sight` (as [`View::sight`] has it: give the view's) keeps the pose
     /// it had, its time running on; one holding still as it was (paused,
     /// held at a one-shot's end, a static placeable) keeps its pose too.
-    /// Either is posed once where it has none of its look.
+    /// Either is posed once where it has none of its look. A beam's
+    /// endpoints are posed even outside the view so their hooks stay current.
     /// [`Usage::posed`] counts those posed anew.
     pub fn step_seen(
         &self,
@@ -2162,6 +2223,14 @@ impl AreaScene {
         let mut notices = Vec::new();
         let mut heard = Vec::new();
         let mut posed = 0;
+        // Either end of a visible beam can be outside the view. Its hook
+        // still needs the pose from this step.
+        let mut endpoints = std::collections::HashSet::<ObjectKey>::new();
+        if sight.is_some() {
+            for effect in live.effects.values() {
+                endpoints.extend(effect.anchor.beam_keys());
+            }
+        }
         // (No wind: how an area's wind swings them in the client is not
         // read yet.)
         let wind = Vec3::ZERO;
@@ -2196,7 +2265,7 @@ impl AreaScene {
                     && e.from.is_none()
                     && d.animation == animation
                     && d.time.to_bits() == time.to_bits();
-                if out_of(sight, o, shown) {
+                if out_of(sight, o, shown) && !endpoints.contains(&key) {
                     d.stale = !same;
                     (d.animation, d.time) = (animation, time);
                     e.swing.settle();
@@ -2487,6 +2556,7 @@ impl AreaScene {
                 // (Its parts are one object: one shadow from a light.)
                 object: Some(n as u32),
                 receives_shadows: o.is_static,
+                static_placeable: static_placeable(o),
                 ..i
             }));
             // (Its own lights: it casts no shadow from them.)
@@ -2559,6 +2629,7 @@ impl AreaScene {
             // as the tiles' animations go on.)
             time: view.time,
             environment: environment(l, view.script_uniforms),
+            cutaway: view.cutaway,
             shadows: view.shadows_of(l),
             light_shadows: view.light_shadows_of(l),
             light_shadows_by_day: !view.night,
@@ -2952,7 +3023,7 @@ fn played(
     c: &Composed,
     player: &mg_preview::play::Player,
 ) -> (Option<String>, f32) {
-    if o.kind == ObjectKind::Placeable && o.is_static {
+    if static_placeable(o) {
         return (c.idle.clone(), 0.0);
     }
     let animation = match player.animation() {
@@ -3108,6 +3179,7 @@ mod tests {
             ground: 0.0,
             player: None,
             script_uniforms: None,
+            cutaway: None,
         };
         let now = |tiles: &'static [AreaTile], hidden: &'static [bool], failed, view| TilesNow {
             tiles,
@@ -3266,6 +3338,7 @@ mod tests {
             ground: 0.0,
             player: None,
             script_uniforms: None,
+            cutaway: None,
         };
         assert_eq!(object_time(ObjectKind::Placeable, true, &view), 0.0);
         assert_eq!(object_time(ObjectKind::Placeable, false, &view), 7.5);
@@ -3401,6 +3474,7 @@ mod tests {
             ground: 0.0,
             player: None,
             script_uniforms: None,
+            cutaway: None,
         };
         let s = day.shadows_of(&l).unwrap();
         assert_eq!((s.opacity, s.fade_limit), (0.3, 60.0));
@@ -3475,6 +3549,7 @@ mod tests {
             ground: 0.0,
             player: None,
             script_uniforms: None,
+            cutaway: None,
         };
         assert!(both.light_shadows_of(&l).is_some());
         let lights_alone = View { creature_shadows: false, ..both };

@@ -82,6 +82,7 @@ fn game() -> GameData {
                 d("opened2", (-5.0, -5.0), 1.0, 0.5, ""),
                 d("opening1", (0.0, 5.0), 1.0, 0.0, "  event 0.5 hit\n"),
                 d("opening3", (0.0, 5.0), 0.75, 0.0, ""),
+                d("swing", (0.0, 4.0), 1.0, 0.0, "  event 0.25 left\n  event 0.75 right\n"),
             ],
         ),
     );
@@ -150,6 +151,21 @@ fn game() -> GameData {
          lifeExp 4\n  sizeStart 1\n  sizeEnd 1\n  birthrate 20\n  update Fountain\n  \
          render Normal\n  blend Normal\nendnode\n\
          endmodelgeom tst_fire\ndonemodel tst_fire\n"
+            .into(),
+    );
+    add(
+        "tst_burst",
+        "newmodel tst_burst\nsetsupermodel tst_burst NULL\nclassification EFFECT\n\
+         beginmodelgeom tst_burst\nnode dummy tst_burst\n  parent NULL\nendnode\n\
+         node emitter flash\n  parent tst_burst\n  update Explosion\n  render Normal\n\
+           blend Normal\n  birthrate 1\n  lifeExp 0.25\n  sizeStart 1\n  sizeEnd 1\nendnode\n\
+         endmodelgeom tst_burst\nnewanim pulse tst_burst\n  length 1\n  animroot tst_burst\n\
+         node dummy tst_burst\n  parent NULL\nendnode\n\
+         node emitter flash\n  parent tst_burst\n  detonatekey 1\n    0.25\nendnode\n\
+         doneanim pulse tst_burst\nnewanim flash tst_burst\n  length 1\n  animroot tst_burst\n\
+         node dummy tst_burst\n  parent NULL\nendnode\n\
+         node emitter flash\n  parent tst_burst\n  detonatekey 1\n    0\nendnode\n\
+         doneanim flash tst_burst\ndonemodel tst_burst\n"
             .into(),
     );
     let mut rm = mg_resman::ResMan::new();
@@ -262,6 +278,65 @@ fn each_object_keeps_its_own_clock() {
     scene.step(&area, &mut b, 1.0);
     let v = view(&area, 0.0);
     assert_eq!(drawn(&scene.scene_live(&area, &v, &a)), drawn(&scene.scene_live(&area, &v, &b)));
+}
+
+/// Two copies of one model can move in opposite directions and return
+/// to the same idle over different intervals.
+#[test]
+fn loop_direction_and_stop_blend_are_per_object() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let door = |x, k| object(ObjectKind::Door, x, look("tst_door", "closed"), Some(k));
+    let area = area(&game, vec![door(3.0, 1), door(9.0, 2)]);
+    let scene = AreaScene::new(&gpu, &game, &area);
+    let mut live = Live::default();
+    let (a, b) = (ObjectKey(1), ObjectKey(2));
+    let contact =
+        |object, name: &str| Notice::Event { object, animation: "swing".into(), name: name.into() };
+    for key in [a, b] {
+        live.play(key, Play::new("swing", Mode::Loop));
+    }
+    assert_eq!(scene.step(&area, &mut live, 0.5), [contact(a, "left"), contact(b, "left")]);
+    live.set_speed(a, -1.25);
+    live.set_speed(b, 1.25);
+    assert_eq!(
+        scene.step(&area, &mut live, 1.0),
+        [
+            contact(a, "left"),
+            contact(a, "right"),
+            contact(a, "left"),
+            contact(b, "right"),
+            contact(b, "left"),
+            contact(b, "right"),
+        ]
+    );
+    assert_eq!(live.playing(a), Some(("swing", 0.25)));
+    assert_eq!(live.playing(b), Some(("swing", 0.75)));
+    let poses = |live: &Live| {
+        let drawn = scene.scene_live(&area, &view(&area, 0.0), live);
+        [node_x(&drawn, 0), node_x(&drawn, 1)]
+    };
+    assert_eq!(poses(&live), [1.0, 3.0]);
+    live.stop_with_blend_cap(a, 0.125);
+    live.stop(b);
+    assert!(scene.step(&area, &mut live, 0.125).is_empty());
+    let (first, second) = (live.player(a).unwrap(), live.player(b).unwrap());
+    assert_eq!((first.time(), second.time()), (0.125, 0.125));
+    assert_eq!((first.blend_weight(), second.blend_weight()), (None, Some(0.25)));
+    assert_eq!(poses(&live), [0.0, 2.25]);
+
+    // Interrupting the stop starts a normal blend from the last drawn pose.
+    live.play(a, Play::new("opened1", Mode::Loop));
+    scene.step(&area, &mut live, 0.5);
+    live.stop_with_blend_cap(a, 0.125);
+    scene.step(&area, &mut live, 0.0625);
+    assert_eq!(poses(&live), [2.5, 0.0]);
+    live.play(a, Play::new("opened1", Mode::Loop));
+    scene.step(&area, &mut live, 0.125);
+    assert_eq!(poses(&live), [3.125, 0.0]);
+    live.stop_with_blend_cap(a, 0.0);
+    scene.step(&area, &mut live, 0.0);
+    assert_eq!(poses(&live), [0.0, 0.0]);
 }
 
 /// A door asked to open plays `opening1` once and holds it; its end and
@@ -466,6 +541,8 @@ fn a_keyed_object_is_picked_by_its_pose() {
     scene.step(&area, &mut live, 0.1);
     assert_eq!(scene.ray_hit_live(&area, 0, &ray, &live), Some(None));
     assert!(matches!(scene.ray_hit_live(&area, 0, &ray_at_rest, &live), Some(Some(_))));
+    let closed = scene.prepare_pick_live(&area, 0, &live).unwrap();
+    assert!(scene.prepare_pick_live(&area, 1, &live).is_none());
     live.play(ObjectKey(1), Play::new("opened1", Mode::Loop));
     scene.step(&area, &mut live, 1.0);
     assert!(matches!(scene.ray_hit_live(&area, 0, &ray, &live), Some(Some(_))));
@@ -473,7 +550,85 @@ fn a_keyed_object_is_picked_by_its_pose() {
     // Not as it stands at rest.
     assert_eq!(scene.ray_hit(&area, 0, &ray), Some(None));
     let (min, max) = scene.bounds_live(&area, 0, &live);
+    let opened = scene.prepare_pick_live(&area, 0, &live).unwrap();
+    assert_eq!(opened.bounds(), (min, max));
+    for r in [ray, ray_at_rest] {
+        assert_eq!(Some(opened.ray_hit(&r)), scene.ray_hit_live(&area, 0, &r, &live));
+        assert_eq!(Some(closed.ray_hit(&r)), scene.ray_hit(&area, 0, &r));
+    }
     assert!(min.x > 4.0 && max.x < 6.0, "{min} {max}");
+}
+
+/// One burst at 0.25, lasting a quarter second of real time.
+#[test]
+fn detonations_follow_the_direction_of_each_loop() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let actor = |x, k| object(ObjectKind::Creature, x, look("tst_burst", "pulse"), Some(k));
+    let area = area(&game, vec![actor(3.0, 1), actor(12.0, 2)]);
+    let scene = AreaScene::new(&gpu, &game, &area);
+    let mut live = Live::default();
+    let (a, b) = (ObjectKey(1), ObjectKey(2));
+    let mut sims = HashMap::new();
+    let v = view(&area, 0.0);
+    let mut frame = |live: &mut Live, dt| {
+        scene.step(&area, live, dt);
+        let (batches, _) = scene.particles_live(&area, &v, live, &mut sims, dt, Mat4::IDENTITY);
+        assert_eq!(sims.len(), 2);
+        let mut counts = [0, 0];
+        for batch in batches {
+            for quad in batch.vertices.as_chunks::<6>().0 {
+                counts[usize::from(quad[0].pos[0] > 7.0)] += 1;
+            }
+        }
+        counts
+    };
+    live.play(a, Play { speed: -1.0, ..Play::new("flash", Mode::Loop) });
+    live.play(b, Play::new("flash", Mode::Loop));
+    assert_eq!(frame(&mut live, 0.0), [1, 1], "warmup must not consume a key at zero");
+    assert_eq!(frame(&mut live, 0.25), [0, 0]);
+    live.play(a, Play { start: 0.5, speed: -1.0, ..Play::new("pulse", Mode::Loop) });
+    live.play(b, Play::new("pulse", Mode::Loop));
+    assert_eq!(frame(&mut live, 0.0), [0, 0]);
+    assert_eq!(frame(&mut live, 0.125), [0, 0], "neither reached the key");
+    assert_eq!(frame(&mut live, 0.125), [1, 1], "both arrived at the key");
+    live.set_speed(a, 1.0);
+    live.pause(b, true);
+    assert_eq!(frame(&mut live, 0.125), [1, 1], "turning on a key does not repeat it");
+    assert_eq!(frame(&mut live, 0.125), [0, 0], "particles age even while paused");
+    live.set_speed(a, -1.0);
+    assert_eq!(frame(&mut live, 0.125), [0, 0]);
+    assert_eq!(frame(&mut live, 0.25), [1, 0], "crossed 0.25 on the way to 0.125");
+    assert_eq!(frame(&mut live, 0.25), [0, 0], "wrapped to 0.875 without crossing");
+    live.set_speed(a, -3.0);
+    assert_eq!(frame(&mut live, 0.25), [1, 0], "crossed again before the wrap");
+    live.set_speed(a, -3.5);
+    assert_eq!(frame(&mut live, 0.25), [1, 0], "wrapped back onto the key");
+    live.set_speed(a, -4.0);
+    assert_eq!(frame(&mut live, 0.25), [1, 0], "a full round ended at the same key");
+    live.pause(a, true);
+    assert_eq!(frame(&mut live, 0.25), [0, 0], "a paused round does not repeat");
+
+    // Reuse both simulations. The old samples (0.3125 and 0.1875)
+    // must not turn the first short step into a trip around the loop.
+    live.pause(a, false);
+    live.pause(b, false);
+    live.play(a, Play { start: 0.3125, speed: 0.0, ..Play::new("pulse", Mode::Loop) });
+    live.play(b, Play::new("pulse", Mode::Loop));
+    assert_eq!(frame(&mut live, 0.1875), [0, 0]);
+    live.play(a, Play { start: 0.5, speed: -1.0, ..Play::new("pulse", Mode::Loop) });
+    live.restart(b);
+    assert_eq!(frame(&mut live, 0.125), [0, 0], "the previous play ended elsewhere");
+    assert_eq!(frame(&mut live, 0.125), [1, 1], "the first real crossing");
+
+    // An initial key fires exactly once in either direction, including
+    // on a restart before the old particles have died.
+    live.play(a, Play { speed: -1.0, ..Play::new("flash", Mode::Loop) });
+    live.play(b, Play::new("flash", Mode::Loop));
+    assert_eq!(frame(&mut live, 0.25), [1, 1], "the key at zero");
+    assert_eq!(frame(&mut live, 0.0), [1, 1], "the same sample");
+    live.restart(b);
+    assert_eq!(frame(&mut live, 0.0625), [1, 2], "only the restarted actor fires");
 }
 
 /// A keyed object's particles are its own: they stay with it as an object

@@ -6,6 +6,39 @@ use mg_render::Camera;
 
 use crate::{AreaModel, AreaObject, ObjectKind};
 
+/// One object as it stood at [`crate::AreaScene::prepare_pick_live`].
+/// Its pose and placement stay fixed for all rays in a pick.
+#[derive(Debug)]
+pub struct LivePick<'a> {
+    pub(crate) inverse: Mat4,
+    pub(crate) static_placeable: bool,
+    pub(crate) model: mg_preview::compose::PreparedPick<'a>,
+}
+
+impl LivePick<'_> {
+    /// The model's box in object space.
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        self.model.bounds()
+    }
+
+    /// How far along this world-space ray the object is. Tests the box first.
+    pub fn ray_hit(&self, ray: &Ray) -> Option<f32> {
+        self.ray_hit_visible(ray, None)
+    }
+
+    /// Pick through the same opening as [`crate::AreaScene::ray_hit_visible`].
+    /// You can reuse this pose for views with different openings.
+    pub fn ray_hit_visible(
+        &self,
+        ray: &Ray,
+        cutaway: Option<&mg_render::ProjectedCutaway>,
+    ) -> Option<f32> {
+        let local = ray.transformed(self.inverse);
+        let keep = ray.visible_hits(self.static_placeable, cutaway);
+        self.model.ray_hit_where(local.origin, local.dir, keep)
+    }
+}
+
 /// A ray from `origin` along `dir` (unit length).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ray {
@@ -14,6 +47,17 @@ pub struct Ray {
 }
 
 impl Ray {
+    /// Skip cut faces when picking a static placeable. A farther face
+    /// of the same object can still take the hit.
+    pub(crate) fn visible_hits<'a>(
+        &'a self,
+        eligible: bool,
+        cutaway: Option<&'a mg_render::ProjectedCutaway>,
+    ) -> impl Fn(f32) -> bool + 'a {
+        let hole = cutaway.filter(|_| eligible);
+        move |t| hole.is_none_or(|c| !c.cuts(self.at(t)))
+    }
+
     /// The ray through a point of the view: `at` from (0, 0) at the
     /// top-left to (1, 1) at the bottom-right; `aspect` is width / height.
     pub fn from_screen(camera: &Camera, aspect: f32, at: Vec2) -> Ray {
@@ -41,12 +85,16 @@ impl Ray {
     /// The distance to a box (`min`, `max` in the space `transform` places),
     /// if the ray meets it.
     pub fn hits_box(&self, min: Vec3, max: Vec3, transform: Mat4) -> Option<f32> {
-        let inverse = transform.inverse();
-        let origin = inverse.transform_point3(self.origin);
-        let dir = inverse.transform_vector3(self.dir);
-        // An affine map keeps the ray's parameter: the distance is a world
-        // distance even when the transform scales.
-        mg_preview::compose::ray_box(origin, dir, min, max)
+        let local = self.transformed(transform.inverse());
+        mg_preview::compose::ray_box(local.origin, local.dir, min, max)
+    }
+
+    // Preserve the ray's parameter even when the object is scaled.
+    pub(crate) fn transformed(&self, inverse: Mat4) -> Ray {
+        Ray {
+            origin: inverse.transform_point3(self.origin),
+            dir: inverse.transform_vector3(self.dir),
+        }
     }
 
     /// The distance to a flat outline (at its points' mean height), if the

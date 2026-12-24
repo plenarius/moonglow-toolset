@@ -364,11 +364,41 @@ const BOUNCE_KEEP: f32 = 0.8;
 pub struct Particles {
     emitters: Vec<EmitterSim>,
     rng: Rng,
+    last_loop_step: Option<u64>,
     /// The height `bounce` particles bounce at (world space): the ground
     /// under the object; 0 unless set.
     pub ground: f32,
     /// Stopped ([`Particles::stop`]): no more are born.
     stopped: bool,
+}
+
+/// Open at the previous sample, closed at this one. On a loop, zero and
+/// the end are crossed together, once on arrival and never on departure.
+fn crossed(last: f32, now: f32, key: f32, travel: Option<f32>, length: f32) -> bool {
+    let (last, now, key) = if let Some(travel) = travel {
+        if travel == 0.0 || length <= 0.0 || !length.is_finite() || !key.is_finite() {
+            return false;
+        }
+        // A key rounded just past the end still belongs to the wrap.
+        let key = key.clamp(0.0, length);
+        if travel.abs() >= length {
+            return true;
+        }
+        // Measure the phase in the direction the loop traveled.
+        let phase = |t: f32| {
+            if t == length {
+                0.0
+            } else if travel < 0.0 {
+                -t
+            } else {
+                t
+            }
+        };
+        (phase(last), phase(now), phase(key))
+    } else {
+        (last, now, key)
+    };
+    if last <= now { last < key && key <= now } else { key > last || key <= now }
 }
 
 /// An emitter's parameter now: keyed by the animation, else its rest value.
@@ -486,7 +516,7 @@ impl Particles {
                 bolt_age: 0.0,
             })
             .collect();
-        Particles { emitters, rng, ground: 0.0, stopped: false }
+        Particles { emitters, rng, last_loop_step: None, ground: 0.0, stopped: false }
     }
 
     /// Makes no more particles from now on: those there live out their
@@ -532,6 +562,64 @@ impl Particles {
         pose: &[Mat4],
         transform: Mat4,
     ) {
+        self.update_with_beam(model, anim, time, dt, pose, transform, None);
+    }
+
+    /// As [`Self::update`], with optional world-space endpoints for a beam.
+    /// Lightning follows both points between strikes. Point-to-point
+    /// particles start at their own emitter and aim at the second point,
+    /// keeping their usual motion and travel time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_with_beam(
+        &mut self,
+        model: &Model,
+        anim: Option<&Animation>,
+        time: f32,
+        dt: f32,
+        pose: &[Mat4],
+        transform: Mat4,
+        beam: Option<[Vec3; 2]>,
+    ) {
+        self.advance(model, anim, time, dt, pose, transform, beam, None);
+    }
+
+    /// As [`Self::update`], with the step number, signed animation seconds
+    /// traveled, and an inclusive starting time on the first step of a play.
+    /// Pass the result of `mg_preview::play::Player::loop_step` unchanged.
+    /// Only detonations follow that clock. Particles still age by `dt`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_looping(
+        &mut self,
+        model: &Model,
+        anim: Option<&Animation>,
+        time: f32,
+        dt: f32,
+        pose: &[Mat4],
+        transform: Mat4,
+        step: (u64, f32, Option<f32>),
+    ) {
+        self.advance(model, anim, time, dt, pose, transform, None, Some(step));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn advance(
+        &mut self,
+        model: &Model,
+        anim: Option<&Animation>,
+        time: f32,
+        dt: f32,
+        pose: &[Mat4],
+        transform: Mat4,
+        beam: Option<[Vec3; 2]>,
+        step: Option<(u64, f32, Option<f32>)>,
+    ) {
+        let (loop_travel, start) = match step {
+            Some((n, _, _)) if self.last_loop_step == Some(n) => (Some(0.0), None),
+            Some((_, seconds, start)) => (Some(seconds), start),
+            None => (None, None),
+        };
+        self.last_loop_step = step.map(|(n, ..)| n);
+        let start = start.zip(anim).map(|(t, a)| crate::anim::time_in(a, t));
         let dt = dt.clamp(0.0, 0.25);
         let t = anim.map_or(time, |a| crate::anim::time_in(a, time));
         let at = anim.map(|a| (a, t));
@@ -613,12 +701,14 @@ impl Particles {
                 }
                 e.bolt_age += dt;
                 let delay = p(P::LightningDelay, 0.0).max(0.0);
-                if let Some(target) = target_world
+                let ends = beam.or_else(|| target_world.map(|end| [here, end]));
+                if let Some([start, target]) = ends
                     && (e.bolt.is_empty() || e.bolt_age >= delay)
                 {
                     e.bolt_age = 0.0;
                     let rng = &mut self.rng;
-                    let radius = p(P::LightningRadius, 0.0).max(0.0);
+                    let radius =
+                        if beam.is_some() { 0.0 } else { p(P::LightningRadius, 0.0).max(0.0) };
                     let end = target
                         + Vec3::new(
                             rng.range(-1.0, 1.0),
@@ -629,7 +719,7 @@ impl Particles {
                         .unwrap_or_else(|| p(P::Birthrate, 0.0))
                         .clamp(0.0, 9.0) as u32;
                     let scale = p(P::LightningScale, 0.0).max(0.0);
-                    let mut bolt = vec![here, end];
+                    let mut bolt = vec![start, end];
                     for _ in 0..subdiv.max(1) {
                         let mut next = Vec::with_capacity(bolt.len() * 2);
                         for w in bolt.windows(2) {
@@ -647,12 +737,24 @@ impl Particles {
                         bolt = next;
                     }
                     e.bolt = bolt;
+                } else if let Some([start, end]) = beam {
+                    // Each subdivision halves the interval. Distribute the
+                    // motion over it without rerolling the bolt's jitter.
+                    let last = e.bolt.len() - 1;
+                    let (a, b) = (start - e.bolt[0], end - e.bolt[last]);
+                    for (i, p) in e.bolt.iter_mut().enumerate().take(last).skip(1) {
+                        *p += a.lerp(b, i as f32 / last as f32);
+                    }
+                    e.bolt[0] = start;
+                    e.bolt[last] = end;
                 }
                 e.last_time = Some(t);
                 continue;
             }
 
-            // Point to point: aim at the reference child.
+            // Aim at the beam target or the model's reference child.
+            // Both are in world space before a kept particle's conversion.
+            let target_world = beam.map(|[_, end]| end).or(target_world);
             let p2p = em.flags & 0x1 != 0 && target_world.is_some();
             let bezier_path = em.flags & 0x2 != 0;
             let to_space = |w: Vec3| if inherit { space.transform_point3(w) } else { w };
@@ -710,9 +812,11 @@ impl Particles {
                     // A detonate key between the last time and now.
                     let keys =
                         at.and_then(|(an, _)| an.controllers.iter().find(|c| c.name == "detonate"));
-                    let fired = match (keys, e.last_time) {
-                        (Some(c), Some(last)) => c.times.iter().any(|&k| {
-                            if last <= t { last < k && k <= t } else { k > last || k <= t }
+                    // On a new play the previous sample belongs to an
+                    // unrelated interval. Include the new starting key once.
+                    let fired = match (keys, start.or(e.last_time), anim) {
+                        (Some(c), Some(last), Some(a)) => c.times.iter().any(|&k| {
+                            start == Some(k) || crossed(last, t, k, loop_travel, a.length)
                         }),
                         _ => false,
                     };
@@ -1162,6 +1266,19 @@ fn strip(
 mod tests {
     use super::*;
     use mg_mdl::{Controller, Emitter, Node};
+
+    #[test]
+    fn detonate_at_either_end_of_a_loop_fires_only_on_arrival() {
+        for key in [0.0, 1.0, 1.0001] {
+            assert!(crossed(0.125, 0.0, key, Some(-0.125), 1.0));
+            assert!(!crossed(0.0, 0.875, key, Some(-0.125), 1.0));
+            assert!(crossed(0.875, 0.0, key, Some(0.125), 1.0));
+            assert!(!crossed(0.0, 0.125, key, Some(0.125), 1.0));
+        }
+        // Outside live loops, decreasing time still means a forward wrap.
+        assert!(crossed(0.875, 0.125, 1.0, None, 1.0));
+        assert!(!crossed(0.875, 0.125, 0.5, None, 1.0));
+    }
 
     /// The client's `particleSoftness` (`soft_particles_in_the_client`):
     /// 10 over the larger size, none for the emitters laid along an axis.
@@ -1697,6 +1814,38 @@ mod tests {
     }
 
     #[test]
+    fn a_beam_moves_both_ends_without_restriking() {
+        let e =
+            Emitter { update: "Lightning".into(), render: "Linked".into(), ..Default::default() };
+        let m = emitter(
+            e,
+            &[
+                ("birthrate", 3.0),
+                ("lightningradius", 1.0),
+                ("lightningscale", 1.0),
+                ("lightningdelay", 0.5),
+            ],
+        );
+        let pose = crate::rest_pose(&m);
+        let mut p = Particles::new(&m);
+        let mut step = |ends, dt| {
+            p.update_with_beam(&m, None, 0.0, dt, &pose, Mat4::IDENTITY, Some(ends));
+            p.emitters[0].bolt.clone()
+        };
+        let first = step([Vec3::ZERO, Vec3::Y * 4.0], 0.0);
+        let ends = [Vec3::X, Vec3::Y * 4.0 + Vec3::Z];
+        let moved = step(ends, 0.25);
+        assert_eq!([moved[0], moved[8]], ends);
+        for i in 0..=8 {
+            let shift = Vec3::X.lerp(Vec3::Z, i as f32 / 8.0);
+            assert!(moved[i].distance(first[i] + shift) < 1e-5);
+        }
+        let next = step(ends, 0.25);
+        assert_eq!([next[0], next[8]], ends);
+        assert_ne!(next[4], moved[4], "a new strike after the delay");
+    }
+
+    #[test]
     fn point_to_point_particles_reach_the_target() {
         let target = Vec3::new(0.0, 0.0, -2.0);
         // Gravity: pulled in, overshooting and swinging back (drag 1).
@@ -1738,6 +1887,61 @@ mod tests {
                 assert!(q.pos.distance(target) < 1e-4, "arrived: {:?}", q.pos);
             } else if q.age > 0.0 {
                 assert!(q.pos.z > -2.0 && q.pos.distance(target) > 1e-4, "on the way");
+            }
+        }
+    }
+
+    #[test]
+    fn point_to_point_beams_steer_toward_the_current_world_target() {
+        // The reference is 2 m below. The live target moves from 2 m
+        // east to 6 m north while the same particles are traveling.
+        for flags in [0x41, 0x403, 0x1, 0x43, 0x101, 0x103] {
+            let fountain = Emitter {
+                update: "Fountain".into(),
+                render: "Normal".into(),
+                flags,
+                ..Default::default()
+            };
+            let mut m = emitter(
+                fountain,
+                &[
+                    ("birthrate", 4.0),
+                    ("lifeexp", 2.0),
+                    ("combinetime", 0.5),
+                    ("p2p_bezier2", 1.0),
+                    ("grav", 4.0),
+                    ("drag", 1.0),
+                ],
+            );
+            m.nodes[1].position = [1.0, 0.0, 0.5];
+            let pose = crate::rest_pose(&m);
+            let from = Vec3::new(7., -3., 1.);
+            let at =
+                Mat4::from_translation(from) * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+            let world = at * pose[1];
+            let origin = world.w_axis.truncate();
+            let mut p = Particles::new(&m);
+            let mut advance = |target| {
+                p.update_with_beam(&m, None, 0., 0.25, &pose, at, Some([from, target]));
+                let q = &p.emitters[0].particles[0];
+                if flags & 0x140 != 0 { world.transform_point3(q.pos) } else { q.pos }
+            };
+            let first = origin + Vec3::X * 2.;
+            let moved = origin + Vec3::Y * 6.;
+            assert!(advance(first).distance(origin) < 1e-5, "keep the emitter offset");
+            let halfway = advance(first);
+            let next = advance(moved);
+            if flags & 2 != 0 {
+                // At u = 0.5 the source tangent has weight 3/8.
+                let bend = origin + Vec3::X + Vec3::Z * 0.375;
+                assert!(halfway.distance(bend) < 1e-5, "{flags:#x} bend {halfway}");
+                assert!(next.distance(moved) < 1e-5, "{flags:#x} arrival {next}");
+            } else {
+                // Acceleration 4 m/s² adds 1 m/s in each quarter second.
+                assert!(halfway.distance(origin + Vec3::X * 0.25) < 1e-5, "{flags:#x} first pull");
+                let velocity = Vec3::X + (moved - halfway).normalize();
+                let want = halfway + velocity * 0.25;
+                assert!(next.distance(want) < 1e-5, "{flags:#x} new pull {next} vs {want}");
             }
         }
     }
