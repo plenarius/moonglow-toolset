@@ -3,14 +3,21 @@ type: Manual Page
 title: The main window
 description: Find commands, use keyboard shortcuts, and arrange editors, docks, and windows.
 tags: [manual, window, shortcuts]
-generated: { by: codex/gpt-6.3-astra, at: 2026-12-22T11:57:52Z }
+generated: { by: codex/gpt-6.3-astra, at: 2026-12-24T02:50:59Z }
 status: stable
 stale_after: 2027-03-13T00:00:00Z
 sources:
-  - { id: tab-menu, resource: crates/mg-ui/src/tabs.rs }
+  - id: tab-menu
+    resource: crates/mg-ui/src/tabs.rs
   - id: resource-selection
     resource: crates/mg-ui/src/browser.rs
     title: Resource selection and file export
+  - id: resource-dependencies
+    resource: crates/mg-ui/src/browser/dependencies.rs
+    title: Review the selected copies and their dependencies
+  - id: resource-references
+    resource: crates/mg-preview/src/files.rs
+    title: Model, material, and TXI references
   - id: file-menu
     resource: crates/mg-ui/src/commands.rs, MENUS
   - id: desktop-editors
@@ -21,6 +28,8 @@ sources:
     resource: crates/mg-ui/src/tree.rs, tree_rows and well_handle
   - id: areas-tests
     resource: crates/mg-ui/tests/app/areas_height.rs
+verified:
+  - { by: codex/gpt-6.3-astra, at: 2026-12-24T02:54:05Z }
 ---
 
 # The main window
@@ -1606,25 +1615,50 @@ texture, or blueprint in the Viewer
 
 ### Export
 
-**Select some files.** Click a row, Ctrl+click (Command+click on macOS) to add
-or remove, or Shift+click for a range. Right-click a selected row and choose
-**Export Selected as Files…** (the menu shows the count). **Save As…** saves
-only the clicked row. Changing the name or type filter, toggling **Overridden
-copies**, or refreshing clears the selection.
+**Select files.** Click a row. To add or remove a row, use Ctrl+click
+(Command+click on macOS). To select a range, use Shift+click. If you change
+a filter, toggle **Overridden copies**, or click **Refresh**, select the files
+again. **Refresh** reads the load order again.
 
-The tab bar has:
+**Choose which files to save.**
 
-- **Export N as Files…** (arrow out of a tray): writes all listed resources to a
-  folder, even with a selection. The count includes shown overridden copies. It
-  needs a type or partial name filter, and its tooltip says so or gives the
-  count ("Write the 627 listed resources into a folder as files").
-- **Refresh**: rereads the load order.
+- **One file.** Right-click the row and choose **Save As…**. You can change
+  the file name. For a compiled model, **Save as Text…** saves its source text.
+- **Selected files.** Right-click a selected row. Check the selection count
+  and choose **Export Selected as Files…**.
+- **All listed files.** Set a type or name filter. Click **Export N as Files…**
+  on the tab bar. This includes all visible overridden copies.
 
-Both exports skip the game's `dialog.tlk` (export it from the Talk Table tab)
-and write files as they are. **Models as text** (under Overridden copies, shown
-when models are listed) exports compiled models as source text. If files exist,
-Moonglow asks (**Replace N**, **Skip Those**, or **Cancel**). A progress window
-with **Cancel** shows while it writes.
+**Models as text** converts all compiled models in a batch, including dependencies.
+Other files keep their original bytes. Look below **Overridden copies** when
+the list contains models. If you select a model, you can also change this
+setting on the row menu. If a conversion fails, the export stops before it
+writes that model. The log identifies the file.
+
+**Export with dependencies.** Dependencies are the files that a resource uses.
+
+1. Select one or more models (MDL), materials (MTR), or texture information files (TXI).
+   You can include other file types in the same selection.
+2. Right-click a selected row and choose **Export Selected with Dependencies…**.
+3. Check **Selected** and **Dependencies** for the files and their source layers.
+4. Check **Missing** for references that Moonglow could not find.
+   **Unreadable** lists files that Moonglow found but could not check.
+   These files can have more dependencies.
+5. To omit dependencies from the game installation, clear **Include game dependencies**.
+   This keeps any game files that you selected.
+6. Check the file count. Click **Choose Folder…** and select the destination.
+
+Moonglow reads each selected copy from its layer. It uses the current load order
+for references. For example, a model from a lower hak can use a texture from a
+higher hak. Moonglow exports a shared texture only once.
+
+The search includes walkmeshes, supermodel files, emitter chunk models, material
+textures, named shaders, and textures in TXI files. It does not follow shader
+includes, SET files, or 2DA tables.
+
+All batch exports skip the game's `dialog.tlk`. Export it from the Talk Table
+tab. If files exist in the folder, you can choose **Replace N**, **Skip Those**,
+or **Cancel**. You can also cancel the export in the progress window.
 
 ### Overridden copies
 
@@ -1641,9 +1675,10 @@ hak:top"). For an overridden copy you can:
 
 With **Overridden copies** off, only the game's copy is listed. **Export N as
 Files…** writes game copies into your folder and listed overridden copies into
-layer subfolders (`hak_low/portraits.2da`). **Export Selected as Files…** uses
+layer subfolders (`hak_low/portraits.2da`). Both commands for selected files use
 the same folders. If two files would share a path, even with different
 capitalization, Moonglow stops before writing anything. Export them separately.
+If two layers have the same name, save the copy from its row in **Resources**.
 `mg which NAME.EXT --module MODULE` lists copies in load order.
 
 ### Read-only tabs

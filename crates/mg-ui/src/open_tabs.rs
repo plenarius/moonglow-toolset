@@ -799,8 +799,8 @@ impl Moonglow {
             Tab::ResourceCopy { key, layer } | Tab::ModelCopy { key, layer } => {
                 game.is_some_and(|g| {
                     let rm = &g.resman;
-                    (rm.layers().iter().position(|l| l.label == *layer))
-                        .is_some_and(|i| rm.get_in(i, key).is_ok())
+                    crate::browser::requested_source(rm, *key, Some(layer))
+                        .is_ok_and(|i| rm.get_in(i, key).is_ok())
                 })
             }
             Tab::Tile { tileset, .. } => {
@@ -1656,6 +1656,39 @@ impl Moonglow {
 mod tests {
     use super::*;
     use crate::Side;
+
+    #[test]
+    fn restore_and_preview_require_one_copy_in_the_named_layers() {
+        use crate::model_view::{Source, preview_of};
+        use mg_resman::{LayerClass, MemContainer, ResMan};
+
+        let both = parse_key("both.mdl").unwrap();
+        let last = parse_key("last.mdl").unwrap();
+        let mut rm = ResMan::new();
+        for (i, label) in ["override", "workshop:2", "workshop:2"].into_iter().enumerate() {
+            let mut files = MemContainer::new();
+            files.insert(both, vec![i as u8]);
+            if i != 1 {
+                files.insert(last, vec![i as u8]);
+            }
+            rm.add(5000, label, LayerClass::Directory, files);
+        }
+        let game = mg_rules::GameData::new(rm, mg_tlk::Tlk::new(mg_core::Language::ENGLISH));
+        let mut app =
+            Moonglow::new_with_game(None, Some(game), Box::new(crate::NoDialogs::default()));
+        app.ws = Some(mg_edit::Workspace::new(mg_module::Module::new()));
+        for (key, expected) in [(both, None), (last, Some(vec![2]))] {
+            let layer = "workshop:2".to_owned();
+            let source = Source::Copy { key, layer: layer.clone() };
+            assert_eq!(
+                app.tab_there(&Want::Tab(Tab::ResourceCopy { key, layer })),
+                expected.is_some()
+            );
+            assert_eq!(app.tab_there(&Want::Tab(source.tab())), expected.is_some());
+            assert_eq!(preview_of(&app, &source).is_ok(), expected.is_some());
+            assert_eq!(source.data(&app, &key), expected);
+        }
+    }
 
     #[test]
     fn tabs_are_named_and_read_back() {

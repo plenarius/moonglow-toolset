@@ -5,13 +5,16 @@ description: "Why mg_preview::play::Player::step's lookup takes Option<&str> (No
 tags: []
 status: stable
 generated: { by: agdb/0.2.0, at: 2026-11-28T10:20:37Z }
+verified:
+  - { by: agdb/0.3.0, at: 2026-12-23T10:14:04Z }
+  - { by: agdb/0.3.0, at: 2026-12-23T10:49:35Z }
 touches: [crates/mg-preview/src/play.rs, crates/mg-preview/src/compose.rs, crates/mg-render/src/anim.rs]
 asks:
   - "how does a caller blend an object's animations with mg_preview's Player"
   - "why does Player::step take a lookup of Option<&str>"
   - "how was posing through Composed::sample proved to draw the same pictures"
   - "where does the blend's start pose live for animated objects"
-fingerprint: v2-8ad867ef7983c737
+fingerprint: v3-7360beae04616e44.9aae764ff830f224/a2157f676869f281/f676961d993b0cba.82628ab1ccde77bb/30c60feb488d51d5/40c8098169d56f8c.a7b09de549448412/f7b31b3d7729cb35/102aac20f5032dda
 created: 2026-11-28
 author: augustaugur
 ---

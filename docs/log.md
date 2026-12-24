@@ -1,5 +1,21 @@
 # Update log
 
+## 2026-12-23
+
+* Documented [export with dependencies](manual/02-main-window.md#export)
+  in Resources. The manual explains which copies Moonglow reads and how to
+  export compiled models as text.
+* Clarified how [the tileset editor](manual/04-areas.md#making-tilesets)
+  handles typing while a file changes in another program.
+* Updated the [renderer architecture](PLAN.md#55-renderer) and the
+  [Rust view APIs](PLAN.md#views-in-rust-applications). The examples
+  in the crates cover wall openings, picks, current depth, visible
+  samples, and presentation from a separate texture.
+* Documented [playback and effects](PLAN.md#playback-and-effects),
+  including reverse loops, particle bursts at the start of a loop, a
+  limit for a single stop, beams between two objects, and independent
+  flights and impacts.
+
 ## 2026-12-22
 
 * Expanded the [review of 5.34.0](adversarial-review-5-34.md) with

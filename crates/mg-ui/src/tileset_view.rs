@@ -598,6 +598,13 @@ pub fn open_path(app: &mut Moonglow, path: PathBuf) {
     }
 }
 
+/// A change reported by the watcher, or the user's explicit choice to
+/// take the file in place of local edits.
+pub(crate) enum Reload<'a> {
+    Watch(&'a egui::Context),
+    TakeFiles,
+}
+
 /// A tileset's file at `path` heard to have changed outside Moonglow (the
 /// watch of the open tilesets' files, `outside.rs`; M5's W5, the owner's
 /// ruling of 2026-11-21): as a script's file is. Without unsaved changes
@@ -607,9 +614,8 @@ pub fn open_path(app: &mut Moonglow, path: PathBuf) {
 /// A file that can't be read, or read as a tileset (half written, gone),
 /// leaves the editor as it was, and the log says so once. What Check found
 /// of it in Problems follows by its fingerprint (`follow_all`, at the next
-/// frame's start). `take`: take the file whatever is unsaved here (Take
-/// the Files').
-pub(crate) fn changed_on_disk(app: &mut Moonglow, path: &Path, take: bool) {
+/// frame's start).
+pub(crate) fn changed_on_disk(app: &mut Moonglow, path: &Path, reload: Reload<'_>) {
     let Some(at) = app.tilesets.iter().position(|d| d.path == path) else { return };
     let shown = path.display();
     app.tilesets[at].seen = stat(path);
@@ -660,7 +666,17 @@ pub(crate) fn changed_on_disk(app: &mut Moonglow, path: &Path, take: bool) {
         d.saved = Some(d.undo.len());
         return;
     }
-    if d.is_dirty() && !take {
+    // A notification can also report unchanged bytes. Only a real
+    // replacement of this field's file needs the pending edit first.
+    if let Reload::Watch(ctx) = reload
+        && typing_in(ctx, d.id)
+        && crate::widgets::leave_text(ctx)
+    {
+        app.outside.tileset_after_text = Some(path.to_owned());
+        ctx.request_repaint();
+        return;
+    }
+    if d.is_dirty() && matches!(reload, Reload::Watch(_)) {
         if d.theirs != Some(disk) {
             d.theirs = Some(disk);
             app.ask_outside_again();
@@ -721,22 +737,15 @@ fn areas_id() -> egui::Id {
     egui::Id::unique("tileset-editor-areas")
 }
 
-/// Whether the text field with the keyboard is one of the editors of the
-/// tilesets at `paths` (all where None), by where each editor was drawn
-/// in the last pass or this one (not a tab out of sight since): a field of
-/// another editor keeps the keyboard when a tileset's file changes
-/// outside.
-pub(crate) fn typing_in(app: &Moonglow, ctx: &egui::Context, paths: Option<&[PathBuf]>) -> bool {
+/// Is the focused field in this editor, drawn this pass or the last?
+fn typing_in(ctx: &egui::Context, id: u32) -> bool {
     let Some(focus) = ctx.memory(|m| m.focused()) else { return false };
     let Some(r) = ctx.read_response(focus) else { return false };
-    let areas: Areas = ctx.data(|m| m.get_temp(areas_id())).unwrap_or_default();
     let recent = ctx.cumulative_pass_nr().saturating_sub(1);
-    app.tilesets
-        .iter()
-        .filter(|d| paths.is_none_or(|p| p.contains(&d.path)))
-        .filter_map(|d| areas.get(&d.id))
-        .any(|(pass, layer, rect)| {
-            *pass >= recent && *layer == r.layer_id && rect.intersects(r.rect)
+    ctx.data(|m| m.get_temp::<Areas>(areas_id()))
+        .and_then(|areas| areas.get(&id).copied())
+        .is_some_and(|(pass, layer, rect)| {
+            pass >= recent && layer == r.layer_id && rect.intersects(r.rect)
         })
 }
 
@@ -749,7 +758,7 @@ pub(crate) fn answered_outside(app: &mut Moonglow, mine: bool) -> Vec<String> {
                 d.keep_mine();
             }
         } else {
-            changed_on_disk(app, path, true);
+            changed_on_disk(app, path, Reload::TakeFiles);
         }
     }
     paths.iter().map(|p| p.display().to_string()).collect()
@@ -2313,20 +2322,18 @@ fn mount_tileset_dir(app: &mut Moonglow, dir: &Path) -> bool {
         mg_resman::LayerClass::Directory,
         mg_resman::DirContainer::open(dir),
     );
+    app.load_order_changed();
     true
 }
 
 /// Unmounts the tileset's folder; false while something else holds the
 /// game data (and the folder is still mounted).
 fn unmount_tileset_dir(app: &mut Moonglow) -> bool {
-    app.release_game_data();
-    match crate::exclusive(&mut app.game) {
-        Some(game) => {
-            game.resman.remove(MINIMAP_LAYER);
-            true
-        }
-        None => app.game.is_none(),
+    let Some(game) = crate::exclusive(&mut app.game) else { return app.game.is_none() };
+    if game.resman.remove(MINIMAP_LAYER).is_some() {
+        app.load_order_changed();
     }
+    true
 }
 
 /// Gives `d`'s unnamed tiles their picture names, as one undoable change.
@@ -2394,7 +2401,10 @@ fn prepare_minimap_plan(app: &mut Moonglow, d: &TilesetDoc) -> Option<MinimapJob
 fn finish_minimap_job(app: &mut Moonglow, mut job: MinimapJob, canceled: bool) {
     // (Held by something else, the folder is let go of on a later frame:
     // `minimap_progress`.)
-    job.unmounting = job.mounted && !unmount_tileset_dir(app);
+    if job.mounted {
+        app.release_game_data();
+        job.unmounting = !unmount_tileset_dir(app);
+    }
     let noun = if job.written == 1 { "picture" } else { "pictures" };
     if canceled {
         app.log.info(format!(
@@ -2562,19 +2572,12 @@ fn minimap_progress(app: &mut Moonglow, ctx: &egui::Context) {
         // the 3D views and the haks' model views hold it, which take it
         // again whenever they draw, it is let go of here: with no job and
         // no thread holding it, nothing is waited for.)
-        let had_game = app.game.is_some();
         if crate::exclusive(&mut app.game).is_none() && !app.busy() && !app.game_data_held() {
             app.release_game_data();
         }
-        match crate::exclusive(&mut app.game) {
-            Some(game) => {
-                game.resman.remove(MINIMAP_LAYER);
-            }
-            None if had_game => {
-                app.minimap_job = Some(job);
-                ctx.request_repaint_after(std::time::Duration::from_millis(250));
-            }
-            None => {}
+        if !unmount_tileset_dir(app) {
+            app.minimap_job = Some(job);
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         return;
     }
@@ -2951,7 +2954,7 @@ mod tests {
         std::fs::write(&path, &data).unwrap();
         let mut app = Moonglow::new(None, Box::new(crate::NoDialogs::default()));
         app.tilesets.push(d);
-        changed_on_disk(&mut app, &path, false);
+        changed_on_disk(&mut app, &path, Reload::Watch(&egui::Context::default()));
         let d = &app.tilesets[0];
         assert!(!d.is_dirty() && d.theirs.is_none());
         assert_eq!(d.disk, Some(crate::problems::fingerprint(&data)));
@@ -2976,7 +2979,7 @@ mod tests {
         let id = app.tilesets[0].id;
         record_check(&mut app, id, &[finding]);
         let reload = |app: &mut Moonglow| {
-            changed_on_disk(app, &path, false);
+            changed_on_disk(app, &path, Reload::Watch(&egui::Context::default()));
             follow_all(app);
         };
         for (n, broken) in
@@ -3163,12 +3166,16 @@ mod tests {
         let mut d = tiles_doc(&dir, 3);
         let mut app = app_with_game(crate::settings::FilesThere::Ask);
         app.background_jobs = true;
+        let before = app.load_orders();
         ask_render_minimaps(&mut app, &mut d);
         assert!(app.minimap_job.is_some() && mounted(&app), "stepped, the folder mounted");
+        let mounted_order = app.load_orders();
         let ctx = egui::Context::default();
         frames(&mut app, &ctx, 100);
         assert!(app.minimap_job.is_none(), "the job ends");
         assert!(!mounted(&app), "the folder is let go of");
+        assert!(before < mounted_order, "mounting shifts the browser's layer indices");
+        assert!(mounted_order < app.load_orders(), "an export cannot reuse those indices");
         assert!(crate::exclusive(&mut app.game).is_some(), "nothing holds the game data");
         let said: Vec<_> = app.log.entries.iter().map(|(_, m)| m.clone()).collect();
         assert!(said.iter().any(|m| m.starts_with("Rendered 0 minimap pictures")), "{said:?}");
@@ -3268,6 +3275,7 @@ mod tests {
             frame(&mut app);
         }
         assert!(mounted(&app) && app.minimap_job.as_ref().is_some_and(|j| j.unmounting));
+        let mounted_order = app.load_orders();
         end_job(&mut app, &ctx, held);
         for _ in 0..5 {
             if app.minimap_job.is_none() {
@@ -3276,6 +3284,7 @@ mod tests {
             frame(&mut app);
         }
         assert!(!mounted(&app), "the folder is let go of once the job is done");
+        assert!(mounted_order < app.load_orders(), "invalidate exports after a delayed unmount");
         assert!(app.minimap_job.is_none());
     }
 
