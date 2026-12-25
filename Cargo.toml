@@ -10,7 +10,7 @@ exclude = ["vendor/winit", "vendor/egui_dock", "vendor/eframe"]
 # the one line a release changes (packaging/README.md). The libraries
 # keep "0.0.0", so that a release rebuilds the programs alone; what they
 # say of the release they read from the program (mg_core::release).
-version = "5.36.0-layonara.1"
+version = "5.39.0-layonara.1"
 edition = "2024"
 rust-version = "1.98"
 license = "GPL-3.0-only"
@@ -205,16 +205,11 @@ lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
 
-# winit 0.30.13 with one change, on macOS: an event that comes while
-# another is being handled is kept and handled after it, where winit
-# panicked and the app aborted (rust-windowing/winit#3992). A native file
-# dialog runs its own loop inside Moonglow's frame, and resizing it (or a
-# drag from Finder over the window) brought such an event: a builder's
-# report, the Open dialog resized. Dropped once winit fixes it, or eframe
-# moves to a winit that has. `vendor/winit/MOONGLOW.md` says what changed.
+# winit queues nested macOS events (rust-windowing/winit#3992). eframe keeps
+# detached editors responsive with the main window minimized. Together they
+# pass native file drag locations to the receiving editor. See MOONGLOW.md
+# in each vendor directory for checks and removal criteria.
 [patch.crates-io]
-# eframe 0.37.0 keeps detached editors responsive with the main window
-# minimized. See vendor/eframe/MOONGLOW.md for the tests and removal rule.
 eframe = { path = "vendor/eframe" }
 winit = { path = "vendor/winit" }
 # egui_dock 0.22.0 with nine additions for editor surfaces, title bars,

@@ -203,8 +203,10 @@ it fetches the AppImage runtime from GitHub. Without appimagetool, the script st
 after it assembles `target/dist/AppDir`. That folder runs as it is
 (`target/dist/AppDir/AppRun`).
 
-A link to the image with the name `mg` runs the command-line tools in
-place of the GUI. The image links the system's glibc, libstdc++, and ALSA
+Keep the version and architecture in the release asset name. For a new
+installation, use `Moonglow.AppImage` in a writable folder. A link named
+`mg` to the same image runs the command-line tools. Use `mg --version` to
+check the installation. The image links the system's glibc, libstdc++, and ALSA
 (`libasound.so.2`). It loads Vulkan, Wayland, and X11 at run time. Build
 it on the oldest distribution that it must run on. The workflow uses
 Ubuntu 22.04. File dialogs go through the desktop portal
@@ -381,10 +383,26 @@ new way to install that updates Moonglow itself belongs in that list.
 This is how Moonglow installs each kind. The steps are those of
 `mg_update::install::plan`.
 
-- **AppImage:** Moonglow downloads the update beside the image, checks
-  it, gives it its permissions, and renames it over `$APPIMAGE`. With
-  Install Now, it does this at once. With Later, it does this as Moonglow
-  closes. Moonglow restarts as `$APPIMAGE`.
+- **AppImage:** Moonglow stages and verifies the download beside the image.
+  **Install Now** replaces it immediately. **Install on Exit** waits for
+  the window to close. Both restart from the installed path if requested.
+  A standard versioned installation moves to `Moonglow.AppImage`. The
+  previous name becomes a link for custom launchers. The updater also
+  adjusts matching user desktop entries and `mg` and `moonglow` links.
+  Custom filenames stay in use. The AppImage runtime uses the resolved
+  name to find portable `.home` and `.config` folders. If either the old
+  or the new name has one of these folders, the updater keeps the old
+  path. On a filesystem without links it also keeps the original path
+  and saves a complete copy before it gives the backup its final name.
+  The updater keeps the previous image as
+  `Moonglow-<version>-<arch>.AppImage.rollback` or `<custom-name>.<version>.rollback`.
+  A number before `.rollback` avoids a name conflict. After a successful
+  update, Moonglow removes the previous backup only if it still matches
+  the record in the update cache. Clearing the cache or interrupting
+  the update can leave an extra backup. Moonglow keeps a copy if it
+  cannot confirm that it made it.
+  To roll back, close Moonglow and copy that file to a spare name in the
+  same folder. Rename the copy over the active image.
 - **Windows installer:** Moonglow downloads the installer to its cache
   folder (`updates\`) and checks it. It runs it as Moonglow closes:
   `setup.exe /SILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CLOSEAPPLICATIONS

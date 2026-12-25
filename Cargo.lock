@@ -2825,7 +2825,7 @@ dependencies = [
 
 [[package]]
 name = "mg"
-version = "5.36.0-layonara.1"
+version = "5.39.0-layonara.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3379,6 +3379,7 @@ dependencies = [
  "mg-core",
  "minisign",
  "minisign-verify",
+ "rustix 1.1.5",
  "serde_json",
  "ureq",
  "zip",
@@ -3467,7 +3468,7 @@ dependencies = [
 
 [[package]]
 name = "moonglow"
-version = "5.36.0-layonara.1"
+version = "5.39.0-layonara.1"
 dependencies = [
  "eframe",
  "egui",

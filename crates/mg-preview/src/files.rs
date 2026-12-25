@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mg_core::{ResRef, ResType};
 use mg_gff::Struct;
@@ -33,12 +34,15 @@ pub struct ContentFile {
 #[derive(Debug)]
 pub struct Gatherer<'a> {
     rm: &'a ResMan,
+    cancel: Option<&'a AtomicBool>,
     out: Vec<ContentFile>,
     seen: BTreeSet<ResKey>,
     /// Names given and found nowhere, each once, in the order met.
     missing: Vec<String>,
     /// Those names, to tell one met before.
     missed: HashSet<String>,
+    /// Files found in the load order whose references we could not inspect.
+    unreadable: BTreeSet<ResKey>,
     /// The textures gathered, each with how deep in a chain of textures
     /// naming textures it was followed from at the shallowest: one met
     /// again no shallower names nothing new.
@@ -55,14 +59,27 @@ impl<'a> Gatherer<'a> {
     pub fn new(rm: &'a ResMan) -> Gatherer<'a> {
         Gatherer {
             rm,
+            cancel: None,
             out: Vec::new(),
             seen: BTreeSet::new(),
             missing: Vec::new(),
             missed: HashSet::new(),
+            unreadable: BTreeSet::new(),
             textures: BTreeMap::new(),
             replaced: BTreeSet::new(),
             walked: BTreeSet::new(),
         }
+    }
+
+    /// Stop following references when the caller cancels its job. Discard
+    /// the partial list if the flag is set when the walk returns.
+    pub fn with_cancel(mut self, flag: &'a AtomicBool) -> Self {
+        self.cancel = Some(flag);
+        self
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
     }
 
     /// What is gathered so far, in the order it was found.
@@ -70,13 +87,19 @@ impl<'a> Gatherer<'a> {
         &self.out
     }
 
-    /// The models and textures named and found nowhere in the load order
+    /// The models, shaders and textures named and found nowhere in the load order
     /// (a texture: no MTR, image, PLT or TXI of its name), as
-    /// `name.mdl` and `name` (a texture's type is the one the game would
+    /// `name.mdl`, `name.shd` and `name` (a texture's type is the one the game would
     /// find), in the order met: what the game draws without, or not at
     /// all.
     pub fn missing(&self) -> &[String] {
         &self.missing
+    }
+
+    /// These files are present, but a read or model parse failed. Their
+    /// own dependencies can be absent from the list.
+    pub fn unreadable(&self) -> impl Iterator<Item = ResKey> + '_ {
+        self.unreadable.iter().copied()
     }
 
     fn miss(&mut self, name: String) {
@@ -124,7 +147,7 @@ impl<'a> Gatherer<'a> {
         set: Option<&mg_set::Tileset>,
         git: Option<&Struct>,
     ) {
-        let read = |g: &Gatherer<'_>, name: ResRef| {
+        let read = |g: &mut Gatherer<'_>, name: ResRef| {
             let data = g.data(name, ResType::SET)?;
             mg_set::Tileset::parse(&data, game.codepage()).ok()
         };
@@ -212,6 +235,34 @@ impl<'a> Gatherer<'a> {
         self.walk(model, ResRef::cut(&model.name), 0);
     }
 
+    /// Follow the references in one specific copy of a model, material
+    /// or TXI. The caller keeps that file. Its bytes can come from a
+    /// lower layer, but every reference uses the active load order.
+    /// Walkmeshes follow the file name, even for a renamed model.
+    pub fn add_dependencies(&mut self, key: ResKey, data: &[u8]) -> Result<(), mg_mdl::MdlError> {
+        if self.cancelled() {
+            return Ok(());
+        }
+        match key.restype {
+            ResType::MDL => {
+                let model = Model::read(data)?;
+                self.walkmeshes(key.resref);
+                self.walk(&model, Some(key.resref), 0);
+            }
+            ResType::MTR => {
+                // A slot with this material's own name asks for its
+                // image, not a higher layer's material of the same name.
+                let name = key.resref.to_string();
+                if self.material(&name, data, 0) && !self.images(key.resref, 0) {
+                    self.miss(name);
+                }
+            }
+            ResType::TXI => self.txi(data, 0),
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Every texture named so far, found or not, each once, in lower case
     /// and by name; with whether it is found nowhere (no material, image,
     /// PLT or TXI of the name in the load order).
@@ -249,8 +300,26 @@ impl<'a> Gatherer<'a> {
         true
     }
 
-    fn data(&self, resref: ResRef, restype: ResType) -> Option<Cow<'a, [u8]>> {
-        self.rm.get(&ResKey::new(resref, restype)).ok()
+    fn data(&mut self, resref: ResRef, restype: ResType) -> Option<Cow<'a, [u8]>> {
+        if self.cancelled() {
+            return None;
+        }
+        let key = ResKey::new(resref, restype);
+        self.rm
+            .get(&key)
+            .inspect_err(|_| {
+                self.unreadable.insert(key);
+            })
+            .ok()
+    }
+
+    fn read_model(&mut self, resref: ResRef) -> Option<Model> {
+        let data = self.data(resref, ResType::MDL)?;
+        Model::read(&data)
+            .inspect_err(|_| {
+                self.unreadable.insert(ResKey::new(resref, ResType::MDL));
+            })
+            .ok()
     }
 
     /// An environment map by the name a model or a material gives it, as
@@ -267,7 +336,7 @@ impl<'a> Gatherer<'a> {
     fn texture(&mut self, name: &str, depth: u8) {
         let Some(resref) = ResRef::cut(name) else { return };
         let ignored = ["null", DEFAULT_MATERIAL].iter().any(|n| name.eq_ignore_ascii_case(n));
-        if ignored || depth > 4 {
+        if ignored || depth > 4 || self.cancelled() {
             return;
         }
         // (Once: every model of a tileset names the same few textures,
@@ -278,37 +347,58 @@ impl<'a> Gatherer<'a> {
         };
         let material = self.add(resref, ResType::MTR);
         if material && let Some(data) = self.data(resref, ResType::MTR) {
-            let mtr = Mtr::parse(&data);
-            for t in mtr.textures.iter().flatten() {
-                if !t.eq_ignore_ascii_case(name) {
-                    self.texture(t, depth + 1);
-                }
-            }
-            for shader in [&mtr.shader_vs, &mtr.shader_fs, &mtr.shader_gs].into_iter().flatten() {
-                if let Some(s) = ResRef::cut(shader) {
-                    self.add(s, ResType::SHD);
-                }
+            self.material(name, &data, depth);
+        }
+        if !self.images(resref, depth) && !material {
+            self.miss(resref.to_string());
+        }
+    }
+
+    /// Follow the slots and named shaders. Return whether a slot names
+    /// the material itself so a selected material can include that image.
+    fn material(&mut self, name: &str, data: &[u8], depth: u8) -> bool {
+        let mtr = Mtr::parse(data);
+        let mut own = false;
+        for t in mtr.textures.iter().flatten() {
+            if t.eq_ignore_ascii_case(name) {
+                own = true;
+            } else {
+                self.texture(t, depth + 1);
             }
         }
+        for shader in [&mtr.shader_vs, &mtr.shader_fs, &mtr.shader_gs].into_iter().flatten() {
+            if let Some(s) = ResRef::cut(shader)
+                && !self.add(s, ResType::SHD)
+            {
+                self.miss(ResKey::new(s, ResType::SHD).to_string());
+            }
+        }
+        own
+    }
+
+    fn images(&mut self, resref: ResRef, depth: u8) -> bool {
         // (A rippling texture's TGA wherever it is, as the game reads it.)
         let image = mg_rules::drawn_texture_layer(self.rm, resref)
             .is_some_and(|(t, _)| self.add(resref, t));
         let plt = self.add(resref, ResType::PLT);
         let txi = self.add(resref, ResType::TXI);
-        if !(material || image || plt || txi) {
-            self.miss(resref.to_string());
-        }
         if txi && let Some(data) = self.data(resref, ResType::TXI) {
-            for e in Txi::parse(&data).entries {
-                let key = e.key.to_ascii_lowercase();
+            self.txi(&data, depth);
+        }
+        image || plt || txi
+    }
+
+    fn txi(&mut self, data: &[u8], depth: u8) {
+        for e in Txi::parse(data).entries {
+            if self.cancelled() {
+                break;
+            }
+            let key = e.key.to_ascii_lowercase();
+            for v in &e.values {
                 if key.contains("envmap") {
-                    for v in &e.values {
-                        self.env_map(v, depth + 1);
-                    }
+                    self.env_map(v, depth + 1);
                 } else if key.ends_with("texture") {
-                    for v in &e.values {
-                        self.texture(v, depth + 1);
-                    }
+                    self.texture(v, depth + 1);
                 }
             }
         }
@@ -323,20 +413,24 @@ impl<'a> Gatherer<'a> {
     /// rest), to [`mg_mdl::SUPERMODEL_CHAIN_LIMIT`].
     fn model(&mut self, name: &str, depth: usize) {
         let Some(resref) = ResRef::cut(name) else { return };
-        if depth > mg_mdl::SUPERMODEL_CHAIN_LIMIT || !self.walked.insert(resref) {
+        if self.cancelled() || depth > mg_mdl::SUPERMODEL_CHAIN_LIMIT || !self.walked.insert(resref)
+        {
             return;
         }
         if !self.add(resref, ResType::MDL) {
             self.miss(ResKey::new(resref, ResType::MDL).to_string());
             return;
         }
+        self.walkmeshes(resref);
+        if let Some(model) = self.read_model(resref) {
+            self.walk(&model, Some(resref), depth);
+        }
+    }
+
+    fn walkmeshes(&mut self, resref: ResRef) {
         for t in [ResType::PWK, ResType::DWK, ResType::WOK] {
             self.add(resref, t);
         }
-        let Some(model) = self.data(resref, ResType::MDL).and_then(|d| Model::read(&d).ok()) else {
-            return;
-        };
-        self.walk(&model, Some(resref), depth);
     }
 
     /// What a model read names: its meshes', emitters' and lights'
@@ -345,6 +439,9 @@ impl<'a> Gatherer<'a> {
     /// load order (for `replace_tex`).
     fn walk(&mut self, model: &Model, resref: Option<ResRef>, depth: usize) {
         for n in &model.nodes {
+            if self.cancelled() {
+                return;
+            }
             match &n.kind {
                 NodeKind::Mesh(m) => {
                     for t in m.textures.iter().flatten().chain(&m.material) {
@@ -388,14 +485,14 @@ impl<'a> Gatherer<'a> {
         };
         let Some(resref) = ResRef::cut(sup) else { return };
         let key = ResKey::new(resref, ResType::MDL);
-        if depth > mg_mdl::SUPERMODEL_CHAIN_LIMIT || self.seen.contains(&key) {
+        if self.cancelled() || depth > mg_mdl::SUPERMODEL_CHAIN_LIMIT || self.seen.contains(&key) {
             return;
         }
         if !self.add(resref, ResType::MDL) {
             self.miss(key.to_string());
             return;
         }
-        if let Some(link) = self.data(resref, ResType::MDL).and_then(|d| Model::read(&d).ok()) {
+        if let Some(link) = self.read_model(resref) {
             self.supermodel(&link, depth + 1);
         }
     }
@@ -542,6 +639,105 @@ mod tests {
         node emitter mist\n  parent mg_fog\n  update Fountain\n  render Normal\n  blend Normal\n  \
         texture fxpa_smoke\n  chunkName mg_chunk\nendnode\n\
         endmodelgeom mg_fog\ndonemodel mg_fog\n";
+
+    #[test]
+    fn selected_files_use_their_own_bytes_and_the_active_references() {
+        let key = |name| ResKey::from_filename(name).unwrap();
+        let mut active = MemContainer::new();
+        for name in [
+            "renamed.pwk",
+            "renamed.dwk",
+            "renamed.wok",
+            "mg_fog.pwk",
+            "mg_wood.dds",
+            "coat.dds",
+            "normal.tga",
+            "sky.tga",
+            "active.tga",
+            "wrong.tga",
+            "v.shd",
+            "g.shd",
+            "unused.shd",
+            "fxpa_smoke.tga",
+        ] {
+            active.insert(key(name), name.as_bytes());
+        }
+        active.insert(key("renamed.mdl"), MODEL.replace("mg_wood", "wrong").as_bytes());
+        active.insert(key("coat.mtr"), b"texture0 wrong\n".as_slice());
+        active.insert(key("env.txi"), b"envmaptexture wrong\n".as_slice());
+        active.insert(key("mg_wood.txi"), b"bumpmaptexture normal\n".as_slice());
+        active.insert(key("mg_chunk.mdl"), MODEL.replace("mg_wood", "active").as_bytes());
+        active.insert(key("f.shd"), b"#include \"unused\"\n".as_slice());
+        let mut rm = ResMan::new();
+        rm.add(priority::HAK_USER, "hak:active", LayerClass::Erf, active);
+        let mut gather = Gatherer::new(&rm);
+        gather.add_dependencies(key("renamed.mdl"), MODEL.as_bytes()).unwrap();
+        let material = b"texture0 coat\ntexture1 normal\ntexture2 missing\n\
+            customshadervs v\ncustomshaderfs f\ncustomshadergs g\n";
+        gather.add_dependencies(key("coat.mtr"), material).unwrap();
+        gather
+            .add_dependencies(key("env.txi"), b"envmaptexture sky\nbumpmaptexture missing\n")
+            .unwrap();
+        gather.add_dependencies(key("more.mtr"), b"customshaderfs absent\n").unwrap();
+        // Files with no typed walk stay with the caller.
+        gather.add_dependencies(key("tiles.set"), b"Model=renamed").unwrap();
+        gather.add_dependencies(key("table.2da"), b"2DA V2.0\n\n Model\n0 renamed\n").unwrap();
+        let expected = [
+            "renamed.pwk",
+            "renamed.dwk",
+            "renamed.wok",
+            "mg_wood.dds",
+            "mg_wood.txi",
+            "normal.tga",
+            "fxpa_smoke.tga",
+            "mg_chunk.mdl",
+            "active.tga",
+            "coat.dds",
+            "v.shd",
+            "f.shd",
+            "g.shd",
+            "sky.tga",
+        ]
+        .map(key);
+        assert_eq!(gather.files().len(), expected.len());
+        assert_eq!(gather.files().iter().map(|f| f.key).collect::<BTreeSet<_>>(), expected.into());
+        assert_eq!(gather.missing(), ["missing", "absent.shd"]);
+        assert_eq!(gather.unreadable().count(), 0);
+    }
+
+    #[test]
+    fn unreadable_chunk_and_supermodel_are_found_but_not_walked() {
+        let names = ["mg_chunk.mdl", "mg_parent.mdl"].map(|s| ResKey::from_filename(s).unwrap());
+        let mut files = MemContainer::new();
+        for key in names {
+            files.insert(key, vec![0; 16]);
+        }
+        let mut rm = ResMan::new();
+        rm.add(priority::HAK_USER, "hak:broken", LayerClass::Erf, files);
+        let mut gather = Gatherer::new(&rm);
+        let model = MODEL.replace("setsupermodel mg_fog NULL", "setsupermodel mg_fog mg_parent");
+        gather
+            .add_dependencies(ResKey::from_filename("mg_fog.mdl").unwrap(), model.as_bytes())
+            .unwrap();
+        assert_eq!(gather.unreadable().collect::<Vec<_>>(), names);
+        assert_eq!(gather.files().iter().map(|f| f.key).collect::<Vec<_>>(), names);
+        assert_eq!(gather.missing(), ["mg_wood", "fxpa_smoke"]);
+    }
+
+    #[test]
+    fn cancelling_a_shared_walk_stops_following_references() {
+        let rm = ResMan::new();
+        let cancel = AtomicBool::new(false);
+        let mut g = Gatherer::new(&rm).with_cancel(&cancel);
+        g.add_model("before");
+        cancel.store(true, Ordering::Relaxed);
+        g.add_model("after");
+        g.add_read_model(&Model::read(MODEL.as_bytes()).unwrap());
+        g.add_texture("ignored");
+        g.add_dependencies(ResKey::from_filename("unused.mtr").unwrap(), b"customshaderfs f")
+            .unwrap();
+        assert_eq!(g.missing(), ["before.mdl"]);
+    }
 
     /// A hak's placeable: its model, walkmesh and the textures it names
     /// come from the hak, the model its emitter throws too; the game's own

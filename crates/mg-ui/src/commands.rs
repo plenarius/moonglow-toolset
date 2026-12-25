@@ -593,7 +593,7 @@ impl Id {
             Id::PlaceableGallery => (
                 "placeable-gallery",
                 "Appearance Gallery",
-                "Browse placeable, creature, and door appearances to apply to the selection",
+                "Browse placeable, creature, door, and waypoint appearances",
             ),
             Id::Resources => {
                 ("resources", "Resource Browser", "Browse resources in load order in the Left Dock")

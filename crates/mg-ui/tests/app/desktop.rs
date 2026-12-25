@@ -234,6 +234,7 @@ struct Child {
     focus: Option<egui::Id>,
     grid: Option<u32>,
     events: Vec<egui::Event>,
+    drop: Option<(std::path::PathBuf, Option<egui::Pos2>)>,
     away: bool,
     close: bool,
 }
@@ -285,11 +286,16 @@ fn controlled() -> (Context, std::rc::Rc<std::cell::RefCell<Child>>) {
             minimized: Some(c.minimized),
             ..Default::default()
         };
+        let point = c.drop.take().and_then(|(path, pos)| {
+            input.dropped_files.push(std::sync::Arc::new(crate::modules::DroppedFile(path)));
+            pos
+        });
         if std::mem::take(&mut c.close) {
             viewport.events.push(egui::ViewportEvent::Close);
         }
         input.viewports.insert(id, viewport);
         ctx.run_ui(input, |ui| {
+            crate::hak_drops::point(ctx, point);
             if let Some(field) = c.focus.take() {
                 ui.memory_mut(|m| m.request_focus(field));
             }
@@ -304,6 +310,137 @@ fn controlled() -> (Context, std::rc::Rc<std::cell::RefCell<Child>>) {
         .clear();
     });
     (ctx, controls)
+}
+
+#[test]
+fn a_detached_hak_receives_its_own_files_even_without_focus() {
+    std::thread::spawn(|| {
+        let dir = mg_testkit::scratch_dir("ui-desktop-hak-drop");
+        let mut app = app_in(Mode::Tabs, vec![]);
+        app.open_module(&sample_module(&dir));
+        let (ctx, child) = controlled();
+        frame(&mut app, &ctx, 0.);
+        mg_ui::hak_view::new_hak(&mut app);
+        mg_ui::hak_view::new_hak(&mut app);
+        frame(&mut app, &ctx, 1.);
+        let tab = Tab::Hak(app.haks[0].id);
+        app.move_to_desktop(tab.clone(), false);
+        frame(&mut app, &ctx, 2.);
+        frame(&mut app, &ctx, 3.);
+        let at = app.dock.find_tab(&tab).unwrap();
+        assert!(!at.surface.is_main());
+        let pos = app.dock.leaf(at.node_path()).unwrap().viewport.center();
+        let path = dir.join("rain.txi");
+        std::fs::write(&path, "rain").unwrap();
+        child.borrow_mut().away = true;
+        child.borrow_mut().drop = Some((path.clone(), Some(pos)));
+        frame(&mut app, &ctx, 4.);
+        assert_eq!(app.haks[0].hak.items().len(), 1, "{:?}", app.log.entries);
+        child.borrow_mut().drop = Some((path.clone(), Some(pos)));
+        frame(&mut app, &ctx, 5.);
+        assert!(app.haks[0].adding.is_some());
+        child.borrow_mut().away = false;
+        child.borrow_mut().key(egui::Key::Escape, egui::Modifiers::NONE);
+        frame(&mut app, &ctx, 6.);
+        assert!(app.haks[0].adding.is_none());
+        assert!(app.haks[1].hak.items().is_empty() && app.import.is_none());
+
+        // The point for the previous drop is gone. If this viewport
+        // disappears with the chooser up, the next drop still works.
+        frame(&mut app, &ctx, 7.);
+        child.borrow_mut().drop = Some((path.clone(), None));
+        frame(&mut app, &ctx, 8.);
+        assert!(app.haks[0].adding.is_none() && app.import.is_none());
+        app.run(Action::CloseTab(tab));
+        frame(&mut app, &ctx, 9.);
+        frame(&mut app, &ctx, 10.);
+        let at = app.dock.find_tab(&Tab::Hak(app.haks[1].id)).unwrap();
+        let pos = app.dock.leaf(at.node_path()).unwrap().viewport.center();
+        let input = RawInput {
+            time: Some(11.),
+            dropped_files: vec![std::sync::Arc::new(crate::modules::DroppedFile(path))],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            crate::hak_drops::point(ui.ctx(), Some(pos));
+            app.ui(ui);
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(app.haks[1].hak.items().len(), 1, "{:?}", app.log.entries);
+        assert!(app.import.is_none());
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn a_detached_hak_hands_module_import_back_to_the_main_window() {
+    use egui::Key::{Enter, Escape, Space, Tab as Next};
+    use egui::ViewportCommand as Cmd;
+    std::thread::spawn(|| {
+        let dir = mg_testkit::scratch_dir("ui-desktop-hak-import");
+        let path = dir.join("rain.txi");
+        std::fs::write(&path, "rain").unwrap();
+        let mut app = app_in(Mode::Tabs, vec![]);
+        app.open_module(&sample_module(&dir));
+        let (ctx, child) = controlled();
+        let mut main = MainWindow::default();
+        main.step(&mut app, &ctx);
+        mg_ui::hak_view::new_hak(&mut app);
+        let tab = Tab::Hak(app.haks[0].id);
+        main.step(&mut app, &ctx);
+        app.move_to_desktop(tab.clone(), false);
+        main.step(&mut app, &ctx);
+        main.step(&mut app, &ctx);
+        assert!(!app.dock.find_tab(&tab).unwrap().surface.is_main());
+
+        for point in [None, Some(egui::pos2(1040., 9.))] {
+            main.hidden = true;
+            main.focused = false;
+            child.borrow_mut().away = false;
+            child.borrow_mut().drop = Some((path.clone(), point));
+            main.step(&mut app, &ctx);
+            if point.is_none() {
+                // Select the module and activate Continue in the child.
+                main.step(&mut app, &ctx);
+                for key in [Next, Next, Space, Next, Enter] {
+                    child.borrow_mut().key(key, egui::Modifiers::NONE);
+                    main.step(&mut app, &ctx);
+                }
+            }
+            assert_eq!(app.import.as_ref().unwrap().resources.len(), 1);
+            assert!(main.queued.contains(&Cmd::Minimized(false)));
+            assert!(main.queued.contains(&Cmd::Focus));
+
+            main.hidden = false;
+            main.focused = true;
+            child.borrow_mut().away = true;
+            main.step(&mut app, &ctx);
+            let mut keyboard = Child::default();
+            keyboard.key(Escape, egui::Modifiers::NONE);
+            main.events = keyboard.events;
+            main.step(&mut app, &ctx);
+            assert!(app.import.is_none());
+            assert!(app.haks[0].hak.items().is_empty());
+            assert!(!app.ws.as_ref().unwrap().module.is_dirty());
+            main.step(&mut app, &ctx);
+        }
+
+        // Opening this hak again belongs to its existing window.
+        let archive = dir.join("again.hak");
+        app.haks[0].hak.save(Some(&archive)).unwrap();
+        main.hidden = true;
+        main.focused = false;
+        child.borrow_mut().away = false;
+        child.borrow_mut().drop = Some((archive, None));
+        main.step(&mut app, &ctx);
+        assert_eq!(app.haks.len(), 1);
+        assert!(!main.queued.contains(&Cmd::Minimized(false)));
+        assert!(!main.queued.contains(&Cmd::Focus));
+    })
+    .join()
+    .unwrap();
 }
 
 #[test]

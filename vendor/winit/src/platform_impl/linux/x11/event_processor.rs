@@ -451,127 +451,132 @@ impl EventProcessor {
             return;
         }
 
+        let source = xev.data.get_long(0) as xproto::Window;
         if xev.message_type == atoms[XdndEnter] as c_ulong {
-            let source_window = xev.data.get_long(0) as xproto::Window;
+            if self.dnd.dropped {
+                // A different drag took over before the previous source replied.
+                self.finish_drop(&mut callback);
+            } else {
+                if let Some((_, old)) = self.dnd.windows {
+                    self.with_window(old, |w| w.shared_state_lock().file_drag.hover = None);
+                    if self.dnd.paths.is_some() {
+                        let event = WindowEvent::HoveredFileCancelled;
+                        callback(&self.target, Event::WindowEvent { window_id: mkwid(old), event });
+                    }
+                }
+                self.dnd.reset();
+            }
+            self.dnd.windows = Some((source, window));
+            self.dnd.expect_message();
             let flags = xev.data.get_long(1);
-            let version = flags >> 24;
-            self.dnd.version = Some(version);
-            let has_more_types = flags - (flags & (c_long::MAX - 1)) == 1;
-            if !has_more_types {
-                let type_list = vec![
+            self.dnd.version = Some(flags >> 24);
+            self.dnd.type_list = if flags & 1 == 0 {
+                Some(vec![
                     xev.data.get_long(2) as xproto::Atom,
                     xev.data.get_long(3) as xproto::Atom,
                     xev.data.get_long(4) as xproto::Atom,
-                ];
-                self.dnd.type_list = Some(type_list);
-            } else if let Ok(more_types) = unsafe { self.dnd.get_type_list(source_window) } {
-                self.dnd.type_list = Some(more_types);
-            }
+                ])
+            } else {
+                unsafe { self.dnd.get_type_list(source) }.ok()
+            };
             return;
         }
 
+        if self.dnd.windows != Some((source, window)) || self.dnd.dropped {
+            return;
+        }
         if xev.message_type == atoms[XdndPosition] as c_ulong {
-            // This event occurs every time the mouse moves while a file's being dragged
-            // over our window. We emit HoveredFile in response; while the macOS backend
-            // does that upon a drag entering, XDND doesn't have access to the actual drop
-            // data until this event. For parity with other platforms, we only emit
-            // `HoveredFile` the first time, though if winit's API is later extended to
-            // supply position updates with `HoveredFile` or another event, implementing
-            // that here would be trivial.
-
-            let source_window = xev.data.get_long(0) as xproto::Window;
-
-            // Equivalent to `(x << shift) | y`
-            // where `shift = mem::size_of::<c_short>() * 8`
-            // Note that coordinates are in "desktop space", not "window space"
-            // (in X11 parlance, they're root window coordinates)
-            // let packed_coordinates = xev.data.get_long(2);
-            // let shift = mem::size_of::<libc::c_short>() * 8;
-            // let x = packed_coordinates >> shift;
-            // let y = packed_coordinates & !(x << shift);
-
-            // By our own state flow, `version` should never be `None` at this point.
-            let version = self.dnd.version.unwrap_or(5);
-
-            // Action is specified in versions 2 and up, though we don't need it anyway.
-            // let action = xev.data.get_long(4);
-
-            let accepted = if let Some(ref type_list) = self.dnd.type_list {
-                type_list.contains(&atoms[TextUriList])
-            } else {
-                false
-            };
-
-            if !accepted {
+            self.dnd.expect_message();
+            if !self.dnd.type_list.as_ref().is_some_and(|types| types.contains(&atoms[TextUriList]))
+            {
                 unsafe {
                     self.dnd
-                        .send_status(window, source_window, DndState::Rejected)
+                        .send_status(window, source, DndState::Rejected)
                         .expect("Failed to send `XdndStatus` message.");
                 }
-                self.dnd.reset();
+                // Keep answering this source until it leaves or drops.
                 return;
             }
 
-            self.dnd.source_window = Some(source_window);
-            if self.dnd.result.is_none() {
-                let time = if version >= 1 {
+            // XdndPosition packs two signed root coordinates. XdndDrop has no
+            // point of its own, so retain the last one in client pixels.
+            let packed = xev.data.get_long(2);
+            let position = wt
+                .xconn
+                .xcb_connection()
+                .translate_coordinates(wt.root, window, (packed >> 16) as i16, packed as i16)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .filter(|reply| reply.same_screen)
+                .map(|reply| PhysicalPosition::new(reply.dst_x.into(), reply.dst_y.into()));
+            self.with_window(window, |w| {
+                w.shared_state_lock().file_drag.hover = position;
+                w.request_redraw();
+            });
+
+            if self.dnd.requested.is_none() {
+                let time = if self.dnd.version.unwrap_or(5) >= 1 {
                     xev.data.get_long(3) as xproto::Timestamp
                 } else {
-                    // In version 0, time isn't specified
                     x11rb::CURRENT_TIME
                 };
-
-                // Log this timestamp.
                 wt.xconn.set_timestamp(time);
-
-                // This results in the `SelectionNotify` event below
-                unsafe {
-                    self.dnd.convert_selection(window, time);
-                }
+                self.dnd.requested = self
+                    .with_window(window, |w| {
+                        self.dnd.convert_selection(
+                            window,
+                            time,
+                            &mut w.shared_state_lock().file_requests,
+                        )
+                    })
+                    .flatten();
             }
 
+            let status =
+                if self.dnd.requested.is_some() { DndState::Accepted } else { DndState::Rejected };
             unsafe {
                 self.dnd
-                    .send_status(window, source_window, DndState::Accepted)
+                    .send_status(window, source, status)
                     .expect("Failed to send `XdndStatus` message.");
             }
-            return;
-        }
-
-        if xev.message_type == atoms[XdndDrop] as c_ulong {
-            let (source_window, state) = if let Some(source_window) = self.dnd.source_window {
-                if let Some(Ok(ref path_list)) = self.dnd.result {
-                    for path in path_list {
-                        let event = Event::WindowEvent {
-                            window_id,
-                            event: WindowEvent::DroppedFile(path.clone()),
-                        };
-                        callback(&self.target, event);
-                    }
-                }
-                (source_window, DndState::Accepted)
+        } else if xev.message_type == atoms[XdndDrop] as c_ulong {
+            self.dnd.dropped = true;
+            if self.dnd.paths.is_some() || self.dnd.requested.is_none() {
+                self.finish_drop(callback);
             } else {
-                // `source_window` won't be part of our DND state if we already rejected the drop in
-                // our `XdndPosition` handler.
-                let source_window = xev.data.get_long(0) as xproto::Window;
-                (source_window, DndState::Rejected)
-            };
-
-            unsafe {
-                self.dnd
-                    .send_finished(window, source_window, state)
-                    .expect("Failed to send `XdndFinished` message.");
+                self.dnd.expect_message();
             }
-
+        } else if xev.message_type == atoms[XdndLeave] as c_ulong {
             self.dnd.reset();
-            return;
-        }
-
-        if xev.message_type == atoms[XdndLeave] as c_ulong {
-            self.dnd.reset();
+            self.with_window(window, |w| w.shared_state_lock().file_drag.hover = None);
             let event = Event::WindowEvent { window_id, event: WindowEvent::HoveredFileCancelled };
             callback(&self.target, event);
         }
+    }
+
+    fn finish_drop<T: 'static, F>(&mut self, mut callback: F)
+    where
+        F: FnMut(&RootAEL, Event<T>),
+    {
+        let Some((source, window)) = self.dnd.windows else { return };
+        let paths = self.dnd.paths.take().unwrap_or_default();
+        self.with_window(window, |w| w.shared_state_lock().file_drag.release(paths.len()));
+        let state = if paths.is_empty() { DndState::Rejected } else { DndState::Accepted };
+        for path in paths {
+            callback(
+                &self.target,
+                Event::WindowEvent {
+                    window_id: mkwid(window),
+                    event: WindowEvent::DroppedFile(path),
+                },
+            );
+        }
+        unsafe {
+            self.dnd
+                .send_finished(window, source, state)
+                .expect("Failed to send `XdndFinished` message.");
+        }
+        self.dnd.reset();
     }
 
     fn selection_notify<T: 'static, F>(&mut self, xev: &XSelectionEvent, mut callback: F)
@@ -580,31 +585,51 @@ impl EventProcessor {
     {
         let wt = Self::window_target(&self.target);
         let atoms = wt.xconn.atoms();
-
         let window = xev.requestor as xproto::Window;
-        let window_id = mkwid(window);
-
-        // Set the timestamp.
-        wt.xconn.set_timestamp(xev.time as xproto::Timestamp);
-
-        if xev.property != atoms[XdndSelection] as c_ulong {
+        let time = xev.time as xproto::Timestamp;
+        wt.xconn.set_timestamp(time);
+        if xev.selection != atoms[XdndSelection] as c_ulong
+            || xev.target != atoms[TextUriList] as c_ulong
+        {
             return;
         }
-
-        // This is where we receive data from drag and drop
-        self.dnd.result = None;
-        if let Ok(mut data) = unsafe { self.dnd.read_data(window) } {
-            let parse_result = self.dnd.parse_data(&mut data);
-            if let Ok(ref path_list) = parse_result {
-                for path in path_list {
-                    let event = Event::WindowEvent {
-                        window_id,
+        let property = xev.property as xproto::Atom;
+        let requested = self.dnd.requested.filter(|_| {
+            self.dnd.windows.map(|(_, w)| w) == Some(window) && self.dnd.paths.is_none()
+        });
+        let Some(current) = self
+            .with_window(window, |w| {
+                w.shared_state_lock().file_requests.received(property, time, requested)
+            })
+            .flatten()
+        else {
+            return;
+        };
+        let data =
+            if current && property != 0 { self.dnd.read_data(window, property) } else { None };
+        if property != 0 {
+            wt.xconn
+                .xcb_connection()
+                .delete_property(window, property)
+                .expect_then_ignore_error("Failed to delete the file drag property");
+        }
+        if !current {
+            return;
+        }
+        self.dnd.paths =
+            Some(data.and_then(|mut data| self.dnd.parse_data(&mut data).ok()).unwrap_or_default());
+        if self.dnd.dropped {
+            self.finish_drop(callback);
+        } else if let Some(paths) = &self.dnd.paths {
+            for path in paths {
+                callback(
+                    &self.target,
+                    Event::WindowEvent {
+                        window_id: mkwid(window),
                         event: WindowEvent::HoveredFile(path.clone()),
-                    };
-                    callback(&self.target, event);
-                }
+                    },
+                );
             }
-            self.dnd.result = Some(parse_result);
         }
     }
 

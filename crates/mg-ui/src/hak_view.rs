@@ -763,7 +763,12 @@ fn open_tab(app: &mut Moonglow, hak: Hak) -> u32 {
 }
 
 fn report(app: &mut Moonglow, added: &Added) {
-    app.log.info(format!("Added {} files, replaced {}", added.added, added.replaced));
+    use crate::text::count;
+    app.log.info(match (added.added, added.replaced) {
+        (n, 0) => format!("Added {}", count(n, "file")),
+        (0, n) => format!("Replaced {}", count(n, "file")),
+        (n, r) => format!("Added {} and replaced {}", count(n, "file"), count(r, "file")),
+    });
     for (path, why) in &added.skipped {
         app.log.warn(format!("Left out {}: {why}", path.display()));
     }
@@ -2433,12 +2438,10 @@ fn compile_models(app: &mut Moonglow, i: usize) {
 
 /// Adds files to hak `i`: at once, unless the hak has some of them
 /// already, which is asked about first (as Aurora's hak editor asks).
-fn add(app: &mut Moonglow, i: usize, files: Vec<PathBuf>) {
+pub(crate) fn add(app: &mut Moonglow, i: usize, files: Vec<PathBuf>) {
     let replaced = app.haks[i].hak.replaced_by(&files);
     if replaced.is_empty() {
-        let added = app.haks[i].hak.add_files(&files);
-        app.haks[i].changed();
-        report(app, &added);
+        finish_add(app, i, &files);
     } else {
         app.haks[i].adding = Some(Adding { files, replaced });
     }
@@ -2486,8 +2489,18 @@ pub(crate) fn adding_window(app: &mut Moonglow, ctx: &egui::Context) {
         let skip: std::collections::HashSet<_> = adding.replaced.iter().map(|(p, _)| p).collect();
         adding.files.into_iter().filter(|f| !skip.contains(&f)).collect()
     };
-    let added = app.haks[i].hak.add_files(&files);
-    app.haks[i].changed();
+    finish_add(app, i, &files);
+}
+
+/// Record the editor that got the step after any replacement dialog
+/// has taken the click or key that dismissed it.
+fn finish_add(app: &mut Moonglow, i: usize, files: &[PathBuf]) {
+    let doc = &mut app.haks[i];
+    let added = doc.hak.add_files(files);
+    if added.added != 0 || added.replaced != 0 {
+        doc.changed();
+        app.undo_worked = Some(Tab::Hak(doc.id));
+    }
     report(app, &added);
 }
 
