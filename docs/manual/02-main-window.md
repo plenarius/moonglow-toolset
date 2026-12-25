@@ -3,10 +3,14 @@ type: Manual Page
 title: The main window
 description: Find commands, use keyboard shortcuts, and arrange editors, docks, and windows.
 tags: [manual, window, shortcuts]
-generated: { by: codex/gpt-6.3-astra, at: 2026-12-24T02:50:59Z }
+generated: { by: codex/gpt-6.3-astra, at: 2026-12-25T07:42:38Z }
 status: stable
 stale_after: 2027-03-13T00:00:00Z
 sources:
+  - id: appearance-gallery
+    resource: crates/mg-ui/src/appearance_gallery.rs
+  - id: appimage
+    resource: crates/mg-update/src/appimage.rs, crates/mg-ui/src/updates.rs, apps/moonglow/src/main.rs
   - id: tab-menu
     resource: crates/mg-ui/src/tabs.rs
   - id: resource-selection
@@ -29,7 +33,7 @@ sources:
   - id: areas-tests
     resource: crates/mg-ui/tests/app/areas_height.rs
 verified:
-  - { by: codex/gpt-6.3-astra, at: 2026-12-24T02:54:05Z }
+  - { by: codex/gpt-6.3-astra, at: 2026-12-25T07:42:38Z }
 ---
 
 # The main window
@@ -79,7 +83,7 @@ Quick Open, and the hak editor list.
 
 | Menu | Commands |
 | --- | --- |
-| File | New Module…, Open Module…, Open Folder…, Recent Modules (with [Remove from List](01-getting-started.md#the-welcome-page)), Save, Save As…, [Save As Folder…](03-modules.md#opening-and-saving), Save As nasher Project…, Project ([the project's commands](03-modules.md#the-projects-commands): its update and its submit), Import…, Import Files…, Import Folder… (also imports [files that you drop onto the window](03-modules.md#import-and-export)), Export…, [Export Changed Resources…](03-modules.md#import-and-export), Import Conversation…, Close, and Exit. |
+| File | New Module…, Open Module…, Open Folder…, Recent Modules (with [Remove from List](01-getting-started.md#the-welcome-page)), Save, Save As…, [Save As Folder…](03-modules.md#opening-and-saving), Save As nasher Project…, Project ([the project's commands](03-modules.md#the-projects-commands): its update and its submit), Import…, Import Files…, Import Folder… (see also [where dropped files go](03-modules.md#import-and-export)), Export…, [Export Changed Resources…](03-modules.md#import-and-export), Import Conversation…, Close, and Exit. |
 | Edit | Undo, Redo, Module Properties, Builder Code… ([your code](03-modules.md#your-builder-code), for a module folder or a nasher project), Claims Table… ([who holds each area](03-modules.md#claimed-areas), in a project that keeps claims), Resize Area…, Rotate Area…, Tile Heights (submenu: Shift Height… and Flatten Tiles…), Fill Selected Tiles, Fill Selected Tiles with Copied Tiles ([filling tiles](04-areas.md#filling-tiles)), Change Tileset… ([Areas](04-areas.md)), Find Instance…, Prefabs, Edit Areas Together…, Update All Instances… ([for every blueprint](05-blueprints.md#update-instances)), Find and Replace Text…, Find References…, Advanced Search…, Convert Indentation to Tabs, and Convert Indentation to Spaces. |
 | View | Left Dock, Right Dock, Properties Panel, Reference Pane, Log, Wrap Lines, Copy Log, Save Log…, Clear Log, Go to Start Location, Split Editor, Tab Menu, Interface Size, Bring All Editors Back, Hide All Panels, and Reset Layout. |
 | Wizards | Area Wizard…, Creature Wizard…, a wizard for each other blueprint type (Door, Encounter, Item, Placeable, Sound, Store, Trigger, Waypoint), and the wizards of enabled plugins. |
@@ -1569,12 +1573,11 @@ pictures ([Blueprints](05-blueprints.md#palettes)). The tiles palette has the
 same switch for terrains and features
 ([Areas](04-areas.md#painting-terrain)).
 
-**Appearance Gallery** (**Tools › Appearance Gallery**, or **All Appearances…**
-under **More** in the placeables palette) shows every placeable, creature, and
-door appearance as a picture. It opens as a tab or window, as Open editors says
-([Tabs and windows](#tabs-and-windows)). Click an appearance to see it in the
-Preview and Appearance panels beside it
-([Blueprints](05-blueprints.md#palettes)).
+**Tools › Appearance Gallery** shows pictures of placeables, creatures, doors,
+and waypoint flags. In the Placeables or Waypoints palette, **More › All
+Appearances…** opens the gallery for that type. **Find** narrows the pictures
+by name. Use the arrow keys to see each model in **Preview** and its details
+in **Appearance**. See [The Appearance Gallery](05-blueprints.md#the-appearance-gallery).
 
 ## The resource browser
 
@@ -1868,7 +1871,8 @@ it, **Open in Moonglow Viewer** is on these right-click menus:
   ([Modules](03-modules.md#the-hak-editor)).
 - **Palette** and **module tree**: blueprints.
 - **Appearance Gallery**: appearances and textures in its Textures list
-  ([Blueprints](05-blueprints.md#the-appearance-gallery)).
+  ([Blueprints](05-blueprints.md#the-appearance-gallery)). For a waypoint,
+  Viewer opens the flag model.
 - A tile's textures list ([Areas](04-areas.md#a-tiles-textures)).
 - **Area view**, **module tree**, and **Outliner**: a single placed creature,
   item, placeable, or door, with its colors and parts
@@ -2108,7 +2112,7 @@ Raise, **Q** **E** Turn by a step. They change as you work:
 - **Welcome:** New module, Open module, and Quick Open.
 - **Appearance Gallery:** click, right click, drag, and double click on a
   picture as they apply now. A click gives the appearance to a selected object,
-  or else takes a placeable to place. A click that would do nothing has no
+  or takes a placeable or waypoint to place. A click that would do nothing has no
   hint. Arrow keys show while the pictures have them, with a count at the right.
 - **Script:** Find, Find next, Definition, References, Complete, Bookmark,
   Compile all, and Replace.
@@ -2205,10 +2209,8 @@ the window and **Release Page** on the line instead of the install buttons.
 
 From the window or notice:
 
-- **Install Now** downloads, verifies, and installs your package. An AppImage
-  is replaced in place, keeping its name and
-  location, so links such as
-  `~/.local/bin/moonglow` or `mg` work. The Windows installer, Windows zip
+- **Install Now** downloads and verifies your package. Moonglow installs
+  an AppImage immediately. The Windows installer, Windows zip
   files, and macOS app install on close. The window asks **Restart Moonglow
   now?**. **Restart Now** asks about unsaved work (as Exit does), closes,
   installs, and restarts with the same module. **Later** waits for the next
@@ -2220,6 +2222,23 @@ From the window or notice:
   administrator). After **Restart Now**, it restarts Moonglow. Otherwise the new
   version runs next start. Zip files replace those in your unpacked folder and
   touch nothing else.
+
+**Linux AppImage.** Updates use `Moonglow.AppImage` in the same folder.
+Moonglow updates the `moonglow` and `mg` links and desktop shortcuts
+that point to the previous file. The old name still works as a link.
+If another installation uses the new name, the update stops. Put the
+download in its own folder and start it there.
+
+Custom names stay in use. A portable AppImage keeps its name so it can
+still find its `.home` or `.config` folder. On drives without link support,
+updates keep the original name.
+
+An older updater could leave a previous version in the filename. Start
+Moonglow once to update those links. To check the version, use **Help ›
+About Moonglow Toolset** or `mg --version`. The window keeps its current
+version until you restart. Moonglow keeps the previous version beside the
+AppImage with the extension `.rollback`. To restore it, close Moonglow.
+Make a copy of the rollback file and rename the copy over the active image.
 
 **Verification.** Each release has SHA-256 checksums in `SHA256SUMS`, signed
 with a [minisign](https://jedisct1.github.io/minisign/) key whose public half

@@ -1,5 +1,22 @@
 # Update log
 
+## 2026-12-25
+
+* Documented how to browse and filter [waypoint flags](manual/05-blueprints.md#the-appearance-gallery),
+  place a waypoint, change a selection, and open a flag model in
+  [Moonglow Viewer](manual/02-main-window.md#open-in-moonglow-viewer).
+* Updated the [Linux installation steps](manual/01-getting-started.md#linux),
+  [AppImage updates](manual/02-main-window.md#installing-an-update),
+  [CLI link](manual/11-command-line.md) and [updater design](update-install-proposal.md)
+  for the stable path, launcher migration and rollback.
+
+## 2026-12-24
+
+* Updated [the File menu](manual/02-main-window.md) and the
+  [drop instructions](manual/03-modules.md#import-and-export). They explain
+  how to [add files to a hak](manual/03-modules.md#changing-a-hak) and
+  when Moonglow asks for a destination.
+
 ## 2026-12-23
 
 * Documented [export with dependencies](manual/02-main-window.md#export)
