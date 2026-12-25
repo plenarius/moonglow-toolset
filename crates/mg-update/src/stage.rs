@@ -20,6 +20,9 @@ pub const PREFIX: &str = ".moonglow-update-";
 /// writes and stages is another run's to leave alone ([`clean`]).
 pub const LOCK: &str = ".moonglow-update-lock";
 
+/// Per-installation records of the rollback copies we made.
+pub(crate) const ROLLBACKS: &str = "appimage-rollbacks";
+
 /// What a second run is told when it would download too.
 pub const BUSY: &str =
     "another Moonglow that is running has this update: it is installed as that one closes";
@@ -32,7 +35,7 @@ static HELD: std::sync::Mutex<Vec<(PathBuf, Locked)>> = std::sync::Mutex::new(Ve
 /// open file until it has started (fork, then exec), and the lock belongs
 /// to the open file, so it would stay held for that moment, and a download
 /// begun again then would be told [`BUSY`].
-struct Locked(File);
+pub(crate) struct Locked(pub(crate) File);
 
 impl Drop for Locked {
     fn drop(&mut self) {
@@ -212,7 +215,7 @@ fn fetch_held(
     // Where the download is written: beside what it replaces, or in the
     // cache folder for what is run or unpacked from there.
     let part = match kind {
-        Kind::AppImage { .. } | Kind::WindowsZip { .. } => {
+        Kind::AppImage(_) | Kind::WindowsZip { .. } => {
             kind.folder().expect("a folder").join(format!("{PREFIX}{package}.part"))
         }
         _ => {
@@ -221,6 +224,13 @@ fn fetch_held(
             cache.join(format!("{package}.part"))
         }
     };
+    if let Some(image) = kind.image()
+        && (image == part || image.ends_with(format!("{PREFIX}{v}.AppImage")))
+    {
+        return Err(
+            "Rename this file to Moonglow.AppImage in its own folder before you update it".into()
+        );
+    }
     // (The folder is found unwritable before anything is downloaded; the
     // macOS app's too, where its copy goes.)
     if let Kind::MacApp { app } = kind {
@@ -245,7 +255,8 @@ fn fetch_held(
         ));
     }
     let ready = match kind {
-        Kind::AppImage { image, .. } => {
+        Kind::AppImage(installed) => {
+            let image = &installed.path;
             let staged = image.with_file_name(format!("{PREFIX}{v}.AppImage"));
             executable_like(&part, image)?;
             rename(&part, &staged)?;
@@ -397,7 +408,7 @@ pub fn clean(kind: &Kind, cache: &Path) {
     if let Ok(entries) = std::fs::read_dir(cache) {
         for e in entries.flatten() {
             let name = e.file_name();
-            if name != crate::install::REPORT && name != LOCK {
+            if name != crate::install::REPORT && name != LOCK && name != ROLLBACKS {
                 remove(&e.path());
             }
         }
@@ -406,11 +417,30 @@ pub fn clean(kind: &Kind, cache: &Path) {
         && let Ok(entries) = std::fs::read_dir(folder)
     {
         for e in entries.flatten() {
-            if e.file_name().to_string_lossy().starts_with(PREFIX) {
-                remove(&e.path());
+            let name = e.file_name();
+            let Some(suffix) = name.to_str().and_then(|n| n.strip_prefix(PREFIX)) else { continue };
+            // Custom images, portable profiles and rollback copies can
+            // share the prefix. Remove only files the updater stages.
+            if let Kind::AppImage(image) = kind
+                && (e.path() == image.path
+                    || !e.file_type().is_ok_and(|t| t.is_file())
+                    || !image_scratch(suffix, &image.arch))
+            {
+                continue;
             }
+            remove(&e.path());
         }
     }
+}
+
+fn image_scratch(name: &str, arch: &str) -> bool {
+    if let Some(pid) = name.strip_prefix("rollback-").and_then(|s| s.strip_suffix(".part")) {
+        return pid.parse::<u32>().is_ok();
+    }
+    let version = name.strip_suffix(".AppImage").or_else(|| {
+        name.strip_prefix("Moonglow-")?.strip_suffix(&format!("-{arch}.AppImage.part"))
+    });
+    version.is_some_and(|v| Version::parse(v).is_some_and(|n| n.file_part() == v))
 }
 
 fn remove(path: &Path) {
@@ -457,7 +487,7 @@ mod tests {
     fn image_kind(dir: &Path) -> (Kind, PathBuf) {
         let image = dir.join("Moonglow-3.2.0-x86_64.AppImage");
         std::fs::write(&image, b"the old AppImage").unwrap();
-        (Kind::AppImage { image: image.clone(), arch: "x86_64".into() }, image)
+        (Kind::appimage(image.clone(), "x86_64"), image)
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -472,7 +502,7 @@ mod tests {
 
     #[test]
     fn an_appimage_is_downloaded_beside_the_image_checked_and_staged() {
-        let dir = crate::tests::scratch("stage-appimage");
+        let dir = crate::tests::scratch("stage-appimage").canonicalize().unwrap();
         let cache = dir.join("cache");
         let (kind, image) = image_kind(&dir);
         let key = TestKey::new();
@@ -502,11 +532,22 @@ mod tests {
             names(&dir),
             [".moonglow-update-3.3.0.AppImage", "Moonglow-3.2.0-x86_64.AppImage", "cache"]
         );
-        // Installed: renamed over the image, its path kept.
+        // The download has a version. On Linux the active image does not.
         let restart = crate::install::install(&staged, true, &cache).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            let active = dir.join("Moonglow.AppImage");
+            assert_eq!(restart, crate::Restart::Exe(active.clone()));
+            assert_eq!(std::fs::read(&active).unwrap(), b"new");
+            assert_eq!(image.canonicalize().unwrap(), active.canonicalize().unwrap());
+            let prior = Version::current();
+            let backup = dir.join(format!("Moonglow-{prior}-x86_64.AppImage.rollback"));
+            assert_eq!(std::fs::read(backup).unwrap(), b"the old AppImage");
+            assert!(!file.exists());
+        }
+        #[cfg(not(target_os = "linux"))]
         assert_eq!(restart, crate::Restart::Exe(image.clone()));
         assert_eq!(std::fs::read(&image).unwrap(), b"new");
-        assert_eq!(names(&dir), ["Moonglow-3.2.0-x86_64.AppImage", "cache"]);
     }
 
     #[test]
@@ -568,7 +609,7 @@ mod tests {
     #[test]
     fn a_folder_that_can_t_be_written_is_said_before_downloading() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = crate::tests::scratch("stage-read-only");
+        let dir = crate::tests::scratch("stage-read-only").canonicalize().unwrap();
         let (kind, _) = image_kind(&dir);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         // (As root, which the tests aren't run as, it is writable all the same.)
@@ -727,6 +768,19 @@ mod tests {
             [".hidden", "Moonglow-3.2.0-x86_64.AppImage", "Other.AppImage", "cache"]
         );
         assert_eq!(names(&cache), [crate::install::REPORT]);
+
+        // A custom filename can begin like a temporary update. Neither its
+        // portable profile nor its rollback is disposable staging data.
+        let path = dir.join(".moonglow-update-mine.AppImage");
+        let profile = path.with_added_extension("home");
+        let backup = path.with_added_extension("3.2.0.rollback");
+        std::fs::write(&path, "image").unwrap();
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::write(&backup, "previous").unwrap();
+        clean(&Kind::appimage(path.clone(), "x86_64"), &cache);
+        assert!(path.is_file() && profile.is_dir() && backup.is_file());
+        clean(&kind, &cache);
+        assert!(path.is_file() && profile.is_dir() && backup.is_file());
     }
 
     /// A second Moonglow started while the first downloads or has an

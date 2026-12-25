@@ -1,12 +1,30 @@
 # Update log
 
+## 2026-12-25
+
+* **Update** (Layonara's fork): Upstream Moonglow 5.39.0 merged in, the version `5.39.0-layonara.1` (`Cargo.toml`). `Cargo.lock` is upstream's with the fork's crates added.
+* Documented how to browse and filter [waypoint flags](manual/05-blueprints.md#the-appearance-gallery),
+  place a waypoint, change a selection, and open a flag model in
+  [Moonglow Viewer](manual/02-main-window.md#open-in-moonglow-viewer).
+* Updated the [Linux installation steps](manual/01-getting-started.md#linux),
+  [AppImage updates](manual/02-main-window.md#installing-an-update),
+  [CLI link](manual/11-command-line.md) and [updater design](update-install-proposal.md)
+  for the stable path, launcher migration and rollback.
+
 ## 2026-12-24
 
 * **Update** (Layonara's fork): Upstream Moonglow 5.36.0 merged in, the version `5.36.0-layonara.1` (`Cargo.toml`). `Cargo.lock` is upstream's with the fork's crates added.
+* Updated [the File menu](manual/02-main-window.md) and the
+  [drop instructions](manual/03-modules.md#import-and-export). They explain
+  how to [add files to a hak](manual/03-modules.md#changing-a-hak) and
+  when Moonglow asks for a destination.
 
 ## 2026-12-23
 
 * **Update** (Layonara's fork): Upstream Moonglow 5.35.0 merged in, the version `5.35.0-layonara.1` (`Cargo.toml`). `Cargo.lock` is upstream's with the fork's crates added. The manifest reader now fills one `Manifest` as upstream's does, with `[network]`, `[signin]`, `new = "module"` and `layonara_api` in it; the fork's plugin chapters (network, sign-in, hak download and upload, bundled plugins, `above_nwsync`) are carried into upstream's rewritten manual.
+* Documented [export with dependencies](manual/02-main-window.md#export)
+  in Resources. The manual explains which copies Moonglow reads and how to
+  export compiled models as text.
 * Clarified how [the tileset editor](manual/04-areas.md#making-tilesets)
   handles typing while a file changes in another program.
 * Updated the [renderer architecture](PLAN.md#55-renderer) and the

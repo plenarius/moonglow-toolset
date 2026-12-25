@@ -46,6 +46,34 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="5.39.0" date="2026-12-25">
+      <description>
+        <p>You can browse waypoint flags in the Appearance Gallery. Filter
+        the list in Properties or the Waypoint Wizard. Drag a flag into an
+        area or change the flags of several waypoints at once.</p>
+        <p>Linux AppImage updates now use a stable filename and keep a
+        rollback copy. See the release notes for behavior changes.</p>
+      </description>
+    </release>
+    <release version="5.38.0" date="2026-12-24">
+      <description>
+        <p>You can drop resource files directly into a hak editor, even
+        without an open module. The hint names the destination. One Undo
+        reverses the batch.</p>
+        <p>On X11, Moonglow now accepts a quick drop even if the file
+        list arrives later. See the release notes for behavior changes.</p>
+      </description>
+    </release>
+    <release version="5.37.0" date="2026-12-24">
+      <description>
+        <p>In Resources, you can export several models, materials, or TXI
+        files with their dependencies. Check the files and their sources
+        before you choose a folder. The row menu also lets you convert all
+        compiled models in the batch to text.</p>
+        <p>When layers share a name, Save As… uses the copy you choose.
+        See the release notes for behavior changes.</p>
+      </description>
+    </release>
     <release version="5.36.0" date="2026-12-23">
       <description>
         <p>The 3D view skips light shadow maps that no pixel can use.

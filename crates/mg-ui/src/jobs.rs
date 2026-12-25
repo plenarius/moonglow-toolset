@@ -34,6 +34,8 @@ const _: fn() = || {
 /// window reads.
 #[derive(Debug, Default)]
 pub struct Progress {
+    /// The load order after the job refreshed the module layer.
+    pub(crate) load_order: u64,
     done: AtomicUsize,
     total: AtomicUsize,
     cancel: AtomicBool,
@@ -64,6 +66,11 @@ impl Progress {
     /// came).
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// For a recursive walk that checks for cancellation between files.
+    pub(crate) fn cancel_flag(&self) -> &AtomicBool {
+        &self.cancel
     }
 
     fn note(&self) -> String {
@@ -430,7 +437,7 @@ impl Moonglow {
             None => Module::new(),
         };
         crate::trace::note(format!("job starts: {title}"));
-        let progress = Arc::new(Progress::default());
+        let progress = Arc::new(Progress { load_order: self.load_order, ..Default::default() });
         let game = self.game.as_ref().filter(|_| reads_game).cloned();
         let (nwsync, haks) = if needs_module {
             let nwsync = self.plugin_nwsync();
