@@ -63,6 +63,8 @@
 //! (`affectedByWind`), `splat`, `deadspace`, `inheritvel` and
 //! `inherit_part` are not simulated.
 
+use std::sync::Arc;
+
 use glam::{Mat4, Quat, Vec2, Vec3};
 use mg_mdl::{AnimNode, Animation, Model, NodeKind};
 
@@ -295,6 +297,8 @@ struct Particle {
 #[derive(Debug, Clone)]
 struct EmitterSim {
     node: usize,
+    /// Model nodes sharing this name, including this emitter and any dummies.
+    peers: Option<Arc<[usize]>>,
     /// The reference child that point-to-point and lightning emitters aim at.
     target: Option<usize>,
     /// What the emitter's words say, read once.
@@ -401,17 +405,157 @@ fn crossed(last: f32, now: f32, key: f32, travel: Option<f32>, length: f32) -> b
     if last <= now { last < key && key <= now } else { key > last || key <= now }
 }
 
-/// An emitter's parameter now: keyed by the animation, else its rest value.
-/// The animation's node for an emitter, and the time in it: looked up
-/// once an emitter, not again for each of its parameters.
-fn anim_node<'a>(
+/// Only repeated names need a branch lookup. Group their indices once,
+/// preserving the model order used by the simulation's random stream.
+fn group_emitters(model: &Model, emitters: &mut [EmitterSim]) {
+    let Some(first) = emitters.first() else { return };
+    if emitters.len() == 1
+        && !model.nodes.iter().enumerate().any(|(i, n)| {
+            i != first.node && n.name.eq_ignore_ascii_case(&model.nodes[first.node].name)
+        })
+    {
+        return;
+    }
+    let mut names = std::collections::HashMap::<_, Vec<usize>>::new();
+    for e in emitters.iter() {
+        names.entry(model.nodes[e.node].name.to_ascii_lowercase()).or_default();
+    }
+    let mut name = String::new();
+    for (i, n) in model.nodes.iter().enumerate() {
+        name.clear();
+        name.push_str(&n.name);
+        name.make_ascii_lowercase();
+        if let Some(group) = names.get_mut(&name) {
+            group.push(i);
+        }
+    }
+    for group in names.into_values().filter(|g| g.len() > 1) {
+        let peers: Arc<[usize]> = group.into();
+        for &i in &*peers {
+            if let Ok(j) = emitters.binary_search_by_key(&i, |e| e.node) {
+                emitters[j].peers = Some(peers.clone());
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Branch {
+    Partial,
+    Full,
+}
+
+/// Compare parent names up to the roots, which may name different models.
+fn parent_path(
     model: &Model,
-    node: usize,
-    anim: Option<(&'a Animation, f32)>,
-) -> Option<(&'a AnimNode, f32)> {
-    let (a, t) = anim?;
-    let name = &model.nodes[node].name;
-    Some((a.nodes.iter().find(|x| x.name.eq_ignore_ascii_case(name))?, t))
+    mut p: Option<usize>,
+    a: &Animation,
+    mut q: Option<usize>,
+    may_skip: impl Fn(&mg_mdl::Node) -> bool,
+) -> Option<Branch> {
+    let mut fit = Branch::Full;
+    for _ in 0..model.nodes.len() {
+        let Some(ancestor) = q.and_then(|j| a.nodes.get(j)) else { return Some(Branch::Partial) };
+        let parent = model.nodes.get(p?)?;
+        // A clip may start at a named group instead of the model root.
+        let root = ancestor.parent.is_none()
+            && !model.node(&ancestor.name).is_some_and(|j| model.nodes[j].parent.is_some());
+        if parent.parent.is_none() {
+            return root.then_some(fit);
+        }
+        if !root && parent.name.eq_ignore_ascii_case(&ancestor.name) {
+            let Some(next) = ancestor.parent else { return Some(fit) };
+            q = Some(next);
+        } else if may_skip(parent) {
+            fit = Branch::Partial;
+        } else {
+            return None;
+        }
+        p = parent.parent;
+    }
+    None
+}
+
+/// Only skip a group when the clip leaves it out. The compiler can reuse
+/// the part of a like-named group on another branch, so check its path too.
+fn branch(model: &Model, i: usize, a: &Animation, track: &AnimNode) -> Option<Branch> {
+    parent_path(model, model.nodes[i].parent, a, track.parent, |parent| {
+        !a.nodes.iter().any(|n| {
+            n.parent.is_some()
+                && n.name.eq_ignore_ascii_case(&parent.name)
+                // An emitter can itself share the missing group's name.
+                && (n.part == parent.part || !n.name.eq_ignore_ascii_case(&track.name))
+                && parent_path(model, parent.parent, a, n.parent, |_| false) == Some(Branch::Full)
+        })
+    })
+}
+
+/// Resolve one emitter within one clip, before combining layers.
+fn anim_node<'a>(model: &Model, e: &EmitterSim, a: &'a Animation) -> Option<&'a AnimNode> {
+    let node = &model.nodes[e.node];
+    let mut named = a.nodes.iter().filter(|x| x.name.eq_ignore_ascii_case(&node.name));
+    let Some(peers) = &e.peers else { return named.next() };
+    // Try an exact match before considering other candidates. This also
+    // avoids searching the other branches on ordinarily numbered models.
+    let number = node.part.filter(|&p| p >= 0);
+    if number.is_some()
+        && let Some(t) = named
+            .clone()
+            .find(|t| t.part == number && branch(model, e.node, a, t) == Some(Branch::Full))
+    {
+        return Some(t);
+    }
+    let mut numbered = None;
+    let mut partial = None;
+    for t in named.clone() {
+        let Some(fit) = branch(model, e.node, a, t) else { continue };
+        // A compiler can give several tracks the first node's part. Only
+        // trust a number when it identifies a compatible branch uniquely.
+        let part = t.part.filter(|&p| p >= 0);
+        if part.is_some()
+            && part != number
+            && peers
+                .iter()
+                .any(|&i| model.nodes[i].part == part && branch(model, i, a, t).is_some())
+            && named.clone().filter(|other| other.part == part).nth(1).is_none()
+        {
+            continue;
+        }
+        if fit == Branch::Full {
+            return Some(t);
+        }
+        if number.is_some() && number == part {
+            numbered.get_or_insert(t);
+        } else if partial.is_none()
+            && !peers.iter().any(|&i| branch(model, i, a, t) == Some(Branch::Full))
+        {
+            partial = Some(t);
+        }
+    }
+    numbered.or(partial)
+}
+
+/// A layer stack uses its longest clip's clock and borrows the winning
+/// track for each emitter. A single clip needs no table.
+#[derive(Clone, Copy)]
+struct Frame<'a> {
+    clock: Option<&'a Animation>,
+    time: f32,
+    tracks: &'a [Option<&'a AnimNode>],
+}
+
+impl<'a> Frame<'a> {
+    fn new(clock: Option<&'a Animation>, time: f32) -> Self {
+        Self { clock, time: clock.map_or(time, |a| crate::anim::time_in(a, time)), tracks: &[] }
+    }
+
+    fn at(self, model: &Model, i: usize, e: &EmitterSim) -> Option<(&'a AnimNode, f32)> {
+        let track = match self.tracks.get(i) {
+            Some(t) => *t,
+            None => anim_node(model, e, self.clock?),
+        };
+        Some((track?, self.time))
+    }
 }
 
 /// A parameter now: keyed by the animation's node (`anim`, and the time
@@ -488,13 +632,14 @@ impl Particles {
                 _ => None,
             }
         }
-        let emitters = model
+        let mut emitters: Vec<_> = model
             .nodes
             .iter()
             .enumerate()
             .filter_map(|(node, n)| Some((node, n, emitter(n)?)))
             .map(|(node, n, em)| EmitterSim {
                 node,
+                peers: None,
                 target: n
                     .children
                     .iter()
@@ -516,6 +661,7 @@ impl Particles {
                 bolt_age: 0.0,
             })
             .collect();
+        group_emitters(model, &mut emitters);
         Particles { emitters, rng, last_loop_step: None, ground: 0.0, stopped: false }
     }
 
@@ -580,7 +726,7 @@ impl Particles {
         transform: Mat4,
         beam: Option<[Vec3; 2]>,
     ) {
-        self.advance(model, anim, time, dt, pose, transform, beam, None);
+        self.advance(model, Frame::new(anim, time), dt, pose, transform, beam, None);
     }
 
     /// As [`Self::update`], with the step number, signed animation seconds
@@ -598,15 +744,48 @@ impl Particles {
         transform: Mat4,
         step: (u64, f32, Option<f32>),
     ) {
-        self.advance(model, anim, time, dt, pose, transform, None, Some(step));
+        self.advance(model, Frame::new(anim, time), dt, pose, transform, None, Some(step));
+    }
+
+    /// Advance and draw a model with layered animations, as for a tile.
+    /// Later layers take precedence for the emitters they key. All the
+    /// steps (including any warm-up) sample the same pose and time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_layers<'a>(
+        &mut self,
+        model: &Model,
+        layers: impl DoubleEndedIterator<Item = &'a Animation> + Clone,
+        time: f32,
+        steps: impl IntoIterator<Item = f32>,
+        pose: &[Mat4],
+        transform: Mat4,
+        view: Mat4,
+    ) -> (Vec<ParticleBatch>, Vec<Chunk>) {
+        let clock = layers.clone().max_by(|a, b| a.length.total_cmp(&b.length));
+        let mut frame = Frame::new(clock, time);
+        let tracks: Vec<_>;
+        if clock.is_some() {
+            tracks = self
+                .emitters
+                .iter()
+                .map(|e| layers.clone().rev().find_map(|a| anim_node(model, e, a)))
+                .collect();
+            frame.tracks = &tracks;
+        }
+        for dt in steps {
+            self.advance(model, frame, dt, pose, transform, None, None);
+        }
+        (
+            self.batches_at(model, frame, pose, transform, view),
+            self.chunks_at(model, frame, pose, transform),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
     fn advance(
         &mut self,
         model: &Model,
-        anim: Option<&Animation>,
-        time: f32,
+        frame: Frame<'_>,
         dt: f32,
         pose: &[Mat4],
         transform: Mat4,
@@ -619,15 +798,14 @@ impl Particles {
             None => (None, None),
         };
         self.last_loop_step = step.map(|(n, ..)| n);
-        let start = start.zip(anim).map(|(t, a)| crate::anim::time_in(a, t));
+        let start = start.zip(frame.clock).map(|(t, a)| crate::anim::time_in(a, t));
         let dt = dt.clamp(0.0, 0.25);
-        let t = anim.map_or(time, |a| crate::anim::time_in(a, time));
-        let at = anim.map(|a| (a, t));
+        let t = frame.time;
         let (ground, stopped) = (self.ground, self.stopped);
-        for e in &mut self.emitters {
+        for (i, e) in self.emitters.iter_mut().enumerate() {
             let node = &model.nodes[e.node];
             let NodeKind::Emitter(em) = &node.kind else { continue };
-            let at = anim_node(model, e.node, at);
+            let at = frame.at(model, i, e);
             let (rest, update) = (e.rest, e.update);
             let p = |which: P, default: f32| -> f32 {
                 if let Some((an, t)) = at
@@ -814,7 +992,7 @@ impl Particles {
                         at.and_then(|(an, _)| an.controllers.iter().find(|c| c.name == "detonate"));
                     // On a new play the previous sample belongs to an
                     // unrelated interval. Include the new starting key once.
-                    let fired = match (keys, start.or(e.last_time), anim) {
+                    let fired = match (keys, start.or(e.last_time), frame.clock) {
                         (Some(c), Some(last), Some(a)) => c.times.iter().any(|&k| {
                             start == Some(k) || crossed(last, t, k, loop_travel, a.length)
                         }),
@@ -881,17 +1059,26 @@ impl Particles {
         transform: Mat4,
         view: Mat4,
     ) -> Vec<ParticleBatch> {
-        let t = anim.map_or(time, |a| crate::anim::time_in(a, time));
-        let at = anim.map(|a| (a, t));
+        self.batches_at(model, Frame::new(anim, time), pose, transform, view)
+    }
+
+    fn batches_at(
+        &self,
+        model: &Model,
+        frame: Frame<'_>,
+        pose: &[Mat4],
+        transform: Mat4,
+        view: Mat4,
+    ) -> Vec<ParticleBatch> {
         let inv_view = view.inverse();
         let eye = inv_view.w_axis.truncate();
         let (cam_right, cam_up) = (inv_view.x_axis.truncate(), inv_view.y_axis.truncate());
         let mut out = Vec::new();
-        for e in &self.emitters {
+        for (i, e) in self.emitters.iter().enumerate() {
             let node = &model.nodes[e.node];
             let NodeKind::Emitter(em) = &node.kind else { continue };
             if e.bolt.len() >= 2 {
-                let at = anim_node(model, e.node, at);
+                let at = frame.at(model, i, e);
                 let p = |which, default| param(e, at, which, default);
                 let size = p(P::SizeStart, 0.0);
                 let width = if size > 0.0 { size } else { 0.1 };
@@ -915,7 +1102,7 @@ impl Particles {
             if e.particles.is_empty() || em.chunk.is_some() {
                 continue;
             }
-            let at = anim_node(model, e.node, at);
+            let at = frame.at(model, i, e);
             let p = |which, default| param(e, at, which, default);
             let (s0, s1) = (p(P::SizeStart, 1.0), p(P::SizeEnd, 1.0));
             let softness = soft(s0, s1, e.render);
@@ -1084,16 +1271,24 @@ impl Particles {
         pose: &[Mat4],
         transform: Mat4,
     ) -> Vec<Chunk> {
-        let t = anim.map_or(time, |a| crate::anim::time_in(a, time));
-        let at = anim.map(|a| (a, t));
+        self.chunks_at(model, Frame::new(anim, time), pose, transform)
+    }
+
+    fn chunks_at(
+        &self,
+        model: &Model,
+        frame: Frame<'_>,
+        pose: &[Mat4],
+        transform: Mat4,
+    ) -> Vec<Chunk> {
         let mut out = Vec::new();
-        for e in &self.emitters {
+        for (i, e) in self.emitters.iter().enumerate() {
             if e.particles.is_empty() {
                 continue;
             }
             let NodeKind::Emitter(em) = &model.nodes[e.node].kind else { continue };
             let Some(chunk) = &e.chunk else { continue };
-            let at = anim_node(model, e.node, at);
+            let at = frame.at(model, i, e);
             let p = |which, default| param(e, at, which, default);
             let world = transform * pose.get(e.node).copied().unwrap_or(Mat4::IDENTITY);
             let inherit = em.flags & (0x40 | 0x100) != 0;
@@ -1324,6 +1519,188 @@ mod tests {
             e.controllers.push(Controller::constant(name, &[v]));
         }
         Model { name: "m".into(), nodes: vec![root, e], ..Default::default() }
+    }
+
+    fn spray(parent: usize, part: i32, rate: f32, alpha: f32) -> AnimNode {
+        AnimNode {
+            name: "FIRE".into(),
+            parent: Some(parent),
+            part: Some(part),
+            controllers: vec![
+                Controller::constant("birthrate", &[rate]),
+                Controller::constant("alphastart", &[alpha]),
+            ],
+            ..Default::default()
+        }
+    }
+
+    // Count the particles simulated for each emitter and read the alpha it drew them with.
+    fn sprays(m: &Model, a: &Animation) -> Vec<(usize, f32)> {
+        let pose = crate::rest_pose(m);
+        let mut p = Particles::new(m);
+        p.update(m, Some(a), 0.0, 0.1, &pose, Mat4::IDENTITY);
+        p.batches(m, Some(a), 0.0, &pose, Mat4::IDENTITY, Mat4::IDENTITY)
+            .iter()
+            .map(|b| (b.vertices.len() / 6, b.vertices[0].color[3]))
+            .collect()
+    }
+
+    #[test]
+    fn repeated_emitters_by_part() {
+        let mut m = fountain();
+        m.nodes[0].part = Some(0);
+        m.nodes[1].part = Some(8);
+        m.nodes.push(m.nodes[1].clone());
+        m.nodes[2].part = Some(3);
+        m.nodes[0].children.push(2);
+        let root = AnimNode { name: "m".into(), part: Some(0), ..Default::default() };
+        let mut a = Animation {
+            nodes: vec![root, spray(0, 3, 20.0, 0.5), spray(0, 8, 30.0, 0.25)],
+            ..Default::default()
+        };
+        assert_eq!(sprays(&m, &a), [(3, 0.25), (2, 0.5)], "tracks in reverse order");
+        a.nodes[2].part = Some(3);
+        assert_eq!(sprays(&m, &a), [(2, 0.5), (2, 0.5)], "indistinguishable siblings");
+        a.nodes.pop();
+        assert_eq!(sprays(&m, &a), [(1, 1.0), (2, 0.5)], "the missing track stays at rest");
+        // The same part keyed in two layers still belongs to one emitter.
+        let mut p = Particles::new(&m);
+        let (batches, _) = p.step_layers(
+            &m,
+            [&a, &a].into_iter(),
+            0.0,
+            [0.1],
+            &crate::rest_pose(&m),
+            Mat4::IDENTITY,
+            Mat4::IDENTITY,
+        );
+        assert_eq!(p.count(), 3);
+        assert_eq!(batches[0].vertices[0].color[3], 1.0);
+        m.nodes[2].name = "other".into();
+        a.nodes.remove(0);
+        a.nodes[0].parent = None;
+        assert_eq!(sprays(&m, &a), [(2, 0.5), (1, 1.0)], "unique name in a partial clip");
+    }
+
+    #[test]
+    fn repeated_emitters_in_a_supermodels_clip() {
+        let mut m = fountain();
+        let mut mount = Node::new("mount", NodeKind::Dummy);
+        mount.parent = Some(0);
+        mount.children.push(3);
+        m.nodes[0].children.push(2);
+        m.nodes.push(mount);
+        m.nodes.push(m.nodes[1].clone());
+        m.nodes[3].parent = Some(2);
+        for (i, n) in m.nodes.iter_mut().enumerate() {
+            n.part = Some(i as i32);
+        }
+        let mut a = Animation {
+            nodes: vec![
+                AnimNode { name: "supermodel".into(), ..Default::default() },
+                spray(0, 1, 30.0, 0.25),
+                AnimNode { name: "mount".into(), parent: Some(0), ..Default::default() },
+                spray(2, 3, 20.0, 0.5),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            sprays(&m, &a),
+            [(3, 0.25), (2, 0.5)],
+            "the two models name their roots differently"
+        );
+        a.nodes[1].part = Some(3);
+        assert_eq!(sprays(&m, &a), [(3, 0.25), (2, 0.5)], "the root track reuses the mounted part");
+        a.nodes[1].part = Some(1);
+        a.nodes.remove(2);
+        a.nodes[2].parent = Some(0);
+        a.nodes.swap(1, 2);
+        assert_eq!(sprays(&m, &a), [(3, 0.25), (2, 0.5)], "the clip omits the mount");
+        a.nodes.remove(1);
+        a.nodes[1].part = None;
+        for n in &mut m.nodes {
+            n.part = None;
+        }
+        assert_eq!(sprays(&m, &a), [(3, 0.25), (1, 1.0)], "only the root's emitter is keyed");
+    }
+
+    #[test]
+    fn repeated_emitters_by_branch() {
+        let mut m = fountain();
+        let mut fire = m.nodes.pop().unwrap();
+        m.nodes[0].children = vec![1, 4];
+        for name in ["Left", "Right"] {
+            let i = m.nodes.len();
+            let mut side = Node::new(name, NodeKind::Dummy);
+            side.parent = Some(0);
+            side.children = vec![i + 1];
+            let mut mount = Node::new("mount", NodeKind::Dummy);
+            mount.parent = Some(i);
+            mount.children = vec![i + 2];
+            fire.parent = Some(i + 1);
+            m.nodes.extend([side, mount, fire.clone()]);
+        }
+        for (i, n) in m.nodes.iter_mut().enumerate() {
+            n.part = Some(i as i32);
+        }
+        // A compiler can give both tracks the first emitter's part.
+        let mut a = Animation::default();
+        for i in [0, 4, 5, 6, 1, 2, 3] {
+            let n = &m.nodes[i];
+            a.nodes.push(match i {
+                6 => spray(2, 3, 20.0, 0.5),
+                3 => spray(5, 3, 30.0, 0.25),
+                _ => AnimNode {
+                    name: n.name.to_ascii_uppercase(),
+                    parent: n.parent.map(|p| if p == 0 { 0 } else { a.nodes.len() - 1 }),
+                    part: n.part,
+                    ..Default::default()
+                },
+            });
+        }
+        assert_eq!(sprays(&m, &a), [(3, 0.25), (2, 0.5)]);
+        let left = a.nodes.pop().unwrap();
+        assert_eq!(
+            sprays(&m, &a),
+            [(1, 1.0), (2, 0.5)],
+            "only the right track, with a reused part"
+        );
+        a.nodes.push(left);
+        for n in &mut m.nodes {
+            n.part = None;
+        }
+        for n in &mut a.nodes {
+            n.part = None;
+        }
+        assert_eq!(sprays(&m, &a), [(3, 0.25), (2, 0.5)], "text model");
+        a.nodes.pop();
+        assert_eq!(sprays(&m, &a), [(1, 1.0), (2, 0.5)], "only the right track");
+        let mut right = Animation { nodes: a.nodes[1..4].to_vec(), ..Default::default() };
+        for n in &mut right.nodes {
+            n.parent = n.parent.and_then(|i| i.checked_sub(1));
+        }
+        assert_eq!(sprays(&m, &right), [(1, 1.0), (2, 0.5)], "clip rooted at Right");
+
+        // A third emitter hangs directly under Left. Its track precedes
+        // the one under Left's mount.
+        fire.parent = Some(1);
+        let index = m.nodes.len();
+        m.nodes[1].children.push(index);
+        m.nodes.push(fire);
+        a.nodes.insert(5, spray(4, 3, 40.0, 0.125));
+        a.nodes.push(spray(6, 3, 30.0, 0.25));
+        assert_eq!(sprays(&m, &a), [(3, 0.25), (2, 0.5), (4, 0.125)]);
+
+        // The clip keeps both mounts but reuses the first one's number.
+        // Only the direct emitter on the left has a track on that side.
+        a.nodes.pop();
+        for (i, n) in m.nodes.iter_mut().enumerate() {
+            n.part = Some(i as i32);
+        }
+        for (n, part) in a.nodes.iter_mut().zip([0, 4, 5, 6, 1, 3, 5]) {
+            n.part = Some(part);
+        }
+        assert_eq!(sprays(&m, &a), [(1, 1.0), (2, 0.5), (4, 0.125)]);
     }
 
     /// A waterfall of Medieval Rural: a heavy fountain turned to point
