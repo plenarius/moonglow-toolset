@@ -173,6 +173,17 @@ fn game() -> GameData {
         ),
     );
     add(
+        "tst_debris",
+        ResType::MDL,
+        effect_model("tst_debris", &[]).replace(
+            "endmodelgeom",
+            "node emitter dust\n  parent tst_debris\n  update Fountain\n  render Normal\n  \
+             birthrate 3.5\n  lifeExp 4\n  xsize 10\nendnode\n\
+             node emitter stones\n  parent tst_debris\n  update Fountain\n  render Normal\n  \
+             chunkName tst_box\n  birthrate 4\n  lifeExp 4\n  velocity 1\n  xsize 30\nendnode\nendmodelgeom",
+        ),
+    );
+    add(
         "tst_vcess",
         ResType::MDL,
         effect_model(
@@ -595,6 +606,91 @@ fn an_instant_effect_ends_by_itself_its_particles_begun_with_it() {
     assert!(sims.is_empty() && live.leftovers() == 0);
 }
 
+#[test]
+fn a_placed_emitter_starts_empty_for_one_draw_without_restarting_its_effect() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let burst = |x, key| Object {
+        key,
+        look: Look::Model(Preview::model("tst_vburst")),
+        ..creature(x, 0., None, 0)
+    };
+    let a = ObjectKey(1);
+    let area =
+        area(&game, vec![burst(2., Some(a)), burst(7., Some(ObjectKey(2))), burst(12., None)]);
+    let mut scene = AreaScene::new(&gpu, &game, &area);
+    let v = view(&area);
+    let mut live = Live::default();
+    live.add(a);
+    scene.apply_effect(&gpu, &game, &area, &mut live, a, FX, 10, KEPT).unwrap();
+    scene.apply_effect_at(&gpu, &game, &mut live, FX, 1, Mat4::IDENTITY).unwrap();
+    let mut sims = HashMap::new();
+    let mut control = HashMap::new();
+    // 2.5 births a step. A restart clears the fractional particle too.
+    let dt = 0.125;
+    for (i, want) in [0, 2, 5, 0, 2, 0, 2].into_iter().enumerate() {
+        if i == 5 {
+            assert!(live.finish_effect(a, FX));
+        }
+        scene.step(&area, &mut live, dt);
+        let normal = scene.particles_live(&area, &v, &live, &mut control, dt, Mat4::IDENTITY).0;
+        let (drawn, _) = if want == 0 {
+            scene.particles_live_restarting(&area, &v, &live, &mut sims, dt, Mat4::IDENTITY, &[a])
+        } else {
+            scene.particles_live(&area, &v, &live, &mut sims, dt, Mat4::IDENTITY)
+        };
+        // Nearest first, then the other keyed object, the unkeyed one and the effects.
+        assert_eq!(sims.len(), 5);
+        assert!(normal[0].vertices.len() >= 80 * 6);
+        assert_eq!(normal.len(), 5);
+        assert_eq!(drawn.len(), normal.len() - usize::from(want == 0), "draw {i}");
+        assert_eq!(drawn[usize::from(want > 0)..], normal[1..], "peers and effect on draw {i}");
+        if want > 0 {
+            assert_eq!(drawn[0].vertices.len(), want * 6);
+        }
+    }
+}
+
+#[test]
+fn restarting_a_placed_emitter_keeps_chunks_of_the_same_model() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let debris = Object { look: Look::Model(Preview::model("tst_debris")), ..placeable(3., 1) };
+    let area = area(&game, vec![debris]);
+    let scene = AreaScene::new(&gpu, &game, &area);
+    let v = view(&area);
+    let live = Live::default();
+    let mut sims = HashMap::new();
+    let mut control = HashMap::new();
+    let keys = [ObjectKey(1), ObjectKey(1), ObjectKey(99)];
+    // Dust and stones use the same random stream. The restart shifts
+    // the first dust birth past the next stone's, and mustn't move it.
+    for i in 0..16 {
+        let start = i % 4 == 0;
+        let dt = if start { 0.25 } else { 0.125 };
+        let (_, normal) = scene.particles_live(&area, &v, &live, &mut control, dt, Mat4::IDENTITY);
+        let (dust, chunks) = if start {
+            scene.particles_live_restarting(&area, &v, &live, &mut sims, dt, Mat4::IDENTITY, &keys)
+        } else {
+            scene.particles_live(&area, &v, &live, &mut sims, dt, Mat4::IDENTITY)
+        };
+        assert!(normal.len() >= 16, "chunks warm up as usual");
+        assert!(
+            chunks.iter().map(|c| c.transform).eq(normal.iter().map(|c| c.transform)),
+            "draw {i}"
+        );
+        assert_eq!(dust.is_empty(), i % 4 < 3);
+        assert_eq!(sims.len(), 1);
+        assert_eq!(sims.values().next().unwrap().count(), chunks.len() + dust.len());
+    }
+    let mut hidden = v;
+    hidden.show[ObjectKind::Placeable.index()] = false;
+    scene.particles_live_restarting(&area, &hidden, &live, &mut sims, 0.1, Mat4::IDENTITY, &keys);
+    assert!(sims.is_empty());
+    let (dust, _) = scene.particles_live(&area, &v, &live, &mut sims, 0.1, Mat4::IDENTITY);
+    assert!(dust[0].vertices.len() >= 14 * 6, "no restart queued while hidden");
+}
+
 /// A kept effect removed: a model without a `cessation` goes at once,
 /// its particles with it; one with a `cessation` plays it and goes, the
 /// effect ending as it does, and its particles live out under a key the
@@ -656,6 +752,52 @@ fn a_removed_effect_s_particles_go_with_it_or_live_out_its_cessation() {
     assert_eq!(live.leftovers(), 0, "let go");
 }
 
+#[test]
+fn finishing_one_attachment_skips_cessation_and_leaves_its_particles_to_expire() {
+    let game = game();
+    let Some(gpu) = gpu() else { return };
+    let area = area(&game, vec![creature(3.0, 0.0, None, 1), creature(8.0, 0.0, None, 2)]);
+    let mut scene = AreaScene::new(&gpu, &game, &area);
+    let mut live = Live::default();
+    let (a, b) = (ObjectKey(1), ObjectKey(2));
+    for object in [a, b] {
+        live.add(object);
+        scene.apply_effect(&gpu, &game, &area, &mut live, object, FX, 10, KEPT).unwrap();
+    }
+    let mut sims = HashMap::new();
+    let v = view(&area);
+    let draw = |live: &Live, sims: &mut HashMap<_, _>| {
+        scene.particles_live(&area, &v, live, sims, 0.1, Mat4::IDENTITY);
+    };
+    for _ in 0..10 {
+        scene.step(&area, &mut live, 0.1);
+        draw(&live, &mut sims);
+    }
+    assert_eq!(sims.len(), 2);
+    assert!(live.finish_effect(a, FX));
+    assert!(!live.finish_effect(a, FX));
+    assert_eq!(effects(&scene.scene_live(&area, &v, &live)).len(), 1);
+    draw(&live, &mut sims);
+    assert!(sims.values().any(|s| s.stopped() && s.live()));
+    assert_eq!(
+        scene.step(&area, &mut live, 0.1),
+        [Notice::EffectEnded { object: Some(a), effect: FX }]
+    );
+    assert_eq!(live.effect_models(Some(a), FX), 0);
+    assert_eq!(live.effect_models(Some(b), FX), 1);
+    for _ in 0..45 {
+        assert!(scene.step(&area, &mut live, 0.1).is_empty());
+        draw(&live, &mut sims);
+    }
+    assert_eq!(live.leftovers(), 0);
+    assert_eq!(sims.len(), 1);
+    assert!(sims.values().all(|s| s.live() && !s.stopped()));
+    live.remove_effect(b, FX);
+    assert!(!live.finish_effect(b, FX), "removal already started");
+    assert!(scene.step(&area, &mut live, 0.1).is_empty());
+    assert_eq!(live.effect_player(Some(b), FX, 0).unwrap().now().unwrap().0, "cessation");
+}
+
 /// A lighting effect lights its object while it lasts: at a creature's
 /// `headconjure` (here its origin) and offset as a held light is, at a
 /// placeable's origin; and an effect's model casts the sun's shadows
@@ -681,6 +823,8 @@ fn a_lighting_effect_lights_and_effect_models_cast_shadows() {
     live.remove_effect(ObjectKey(1), FX);
     scene.step(&area, &mut live, 0.1);
     assert_eq!(lights(&scene, &live), none + 1, "removed, its light goes");
+    assert!(live.finish_effect(ObjectKey(2), FX));
+    assert_eq!(lights(&scene, &live), none, "the light goes before the next step");
     // Shadows: as what moves casts them.
     scene.apply_effect(&gpu, &game, &area, &mut live, ObjectKey(1), FX, 0, KEPT).unwrap();
     scene.step(&area, &mut live, 0.1);
