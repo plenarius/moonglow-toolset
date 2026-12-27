@@ -7,12 +7,14 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use egui::Ui;
+use egui::{Ui, ViewportId};
 use mg_core::ResType;
 use mg_module::transfer::{ImportPlan, Incoming, import_incoming, plan_export, plan_import_of};
 use mg_resman::{ResKey, ResMan};
 
 use crate::{Action, FileKind, Moonglow};
+
+pub(crate) mod drops;
 
 /// The Export window's choices.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -403,19 +405,24 @@ impl Moonglow {
     }
 
     /// Files and folders dropped onto the window (from the desktop's file
-    /// manager), as [`dropped_to`] says what becomes of them.
-    pub(crate) fn take_dropped(&mut self, paths: Vec<PathBuf>) {
+    /// manager). Return the window that receives them. A hak can
+    /// already be open in a separate desktop window.
+    pub(crate) fn take_dropped(&mut self, paths: Vec<PathBuf>) -> ViewportId {
         // (Not under a job: what it hands over goes to the module it began
         // on, as it was.)
         if let Some(job) = &self.job {
             let title = job.title.clone();
             self.log
                 .warn(format!("Nothing taken from {}: {title} is still running", named(&paths)));
-            return;
+            return ViewportId::ROOT;
         }
         match dropped_to(&paths, self.ws.is_some()) {
             Dropped::Module(p) => self.actions.push(Action::OpenModule(p)),
-            Dropped::Hak(p) => _ = crate::hak_view::open_at(self, &p),
+            Dropped::Hak(p) => {
+                return crate::hak_view::open_at(self, &p)
+                    .and_then(|id| self.desktop_of(&crate::Tab::Hak(id)))
+                    .unwrap_or(ViewportId::ROOT);
+            }
             Dropped::Archive(p) => self.import_archive(&p),
             Dropped::Files => self.import_files(paths),
             Dropped::NoModule => self.log.warn(format!(
@@ -424,6 +431,7 @@ impl Moonglow {
                 named(&paths)
             )),
         }
+        ViewportId::ROOT
     }
 
     /// The Import Resources window for what `incoming` brings (`stamp`: an
@@ -1207,77 +1215,9 @@ fn holds_module(dir: &std::path::Path) -> bool {
     })
 }
 
-/// Files dragged over the window: what dropping them does, said over it;
-/// and dropped, taken ([`Moonglow::take_dropped`]).
-fn drop_ui(app: &mut Moonglow, ctx: &egui::Context) {
-    let (hovered, dropped) = ctx.input(|i| {
-        let hovered: Vec<Option<PathBuf>> =
-            i.raw.hovered_files.iter().map(|f| f.path.clone()).collect();
-        let dropped: Vec<PathBuf> = (i.raw.dropped_files.iter())
-            .map(|f| f.path().to_path_buf())
-            .filter(|p| !p.as_os_str().is_empty())
-            .collect();
-        (hovered, dropped)
-    });
-    if !dropped.is_empty() {
-        app.take_dropped(dropped);
-        return;
-    }
-    if hovered.is_empty() {
-        app.welcome.drag = None;
-        return;
-    }
-    // (Where the system doesn't say which files they are yet: as files.)
-    let paths: Vec<PathBuf> = hovered.iter().flatten().cloned().collect();
-    let module = app.ws.as_ref().map(|ws| {
-        let path = ws.module.location.as_ref().map(|l| l.path().to_path_buf());
-        path.and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| "the module".to_string())
-    });
-    // (What they become, found once for the drag, not each frame: a
-    // folder is read for a module.)
-    let open = module.is_some();
-    let to = match &app.welcome.drag {
-        Some((p, o, to)) if *p == paths && *o == open => to.clone(),
-        _ => {
-            let to = dropped_to(&paths, open);
-            app.welcome.drag = Some((paths, open, to.clone()));
-            to
-        }
-    };
-    let said = match to {
-        Dropped::Module(p) => format!("Drop to open the module {}", named(&[p])),
-        Dropped::Hak(p) => format!("Drop to open {} in the hak editor", named(&[p])),
-        Dropped::Archive(p) => {
-            format!(
-                "Drop to import {}'s resources into {}",
-                named(&[p]),
-                module.unwrap_or_default()
-            )
-        }
-        Dropped::Files => format!(
-            "Drop to import into {} (the import window lists them first)",
-            module.unwrap_or_default()
-        ),
-        Dropped::NoModule => "Open a module first: dropped files are imported into it".into(),
-    };
-    let painter =
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drop-files")));
-    let room = ctx.content_rect();
-    let visuals = ctx.global_style().visuals.clone();
-    painter.rect_filled(room, 0.0, mg_uikit::tokens(ctx).overlay);
-    let font = egui::FontId::proportional(20.0);
-    let text = painter.layout_no_wrap(said, font, visuals.strong_text_color());
-    let plate = egui::Rect::from_center_size(room.center(), text.size() + egui::vec2(48.0, 32.0));
-    painter.rect_filled(plate, 8.0, visuals.window_fill);
-    let line = egui::Stroke::new(1.0, mg_uikit::tokens(ctx).accent);
-    painter.rect_stroke(plate, 8.0, line, egui::StrokeKind::Inside);
-    painter.galley(plate.center() - text.size() / 2.0, text, visuals.strong_text_color());
-}
-
 pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
-    drop_ui(app, &ctx);
+    drops::ui(app, &ctx, app.desktop.input_blocked);
     ask_ui(app, &ctx);
     let unsaved = if app.export.is_some() { app.unsaved_module_editors() } else { Vec::new() };
     if let (Some(draft), Some(ws)) = (&mut app.export, &app.ws) {

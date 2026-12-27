@@ -15,29 +15,17 @@ use mg_gff::{Gff, Value};
 use mg_resman::ResKey;
 
 use crate::menu::{self, MenuGroup};
-use crate::text::decode;
+use crate::text::{count, decode};
 use crate::{Action, FileKind, Moonglow, Tab};
+
+mod dependencies;
 
 /// How far an overridden copy's row is set in under its resource's.
 const COPY_INDENT: f32 = 18.0;
 /// The Name field's name for a screen reader (and tests): told from the
 /// module tree's Filter.
 pub(crate) const FILTER: &str = "Filter Resources";
-/// A resource's bytes from the load order: the copy the game reads, or
-/// (`layer`, by its label) the copy that layer has.
-fn read_copy<'a>(
-    rm: &'a mg_resman::ResMan,
-    key: &ResKey,
-    layer: Option<&str>,
-) -> Option<std::borrow::Cow<'a, [u8]>> {
-    match layer {
-        None => rm.get(key).ok(),
-        Some(label) => {
-            let i = rm.layers().iter().position(|l| l.label == label)?;
-            rm.get_in(i, key).ok()
-        }
-    }
-}
+const MODELS_TIP: &str = "Export compiled models as source text in a batch";
 
 /// A row of the browser's list: a copy of a resource and its layer's
 /// label; for a copy that a higher layer's overrides, that layer's.
@@ -99,6 +87,8 @@ pub struct Browser {
     /// An Export as Files into a folder that has some of the files: asked
     /// about before any is written over.
     pub(crate) exporting: Option<Exporting>,
+    /// The selected copies and the files they use, before choosing a folder.
+    dependencies: Option<dependencies::Review>,
     /// The read-only tabs whose first bytes are shown in place of their
     /// viewer (a picture, a sound, a model: the header's More's Show Bytes
     /// or Show as Text, M5's W6), by key and layer, while the window runs.
@@ -334,7 +324,7 @@ pub(crate) fn run_tools(app: &mut Moonglow, asked: Asked) {
             .filter(|r| !is_game_talk(r))
             .cloned()
             .collect();
-        export_rows(app, rows);
+        export_rows(app, rows, None);
     }
 }
 
@@ -713,8 +703,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, pane: egui::Rect) {
         ui.check_box(&mut browser.show_copies, "Overridden copies")
             .on_hover_text("Show copies that this resource overrides in the load order");
         if browser.shown_has_mdl {
-            ui.check_box(&mut browser.models_as_text, "Models as text")
-                .on_hover_text("Export compiled models as source text with Export as Files");
+            ui.check_box(&mut browser.models_as_text, "Models as text").on_hover_text(MODELS_TIP);
         }
         // (The resources, the copies the game reads; and the copies they
         // override, listed under them. Cut short at the dock's width, the
@@ -736,11 +725,11 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, pane: egui::Rect) {
     // The keys in the list, from a click on a row or Down from the
     // Filter: a row at a time, a page, the ends; Enter opens.
     let mut entered = false;
-    if crate::palette_view::ask_menu(ui.ctx(), Keys::Browser) {
+    // The dialog or menu above the list owns the keys, including Enter.
+    let free = !ui.ctx().egui_wants_keyboard_input() && !crate::shell::keys_blocked(ui.ctx());
+    if free && crate::palette_view::ask_menu(ui.ctx(), Keys::Browser) {
         browser.reveal = browser.cursor.is_some();
     }
-    // (Not while a menu is open: its Escape and arrows are its own.)
-    let free = !ui.ctx().egui_wants_keyboard_input() && !egui::Popup::is_any_open(ui.ctx());
     if keys_are(ui.ctx(), Keys::Browser) && free && count > 0 {
         use egui::Key;
         // (A page: the rows in sight below the bar.)
@@ -776,7 +765,8 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, pane: egui::Rect) {
     }
     let cursor = browser.cursor;
     let mut clicked = None;
-    let mut export_selected = false;
+    let mut export_selected = None;
+    let mut save_one = None;
     let fonts = RowFonts::of(ui);
     let out = mg_uikit::show_rows(list, ui, count, |ui, range| {
         // (The rows one under another, as wide as the list.)
@@ -813,8 +803,9 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, pane: egui::Rect) {
                     && copy_arc.is_none()
                     && in_module(k)
                     && matches!(Tab::for_resource(*k), Some(t) if !matches!(t, Tab::Model(_)));
-                let keyed =
-                    cursor == Some(at) && crate::palette_view::menu_asked(ui.ctx(), Keys::Browser);
+                let keyed = free
+                    && cursor == Some(at)
+                    && crate::palette_view::menu_asked(ui.ctx(), Keys::Browser);
                 mg_uikit::context_menu_keyed(&r, keyed, |ui| {
                     menu::menu_groups(ui, |ui, group| match group {
                         MenuGroup::About if selected => {
@@ -861,9 +852,38 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, pane: egui::Rect) {
                             }
                         }
                         MenuGroup::Export => {
-                            if selected && ui.button("Export Selected as Files…").clicked() {
-                                export_selected = true;
-                                ui.close();
+                            if selected {
+                                let mut selected_types = browser
+                                    .selected
+                                    .iter()
+                                    .map(|&i| browser.entries[i].key.restype);
+                                let models = selected_types.clone().any(|t| t == ResType::MDL);
+                                let gather = models
+                                    || selected_types
+                                        .any(|t| matches!(t, ResType::MTR | ResType::TXI));
+                                if models {
+                                    mg_uikit::menu_check(
+                                        ui,
+                                        &mut browser.models_as_text,
+                                        "Models as text",
+                                    )
+                                    .on_hover_text(MODELS_TIP);
+                                }
+                                if ui.button("Export Selected as Files…").clicked() {
+                                    export_selected = Some(false);
+                                    ui.close();
+                                }
+                                if gather
+                                    && ui
+                                        .button("Export Selected with Dependencies…")
+                                        .on_hover_text(
+                                            "Review the selected files and the resources they use",
+                                        )
+                                        .clicked()
+                                {
+                                    export_selected = Some(true);
+                                    ui.close();
+                                }
                             }
                             if !game_talk
                                 && ui
@@ -871,10 +891,8 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, pane: egui::Rect) {
                                     .on_hover_text("Save a copy of the original resource")
                                     .clicked()
                             {
-                                actions.push(Action::SaveResource(
-                                    *k,
-                                    copy_arc.map(|l| l.to_string()),
-                                ));
+                                save_one = Some((row.clone(), false));
+                                ui.close();
                             }
                             if k.restype == ResType::MDL
                                 && ui
@@ -882,10 +900,8 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, pane: egui::Rect) {
                                     .on_hover_text("Export a compiled model as source text")
                                     .clicked()
                             {
-                                actions.push(Action::SaveModelText(
-                                    *k,
-                                    copy_arc.map(|l| l.to_string()),
-                                ));
+                                save_one = Some((row.clone(), true));
+                                ui.close();
                             }
                         }
                         _ => {}
@@ -899,9 +915,22 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui, pane: egui::Rect) {
         give_keys(ui.ctx(), Keys::Browser);
     }
     crate::palette_view::keys_outline(ui, out.inner_rect, Keys::Browser);
-    if export_selected {
+    if let Some((row, as_text)) = save_one
+        && let (Some(source), Some(game)) = (row.source, &app.game)
+    {
+        // The clicked row is independent of the selection. A layer name
+        // alone could send Save As to a different copy with the same name.
+        match check_source(&game.resman, row.key, source, &row.layer, row.over.is_some()) {
+            Ok(()) => save_from_layer(app, row.key, source, as_text),
+            Err(e) => app.log.error(e),
+        }
+    } else if let Some(with_dependencies) = export_selected {
         let rows = browser.selected.iter().map(|&i| browser.entries[i].clone()).collect();
-        export_rows(app, rows);
+        if with_dependencies {
+            dependencies::start(app, rows);
+        } else {
+            export_rows(app, rows, None);
+        }
     }
 }
 
@@ -1031,27 +1060,50 @@ pub(crate) fn open_table(app: &mut Moonglow, key: ResKey, home: EditTable) -> Op
 /// model as its text (one that is text already is saved as it is).
 pub(crate) fn save_as(app: &mut Moonglow, key: ResKey, layer: Option<&str>, as_text: bool) {
     let Some(game) = &app.game else { return };
-    let Some(data) = read_copy(&game.resman, &key, layer) else {
-        match layer {
-            Some(layer) => app.log.error(format!("{layer} has no {key}.")),
-            None => app.log.error(format!("{key} is not in the load order.")),
-        }
-        return;
+    match requested_source(&game.resman, key, layer) {
+        Ok(source) => save_from_layer(app, key, source, as_text),
+        Err(e) => app.log.error(e),
+    }
+}
+
+/// A saved tab or a command can name a layer but cannot distinguish
+/// two copies with that label. Only a browser row has its exact index.
+pub(crate) fn requested_source(
+    rm: &mg_resman::ResMan,
+    key: ResKey,
+    layer: Option<&str>,
+) -> Result<usize, String> {
+    let Some(label) = layer else {
+        return rm.find(&key).ok_or_else(|| format!("{key} is not in the load order."));
     };
-    let skeleton = |n: &str| game.resman.get_named(n, ResType::MDL).ok().map(|d| d.into_owned());
-    let data = match as_text.then(|| mg_mdl::decompile_with(&data, &skeleton)) {
-        Some(Ok(text)) => text.into_bytes().into(),
-        Some(Err(mg_mdl::DecompileError::NotBinary)) | None => data,
-        Some(Err(e)) => {
-            app.log.error(format!("{key} can't be written as text: {e}"));
-            return;
-        }
-    };
+    let mut matches = rm
+        .layers()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| (l.label == label && rm.contains_in(i, &key)).then_some(i));
+    let source = matches.next().ok_or_else(|| format!("{label} has no {key}."))?;
+    if matches.next().is_some() {
+        return Err(format!(
+            "More than one layer named {label} has {key}. To save a copy, right-click its row in Resources."
+        ));
+    }
+    Ok(source)
+}
+
+fn save_from_layer(app: &mut Moonglow, key: ResKey, source: usize, as_text: bool) {
+    let Some(game) = app.game.clone() else { return };
+    match export_bytes(&game.resman, key, source, as_text) {
+        Ok((data, _)) => save_bytes(app, key, &data),
+        Err(e) => app.log.error(e),
+    }
+}
+
+fn save_bytes(app: &mut Moonglow, key: ResKey, data: &[u8]) {
     let Some(path) = app.dialogs.save_file(FileKind::Any, Some(&PathBuf::from(key.to_string())))
     else {
         return;
     };
-    match mg_module::write_replacing(&path, &data) {
+    match mg_module::write_replacing(&path, data) {
         Ok(()) => app.log.info(format!("Saved {key} to {}", path.display())),
         Err(e) => app.log.error(format!("Could not write {}: {e}", path.display())),
     }
@@ -1065,31 +1117,18 @@ fn layer_folder(layer: &str) -> String {
     layer.chars().map(|c| if safe(c) { c } else { '_' }).collect()
 }
 
-/// The label-based SaveResources action. Resolve explicit labels only when
-/// unambiguous. The browser itself already knows the exact layer of each row.
+/// The label-based SaveResources action.
 pub(crate) fn export(app: &mut Moonglow, keys: &[(ResKey, Option<String>)]) {
     let Some(game) = &app.game else { return };
     let rm = &game.resman;
     let mut rows = Vec::with_capacity(keys.len());
     for (key, label) in keys {
-        let source = match label {
-            None => rm.find(key),
-            Some(label) => {
-                let mut matches =
-                    rm.copies(key).into_iter().filter(|&i| rm.layers()[i].label == *label);
-                let first = matches.next();
-                if matches.next().is_some() {
-                    app.log.error(format!(
-                        "More than one layer named {label} has {key}. Choose the copy in Resources."
-                    ));
-                    return;
-                }
-                first
+        let i = match requested_source(rm, *key, label.as_deref()) {
+            Ok(i) => i,
+            Err(e) => {
+                app.log.error(e);
+                return;
             }
-        };
-        let Some(i) = source else {
-            app.log.error(format!("Could not find {key} in the requested layer."));
-            return;
         };
         rows.push(Row {
             key: *key,
@@ -1101,10 +1140,47 @@ pub(crate) fn export(app: &mut Moonglow, keys: &[(ResKey, Option<String>)]) {
                 .map(|j| std::sync::Arc::from(rm.layers()[j].label.as_str())),
         });
     }
-    export_rows(app, rows);
+    export_rows(app, rows, None);
 }
 
-fn export_rows(app: &mut Moonglow, rows: Vec<Row>) {
+const ORDER_CHANGED: &str = "The load order changed. Select the files again in Resources.";
+
+fn current_order(app: &Moonglow, load_order: u64) -> bool {
+    app.load_order == load_order && !app.game_changes_waiting()
+}
+
+fn check_source(
+    rm: &mg_resman::ResMan,
+    key: ResKey,
+    source: usize,
+    label: &str,
+    copy: bool,
+) -> Result<(), String> {
+    if rm.layers().get(source).is_none_or(|l| l.label != label) || !rm.contains_in(source, &key) {
+        return Err(format!("{key} is no longer available from {label}"));
+    }
+    if !copy && rm.find(&key) != Some(source) {
+        return Err(ORDER_CHANGED.into());
+    }
+    Ok(())
+}
+
+/// Read the exact copy for either Save As or a batch. Count only models
+/// actually converted. An error must never replace a text file with binary data.
+fn export_bytes(
+    rm: &mg_resman::ResMan,
+    key: ResKey,
+    source: usize,
+    as_text: bool,
+) -> Result<(std::borrow::Cow<'_, [u8]>, bool), String> {
+    let data = rm.get_in(source, &key).map_err(|e| format!("Could not read {key}: {e}"))?;
+    if as_text && let Some(text) = try_model_text(key, &data, Some(rm))? {
+        return Ok((text.into_bytes().into(), true));
+    }
+    Ok((data, false))
+}
+
+fn export_rows(app: &mut Moonglow, rows: Vec<Row>, reviewed: Option<u64>) {
     if rows.is_empty() {
         return;
     }
@@ -1112,20 +1188,35 @@ fn export_rows(app: &mut Moonglow, rows: Vec<Row>) {
     else {
         return;
     };
-    let files = match plan_export(&dir, rows) {
-        Ok(files) => files,
-        Err(e) => {
-            app.log.error(format!("Export as Files: {e}. No files were written."));
-            return;
-        }
-    };
-    let exporting =
-        Exporting { files, dir, load_order: app.load_order, as_text: app.browser.models_as_text };
-    if exporting.files.iter().any(|f| f.existed) {
-        app.browser.exporting = Some(exporting);
-    } else {
-        export_as_job(app, exporting, false);
-    }
+    let as_text = app.browser.models_as_text;
+    // A large batch can need thousands of filesystem checks. Finish
+    // those before asking about overwrites, without blocking the frame.
+    app.start_job_anywhere(
+        "Check Export Files",
+        move |cx| {
+            // The first job can refresh a dirty module. Once the builder
+            // has reviewed a file list, every later job must use that order.
+            let load_order = cx.progress.load_order;
+            if reviewed.is_some_and(|order| order != load_order) {
+                return Err(ORDER_CHANGED.to_string());
+            }
+            let game = cx.game.as_deref().ok_or(ORDER_CHANGED)?;
+            let files = plan_export(&dir, rows, &cx.progress)?;
+            for f in &files {
+                if cx.progress.cancelled() {
+                    return Err("Export canceled".into());
+                }
+                check_source(&game.resman, f.key, f.source, &f.layer, f.copy)?;
+            }
+            Ok(Exporting { files, dir, load_order, as_text })
+        },
+        |app, planned| match planned {
+            Ok(plan) if !current_order(app, plan.load_order) => app.log.error(ORDER_CHANGED),
+            Ok(plan) if plan.files.iter().any(|f| f.existed) => app.browser.exporting = Some(plan),
+            Ok(plan) => export_as_job(app, plan, false),
+            Err(e) => app.log.error(format!("Export as Files: {e}. No files were written.")),
+        },
+    );
 }
 
 #[derive(Debug)]
@@ -1140,10 +1231,18 @@ struct ExportFile {
 
 /// Check the entire batch before asking about existing files. Two distinct
 /// labels can name the same folder after sanitization or on another OS.
-fn plan_export(dir: &std::path::Path, rows: Vec<Row>) -> Result<Vec<ExportFile>, String> {
+fn plan_export(
+    dir: &std::path::Path,
+    rows: Vec<Row>,
+    progress: &crate::jobs::Progress,
+) -> Result<Vec<ExportFile>, String> {
     let mut destinations = std::collections::HashMap::new();
-    let mut files = Vec::with_capacity(rows.len());
-    for row in rows {
+    let total = rows.len();
+    let mut files = Vec::with_capacity(total);
+    for (at, row) in rows.into_iter().enumerate() {
+        if !progress.advance(at, total) {
+            return Err("Export canceled".into());
+        }
         let Some(source) = row.source else { continue };
         let copy = row.over.is_some();
         let folder = if copy {
@@ -1221,6 +1320,7 @@ pub(crate) struct Exporting {
 /// frame's other windows: the panel may be folded or another tab shown
 /// before it is answered).
 pub(crate) fn exporting_window(app: &mut Moonglow, ctx: &egui::Context) {
+    dependencies::window(app, ctx);
     let Some(exporting) = &app.browser.exporting else { return };
     let files: Vec<_> = exporting.files.iter().filter(|f| f.existed).collect();
     let (n, all) = (files.len(), exporting.files.len());
@@ -1265,14 +1365,18 @@ struct Exported {
 /// read, a compiled model decompiled, and written inside one frame.
 fn export_as_job(app: &mut Moonglow, exporting: Exporting, skip: bool) {
     let Exporting { files, dir: to, load_order, as_text } = exporting;
-    if app.load_order != load_order {
-        app.log.error("The load order changed. Select the files again in Resources.");
+    if !current_order(app, load_order) {
+        app.log.error(ORDER_CHANGED);
         return;
     }
     app.start_job_to_its_end(
         "Export as Files",
         move |cx| {
             let mut out = Exported::default();
+            if cx.progress.load_order != load_order {
+                out.failed = Some(ORDER_CHANGED.into());
+                return out;
+            }
             let Some(game) = cx.game.as_deref() else {
                 out.failed = Some("The game data is no longer available".into());
                 return out;
@@ -1293,10 +1397,8 @@ fn export_as_job(app: &mut Moonglow, exporting: Exporting, skip: bool) {
                     return out;
                 }
 
-                if rm.layers().get(f.source).is_none_or(|l| l.label != *f.layer)
-                    || !rm.contains_in(f.source, &f.key)
-                {
-                    out.failed = Some(format!("{} is no longer available from {}", f.key, f.layer));
+                if let Err(e) = check_source(rm, f.key, f.source, &f.layer, f.copy) {
+                    out.failed = Some(e);
                     return out;
                 }
             }
@@ -1309,22 +1411,23 @@ fn export_as_job(app: &mut Moonglow, exporting: Exporting, skip: bool) {
                 if skip && f.existed {
                     continue;
                 }
-                let data = match rm.get_in(f.source, &f.key) {
-                    Ok(data) => data,
+                let (bytes, converted) = match export_bytes(rm, f.key, f.source, as_text) {
+                    Ok(found) => found,
                     Err(e) => {
-                        out.failed =
-                            Some(format!("Could not read {} from {}: {e}", f.key, f.layer));
+                        out.failed = Some(format!("{e} (from {})", f.layer));
                         break;
                     }
                 };
-                let text = as_text.then(|| model_text(f.key, &data, Some(rm))).flatten();
-                let bytes = text.as_ref().map_or(data.as_ref(), |t| t.as_bytes());
-                if let Err(e) = f.write(bytes) {
+                if cx.progress.cancelled() {
+                    out.stopped = true;
+                    break;
+                }
+                if let Err(e) = f.write(&bytes) {
                     out.failed = Some(format!("Could not write {}: {e}", f.path.display()));
                     break;
                 }
                 out.written += 1;
-                out.as_text += usize::from(text.is_some());
+                out.as_text += usize::from(converted);
                 out.copies += usize::from(f.copy);
             }
             out
@@ -1332,15 +1435,16 @@ fn export_as_job(app: &mut Moonglow, exporting: Exporting, skip: bool) {
         move |app, out: Exported| {
             let models = match out.as_text {
                 0 => String::new(),
-                n => format!(" ({n} compiled models as text)"),
+                n => format!(" ({} as text)", count(n, "compiled model")),
             };
             let copies = match out.copies {
                 0 => String::new(),
+                1 => ", 1 overridden copy in its layer folder".into(),
                 n => format!(", {n} overridden copies in folders of their layers"),
             };
-            let n = out.written;
+            let written = count(out.written, "resource");
             let what = if out.stopped { "Export canceled after writing" } else { "Exported" };
-            app.log.info(format!("{what} {n} resources to {}{models}{copies}", to.display()));
+            app.log.info(format!("{what} {written} to {}{models}{copies}", to.display()));
             if let Some(e) = out.failed {
                 app.log.error(format!("{e} (the rest were not written)"));
             }
@@ -2347,13 +2451,11 @@ impl Browser {
 impl Viewed {
     /// The copy the game reads, or (`layer`, by its label) the one that
     /// layer has.
-    fn load(game: &mg_rules::GameData, key: ResKey, layer: Option<&str>) -> Option<Viewed> {
+    fn load(game: &mg_rules::GameData, key: ResKey, layer: Option<&str>) -> Result<Viewed, String> {
         let rm = &game.resman;
-        let at = match layer {
-            Some(label) => rm.layers().iter().position(|l| l.label == label)?,
-            None => rm.find(&key)?,
-        };
-        let data = rm.get_in(at, &key).ok()?.into_owned();
+        let at = requested_source(rm, key, layer)?;
+        let data =
+            rm.get_in(at, &key).map_err(|e| format!("Could not read {key}: {e}"))?.into_owned();
         let origin = rm.layers()[at].label.clone();
         let codepage = game.codepage();
         let content = if key.restype.is_gff() {
@@ -2384,12 +2486,10 @@ impl Viewed {
             Content::Script(crate::text::to_editor(&crate::text::decode_script(&data)).0.into())
         } else if is_text(key.restype, &data) {
             Content::Text(crate::text::to_editor(&codepage.decode(&data)).0.into())
-        } else if let Some(text) = model_text(key, &data, Some(rm)) {
-            Content::Text(text.into())
         } else {
             Content::Binary(hex(&data[..data.len().min(512)]).into())
         };
-        Some(Viewed { data, origin, content, made: made(), bytes: Default::default() })
+        Ok(Viewed { data, origin, content, made: made(), bytes: Default::default() })
     }
 }
 
@@ -2434,9 +2534,26 @@ pub(crate) fn model_text(
     data: &[u8],
     rm: Option<&mg_resman::ResMan>,
 ) -> Option<String> {
+    try_model_text(key, data, rm).ok().flatten()
+}
+
+/// A viewer can fall back to bytes. An export needs the conversion error.
+fn try_model_text(
+    key: ResKey,
+    data: &[u8],
+    rm: Option<&mg_resman::ResMan>,
+) -> Result<Option<String>, String> {
+    if key.restype != ResType::MDL || data.first() != Some(&0) {
+        return Ok(None);
+    }
+    if !mg_mdl::is_binary(data) {
+        return Err(format!("Cannot write {key} as text. The compiled header is incomplete."));
+    }
     // (A body part bound to its skeleton: its bones named from it.)
     let skeleton = |n: &str| rm?.get_named(n, ResType::MDL).ok().map(|d| d.into_owned());
-    (key.restype == ResType::MDL).then(|| mg_mdl::decompile_with(data, &skeleton).ok()).flatten()
+    mg_mdl::decompile_with(data, &skeleton)
+        .map(Some)
+        .map_err(|e| format!("Cannot write {key} as text: {e}"))
 }
 
 /// Draws a [`Plain`] view, scrolling, its rows or lines in sight alone
@@ -2581,7 +2698,7 @@ pub(crate) fn resource_ui(app: &mut Moonglow, ui: &mut Ui, key: ResKey, layer: O
     let viewed = match app.viewed.get(&at) {
         Some(v) => v.clone(),
         None => match Viewed::load(game, key, layer) {
-            Some(mut v) => {
+            Ok(mut v) => {
                 // (A picture decoded off the frame, a PLT from the game's
                 // palettes; a sound the game is silent on said, once: as
                 // the hak editor's Preview does, M5's W6.)
@@ -2597,11 +2714,8 @@ pub(crate) fn resource_ui(app: &mut Moonglow, ui: &mut Ui, key: ResKey, layer: O
                 app.viewed.insert(at, v.clone());
                 v
             }
-            None => {
-                match layer {
-                    Some(layer) => ui.label(format!("{layer} has no {key} now.")),
-                    None => ui.label(format!("{key} is not in the load order.")),
-                };
+            Err(e) => {
+                ui.label(e);
                 return;
             }
         },
@@ -2648,14 +2762,8 @@ pub(crate) fn resource_ui(app: &mut Moonglow, ui: &mut Ui, key: ResKey, layer: O
             app.actions.push(Action::OpenTab(tab));
         }
     }
-    if save
-        && let Some(path) =
-            app.dialogs.save_file(FileKind::Any, Some(&PathBuf::from(key.to_string())))
-    {
-        match mg_module::write_replacing(&path, &viewed.data) {
-            Ok(()) => app.log.info(format!("Saved {key} to {}", path.display())),
-            Err(e) => app.log.error(format!("Could not write {}: {e}", path.display())),
-        }
+    if save {
+        save_bytes(app, key, &viewed.data);
     }
     if let Content::TwoDa(l) = &viewed.content {
         let tab = match layer {
@@ -3103,7 +3211,7 @@ mod tests {
         let dir = mg_testkit::scratch_dir("ui-export-late-arrival");
         let key = ResKey::parse("tower", ResType::MDL).unwrap();
         let row = Row { key, source: Some(0), layer: "top".into(), over: None };
-        let files = plan_export(&dir, vec![row]).unwrap();
+        let files = plan_export(&dir, vec![row], &crate::jobs::Progress::default()).unwrap();
         let path = dir.join("tower.mdl");
         std::fs::write(&path, b"mine").unwrap();
         assert!(files[0].write(b"other").is_err());
@@ -3119,12 +3227,12 @@ mod tests {
         std::os::unix::fs::symlink(&outside, dir.join("hak_low")).unwrap();
         let key = ResKey::parse("tower", ResType::MDL).unwrap();
         let row = Row { key, source: Some(1), layer: "hak:low".into(), over: Some("top".into()) };
-        assert!(plan_export(&dir, vec![row]).is_err());
+        assert!(plan_export(&dir, vec![row], &crate::jobs::Progress::default()).is_err());
 
         let path = dir.join("tower.mdl");
         std::fs::write(&path, b"original").unwrap();
         let row = Row { key, source: Some(0), layer: "top".into(), over: None };
-        let files = plan_export(&dir, vec![row]).unwrap();
+        let files = plan_export(&dir, vec![row], &crate::jobs::Progress::default()).unwrap();
         let other = outside.join("other.mdl");
         std::fs::write(&other, b"unrelated").unwrap();
         std::os::unix::fs::symlink(&other, path.with_added_extension("moonglow-tmp")).unwrap();
