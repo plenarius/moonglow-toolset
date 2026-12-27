@@ -52,14 +52,14 @@ fn bare((min, max): (Vec3, Vec3)) -> bool {
     !across.is_finite() || across.min_element() < 0.0 || (across.length() < BARE && across.z < FLAT)
 }
 
-/// An emitter new to the view is run ahead this far, in steps this long,
-/// so that it shows as it does once going: a wide mist lets out a few
-/// slow particles a second that live a quarter of a minute, and showed
-/// next to nothing for as long after every change to the area.
-const PARTICLES_AHEAD: f32 = 20.0;
-const PARTICLES_AHEAD_STEP: f32 = 0.25;
+/// Start a new emitter in full flow. A mist with long-lived particles
+/// would otherwise take a quarter of a minute to fill after every edit.
+fn warmup(new: bool) -> impl Iterator<Item = f32> {
+    const STEP: f32 = 0.25;
+    std::iter::repeat_n(STEP, if new { (20.0 / STEP) as usize } else { 0 })
+}
 
-/// And how many tiles' (the nearest the view).
+/// Simulate emitters on this many tiles nearest the view.
 const MAX_PARTICLE_TILES: usize = 128;
 
 /// Of `places` (each an index and where it is), the indices of the `most`
@@ -502,21 +502,18 @@ impl<T> Looks<T> {
     }
 }
 
+fn emitted_chunks(model: &Model) -> impl Iterator<Item = &str> {
+    model.nodes.iter().filter_map(|n| match &n.kind {
+        mg_mdl::NodeKind::Emitter(e) => e.chunk.as_deref(),
+        _ => None,
+    })
+}
+
 /// The chunk models (`chunkname`) the emitters of `of` name, lower case.
 fn chunk_names<'a>(
     of: impl Iterator<Item = &'a Arc<GpuModel>>,
 ) -> std::collections::HashSet<String> {
-    let mut names = std::collections::HashSet::new();
-    for gm in of {
-        for n in &gm.model.nodes {
-            if let mg_mdl::NodeKind::Emitter(e) = &n.kind
-                && let Some(c) = &e.chunk
-            {
-                names.insert(c.to_ascii_lowercase());
-            }
-        }
-    }
-    names
+    of.flat_map(|gm| emitted_chunks(&gm.model)).map(str::to_ascii_lowercase).collect()
 }
 
 /// The models an area names that could not be loaded, each once, in
@@ -724,15 +721,17 @@ pub struct SceneCounts {
     pub tiles_remade: usize,
     /// The particles: the tiles' nodes looked at for an emitter, the
     /// steps of the walk for the tiles' source flames (a tile, or a slot
-    /// of one), and the animation nodes copied for the tiles' emitters
-    /// (with their names' and keys' bytes).
+    /// of one).
     pub scan_nodes: usize,
     pub flame_steps: usize,
+    /// Animation nodes copied for the tiles' emitters, and their bytes.
+    /// Both are zero since tile layers started borrowing tracks.
     pub keys_cloned: usize,
     pub key_bytes: usize,
-    /// The particles alive in the simulations moved on, and the quads
-    /// written for them.
+    /// Live particles, excluding copies kept for chunk motion after a restart.
     pub particles: usize,
+    /// Historical work estimate in groups of four vertices per batch.
+    /// Each drawn particle quad uses six vertices.
     pub quads: usize,
 }
 
@@ -1772,7 +1771,28 @@ impl AreaScene {
         dt: f32,
         camera: Mat4,
     ) -> (Vec<mg_render::particles::ParticleBatch>, Vec<Instance>) {
-        self.particles_with(area, view, Some(live), sims, dt, camera)
+        self.particles_live_restarting(area, view, live, sims, dt, camera, &[])
+    }
+
+    /// Like [`Self::particles_live`], starting the placed objects in `restart`
+    /// with no visible particles on this draw, even for a positive `dt`.
+    /// Keep `sims` and omit the keys on the next draw to grow from here
+    /// without the usual 20-second warmup. Keys not simulated this draw
+    /// have no effect. The current pose and animation time are still
+    /// sampled, so a trail starts here and a burst on this draw is skipped.
+    /// Chunk models, attached effects and animations keep playing as usual.
+    #[allow(clippy::too_many_arguments)]
+    pub fn particles_live_restarting(
+        &self,
+        area: &AreaModel,
+        view: &View,
+        live: &Live,
+        sims: &mut HashMap<SimKey, mg_render::particles::Particles>,
+        dt: f32,
+        camera: Mat4,
+        restart: &[ObjectKey],
+    ) -> (Vec<mg_render::particles::ParticleBatch>, Vec<Instance>) {
+        self.particles_with(area, view, Some(live), sims, dt, camera, restart)
     }
 
     /// [`AreaScene::particles`], and the models their chunk emitters
@@ -1786,9 +1806,10 @@ impl AreaScene {
         dt: f32,
         camera: Mat4,
     ) -> (Vec<mg_render::particles::ParticleBatch>, Vec<Instance>) {
-        self.particles_with(area, view, None, sims, dt, camera)
+        self.particles_with(area, view, None, sims, dt, camera, &[])
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn particles_with(
         &self,
         area: &AreaModel,
@@ -1797,6 +1818,7 @@ impl AreaScene {
         sims: &mut HashMap<SimKey, mg_render::particles::Particles>,
         dt: f32,
         camera: Mat4,
+        restart: &[ObjectKey],
     ) -> (Vec<mg_render::particles::ParticleBatch>, Vec<Instance>) {
         let mut out = Vec::new();
         let mut chunks = Vec::new();
@@ -1841,6 +1863,7 @@ impl AreaScene {
             let name = o.preview.as_ref().map_or("an object", |p| p.base.model.as_str());
             let transform = o.model_transform();
             let place = object_place(o);
+            let restarting = o.key.is_some_and(|k| restart.contains(&k));
             let now = live_now(o, shown, live);
             let player = o.key.and_then(|k| live?.player(k));
             let (animation, time) = match &now {
@@ -1873,20 +1896,21 @@ impl AreaScene {
                         mg_render::particles::Particles::new_seeded(model, seed)
                     });
                     sim.ground = o.position.z;
-                    if new {
-                        // Warm up a steady fountain at a fixed pose. Only
-                        // the visible update consumes a loop's first step.
-                        let mut ahead = 0.0;
-                        while ahead < PARTICLES_AHEAD {
-                            sim.update(model, playing, t, PARTICLES_AHEAD_STEP, pose, at);
-                            ahead += PARTICLES_AHEAD_STEP;
-                        }
+                    // On a restart only a model throwing chunks needs the
+                    // warmup. The update after it consumes a loop's first step.
+                    let warm = new && (!restarting || emitted_chunks(model).next().is_some());
+                    for step in warmup(warm) {
+                        sim.update(model, playing, t, step, pose, at);
                     }
                     match player.and_then(|p| p.loop_step()).filter(|_| e.held_at.is_none()) {
                         Some(s) => sim.update_looping(model, playing, t, dt, pose, at, s),
                         None => sim.update(model, playing, t, dt, pose, at),
                     }
-                    batches.extend(sim.batches(model, playing, t, pose, at, camera));
+                    if restarting {
+                        sim.clear_non_chunk_particles();
+                    } else {
+                        batches.extend(sim.batches(model, playing, t, pose, at, camera));
+                    }
                     thrown.extend(
                         sim.chunks(model, playing, t, pose, at).into_iter().filter_map(chunk),
                     );
@@ -1937,9 +1961,8 @@ impl AreaScene {
         // loops switched on in Tile Properties, day or night). Those
         // nearest the view: past [`MAX_PARTICLE_TILES`] the far ones go
         // without (it was the first listed, wherever the camera was).
-        // (Counted, [`SceneCounts`]: the nodes looked at, the flames'
-        // walk and the keys copied.)
-        let (mut scan_nodes, mut flame_steps, mut keys_cloned, mut key_bytes) = (0, 0, 0, 0);
+        // [`SceneCounts`] counts the nodes looked at and steps of the flame walk.
+        let (mut scan_nodes, mut flame_steps) = (0, 0);
         // (Which tiles emit and which burn a flame, looked for again only
         // where the tiles or their models changed: [`KeptEmitters`].)
         let mut kept = self.kept_emitters.borrow_mut();
@@ -1984,32 +2007,6 @@ impl AreaScene {
             let transform = tile.transform();
             let drawn = mg_render::guard::guarded(name, || {
                 let (layers, pose) = tile_pose(&mut tile_poses, tile, loaded, view);
-                // One animation of the emitters' keys, the later layer's
-                // first (the one that has its say).
-                let keys = (!layers.is_empty()).then(|| Animation {
-                    length: layers.iter().map(|(a, _)| a.length).fold(0.0, f32::max),
-                    nodes: layers
-                        .iter()
-                        .rev()
-                        .flat_map(|(a, _)| a.nodes.iter())
-                        .filter(|n| {
-                            model
-                                .nodes
-                                .iter()
-                                .any(|m| emits(m) && m.name.eq_ignore_ascii_case(&n.name))
-                        })
-                        .cloned()
-                        .collect(),
-                    ..Animation::default()
-                });
-                for n in keys.iter().flat_map(|k| &k.nodes) {
-                    keys_cloned += 1;
-                    key_bytes += std::mem::size_of_val(n) + n.name.len();
-                    for c in &n.controllers {
-                        key_bytes += std::mem::size_of_val(c) + c.name.len();
-                        key_bytes += 4 * (c.times.len() + c.values.len());
-                    }
-                }
                 let new = !sims.contains_key(&key);
                 // (Each its own random numbers, by its number: emitters of
                 // one model side by side are no copies of one another.)
@@ -2017,19 +2014,18 @@ impl AreaScene {
                     mg_render::particles::Particles::new_seeded(model, key.seed())
                 });
                 sim.ground = transform.w_axis.z;
-                // (Run ahead as an object's: a forge's fire was dark for
-                // its first seconds.)
-                if new {
-                    let mut ahead = 0.0;
-                    while ahead < PARTICLES_AHEAD {
-                        let step = PARTICLES_AHEAD_STEP;
-                        sim.update(model, keys.as_ref(), view.time, step, &pose, transform);
-                        ahead += step;
-                    }
-                }
-                sim.update(model, keys.as_ref(), view.time, dt, &pose, transform);
-                let thrown = sim.chunks(model, keys.as_ref(), view.time, &pose, transform);
-                (sim.batches(model, keys.as_ref(), view.time, &pose, transform, camera), thrown)
+                // Resolve each emitter against the original layers. Flattening
+                // their nodes loses the parents that distinguish two emitters
+                // with the same name. Warm up a new simulation at this pose.
+                sim.step_layers(
+                    model,
+                    layers.iter().map(|&(a, _)| a),
+                    view.time,
+                    warmup(new).chain([dt]),
+                    &pose,
+                    transform,
+                    camera,
+                )
             });
             match drawn {
                 Some((batches, thrown)) => {
@@ -2130,8 +2126,8 @@ impl AreaScene {
         self.counts.set(SceneCounts {
             scan_nodes,
             flame_steps,
-            keys_cloned,
-            key_bytes,
+            keys_cloned: 0,
+            key_bytes: 0,
             particles: sims.values().map(mg_render::particles::Particles::count).sum(),
             quads: out.iter().map(|b| b.vertices.len() / 4).sum(),
             ..self.counts.get()
