@@ -1,5 +1,13 @@
 # Update log
 
+## 2026-12-28
+
+* Updated [nasher project precision](manual/03-modules.md#compiled-scripts-locks-and-precision)
+  and [JSON merges](manual/03-modules.md#results-and-conflicts) for nasher 1.2.3.
+  The [format notes](research/notes_nasher.md) cover older projects and
+  exact Double readback.
+* **Update** (Layonara's fork): Upstream Moonglow 5.43.0 merged in, the version `5.43.0-layonara.1` (`Cargo.toml`). `Cargo.lock` is upstream's with the fork's crates added.
+
 ## 2026-12-27
 
 * **Update** (Layonara's fork): Upstream Moonglow 5.42.0 merged in, the version `5.42.0-layonara.1` (`Cargo.toml`). `Cargo.lock` is upstream's with the fork's crates added.
