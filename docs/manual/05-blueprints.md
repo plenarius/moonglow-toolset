@@ -3,7 +3,7 @@ type: Manual Page
 title: Blueprints
 description: Use the palette, Appearance Gallery, wizards, and editors to work with blueprints and placed instances.
 tags: [manual, blueprints, palettes]
-generated: { by: codex/gpt-6.3-astra, at: 2026-12-25T06:39:49Z }
+generated: { by: codex/gpt-6.3-astra, at: 2026-12-29T00:20:19Z }
 status: stable
 stale_after: 2027-03-13T00:00:00Z
 sources:
@@ -13,6 +13,7 @@ sources:
   - { id: material-previews, resource: crates/mg-ui/src/preview_values/views.rs }
   - { id: model-view, resource: crates/mg-ui/src/model_view.rs }
   - { id: creature, resource: crates/mg-ui/src/blueprint/creature.rs }
+  - { id: creature-wizard, resource: crates/mg-ui/src/creature_wizard.rs }
   - { id: parts, resource: crates/mg-ui/src/blueprint/part_gallery.rs }
   - { id: delete, resource: crates/mg-ui/src/palette_delete.rs }
   - { id: references, resource: crates/mg-ui/src/references.rs }
@@ -23,6 +24,10 @@ sources:
   - { id: shader-values, resource: crates/mg-render/src/game.rs }
   - { id: comments, resource: crates/mg-edit/src/comments.rs }
   - { id: inventory, resource: "crates/mg-ui/src/blueprint/inventory.rs, item_list" }
+  - { id: item-cost, resource: "crates/mg-rules/src/items.rs, GameData::item_cost" }
+  - { id: gear, resource: "crates/mg-rules/src/challenge.rs, GameData::gear_value" }
+verified:
+  - { by: codex/gpt-6.3-astra, at: 2026-12-29T00:22:50Z }
 ---
 
 # Blueprints
@@ -1579,7 +1584,9 @@ Aurora does on OK), with Aurora's calculation for the rating:
   d12.
 - The speed is the creature's **Movement rate** (Statistics page), or the
   appearance's speed if it is **Default**.
-- The value of each item that the creature wears is added.
+- Equipment counts toward the rating. For **Cast Spell**, the rating
+  uses the full value even if the item has run out of charges. The
+  item's **Total cost** uses the charges left.
 
 When Aurora's Creature Properties opens, it gives a creature at least one base
 hit point for each level (a level 30 wizard with 20 gets 30), and the rating
@@ -1815,6 +1822,8 @@ game will not read them. The game chooses a domain or school left **Not set**.
     module's own among them, as in Aurora. A race with none of the gender, such
     as a monster's, lists those of no gender.
   - **All portraits** offers every creature's portrait.
+  - **Find a portrait** searches the portraits that the wizard offers.
+    The search keeps your selection, even if no portraits match.
   - Its categories are the custom palette's. There are no Familiars or Summoned
     Monsters, as in Aurora.
   - Its Name page takes a ResRef and Tag of your own.
@@ -1824,6 +1833,15 @@ game will not read them. The game chooses a domain or school left **Not set**.
     with the chosen portrait large at the right.
   - It opens at the object's portrait. The portraits are in rows that fill a
     scrolling well, with the spare space between them.
+  - **Find a portrait** narrows the list here and in the **Creature Wizard**.
+    Type part of a name, such as `hu_m` or `po_hu_m`, or a row number from
+    `portraits.2da`. The search ignores case. To see the ResRef and row
+    number, move the pointer over a portrait.
+  - Press **Ctrl+F** in the portrait grid to search. **Down** or **Enter**
+    selects the first match. With the field empty, either key returns to
+    the grid and keeps your choice.
+  - To clear the search, click the × or press **Esc** in the field.
+    Press **Esc** again to cancel the dialog.
   - Click, or use the arrow keys, Home, End, Page Up, or Page Down, to choose.
   - **OK** (or Enter, or a double-click) takes it. **Cancel**, Esc, or the close
     button leaves the portrait as it was.
@@ -1884,9 +1902,16 @@ An item's editor has these pages:
     property's choices. **Enter** or a double-click adds the selected choice.
 - Variables, Visuals, Description, and Comments.
 
-Moonglow calculates the cost again with every change, as the game does. A stack
-can be larger than the base item's limit (Aurora stops at the limit, and the
-game keeps the stack whole). Charges go up to 250, the most the game reads.
+Moonglow recalculates **Total cost** with every change. For a **Cast Spell**
+property that spends charges, the game values 50 charges at full price.
+At zero charges, that spell adds nothing to the cost. Single-use spells,
+spells that spend zero charges, and spells with daily or unlimited uses
+keep their value. **Total cost** shows the calculated amount before the
+game applies its 1 gp minimum to ordinary identified items.
+
+Charges go up to 250, the most the game reads. A stack can be larger than
+the base item's limit (Aurora stops at the limit, and the game keeps the
+stack whole).
 
 An armor's part lists offer the rows of its parts_*.2da that have an `ACBONUS`,
 as in Aurora. Every part's list also offers **0 (none)** first, which the game's

@@ -46,7 +46,7 @@ use mg_preview::compose::{Composed, Pose, Swing};
 use mg_preview::play::{Heard, Mode, Play, Player, Then};
 use mg_preview::vfx;
 
-use crate::scene::Anchor;
+use crate::scene::{Anchor, ParticleSteps};
 
 /// A caller's key for an object of an area (a game client's: the
 /// server's object id), kept on the object ([`crate::AreaObject::key`])
@@ -128,11 +128,13 @@ pub(crate) struct Leftover {
     pub(crate) world: Mat4,
     pub(crate) animation: Option<String>,
     pub(crate) time: f32,
+    /// Final boundaries still to be taken by each view before stopping.
+    pub(crate) particle_steps: ParticleSteps,
     /// Seconds since its model went: it is let go after
     /// [`LEFTOVER_LONGEST`] whether or not its particles were drawn.
     pub(crate) age: f32,
-    /// Its particles all lived out (set as they are drawn).
-    pub(crate) done: std::sync::atomic::AtomicBool,
+    /// Stays with the model until all views let go of their particles.
+    pub(crate) simulations: mg_render::particles::SimulationGroup,
 }
 
 /// The longest a gone model's particles are kept to live out, seconds
@@ -197,6 +199,10 @@ pub(crate) struct EffectModel {
     /// Turned with the hook, not only placed at it.
     pub(crate) follow: bool,
     pub(crate) player: Player,
+    /// Only attached models opted into fixed particle sampling have a
+    /// second playback clock. The model and its lamps always use `player`.
+    pub(crate) particle_steps: ParticleSteps,
+    pub(crate) simulations: mg_render::particles::SimulationGroup,
     /// Played out, or removed without a `cessation`: drawn no more.
     pub(crate) gone: bool,
     /// Seconds a fired model has stood held after its `impact`
@@ -305,6 +311,58 @@ impl Live {
         self.effects.remove(&(None, effect)).is_some()
     }
 
+    /// Samples one attached effect's emitters at 30 Hz when enabled.
+    /// The effect's models, hooks and lights still follow every
+    /// [`AreaScene::step`](crate::AreaScene::step). Other applications,
+    /// including a replacement with the same keys, keep their own settings.
+    /// New applications use the ordinary frame interval.
+    ///
+    /// Call after [`AreaScene::apply_effect`](crate::AreaScene::apply_effect)
+    /// and before stepping. As usual, give
+    /// [`AreaScene::particles_live`](crate::AreaScene::particles_live) the
+    /// same elapsed seconds and keep its simulations between calls. Extra
+    /// camera draws with zero elapsed time consume no steps. A new view
+    /// opened that way starts at the current sample, without prewarming.
+    /// When the effect ends, a view with pending samples takes them on
+    /// its next positive draw before letting the particles expire.
+    ///
+    /// A single long step samples up to the last eight seconds, using
+    /// linear interpolation between known hook positions and the latest
+    /// orientation. Between samples, particles in the model's space
+    /// follow the current hook. A moving emitter's trail in world space
+    /// can lag the hook until the next sample. A view that skips draws
+    /// can only recover recent samples. Keep drawing each view for
+    /// continuous playback.
+    ///
+    /// Returns false for an absent attachment or one already being
+    /// removed. Repeating the same setting leaves the clock undisturbed.
+    ///
+    /// ```
+    /// # use mg_area::{AreaModel, AreaScene, EffectDuration, EffectError, EffectKey, Live, ObjectKey};
+    /// # fn attach(scene: &mut AreaScene, gpu: &mg_render::Gpu, game: &mg_rules::GameData,
+    /// #     area: &AreaModel, live: &mut Live, host: ObjectKey, effect: EffectKey, row: u32)
+    /// #     -> Result<(), EffectError> {
+    /// scene.apply_effect(gpu, game, area, live, host, effect, row, EffectDuration::Lasting)?;
+    /// assert!(live.set_effect_particle_step(host, effect, true));
+    /// # Ok(()) }
+    /// ```
+    pub fn set_effect_particle_step(
+        &mut self,
+        object: ObjectKey,
+        effect: EffectKey,
+        enabled: bool,
+    ) -> bool {
+        let Some(e) = self.effects.get_mut(&(Some(object), effect)).filter(|e| !e.removed) else {
+            return false;
+        };
+        for m in &mut e.models {
+            if m.composed.emits() {
+                m.particle_steps.set(enabled, &m.player);
+            }
+        }
+        true
+    }
+
     /// Removes effect `effect` from object `object`: each of its models
     /// that has a `cessation` plays it once and is gone, its particles
     /// living out by themselves ([`Live::leftovers`]); the others at once,
@@ -331,7 +389,7 @@ impl Live {
         e.removed = true;
         e.lamps.clear();
         for (n, mut m) in e.models.drain(..).enumerate() {
-            m.leave_particles(&mut self.leftovers, e.serial, (Some(object), effect, n));
+            m.leave_particles(&mut self.leftovers, e.serial, (Some(object), effect, n), 0.0);
         }
         true
     }
@@ -350,8 +408,9 @@ impl Live {
         }
         e.removed = true;
         for m in e.models.iter_mut().filter(|m| !m.gone) {
-            if m.composed.animation(Some(vfx::CESSATION)).is_some() {
+            if let Some(clip) = m.composed.animation(Some(vfx::CESSATION)) {
                 m.player.play(Play::new(vfx::CESSATION, Mode::Once(Then::Hold)));
+                m.particle_steps.change_to(&m.player, clip.length);
             } else {
                 m.gone = true;
             }

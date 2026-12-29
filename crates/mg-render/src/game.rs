@@ -161,6 +161,9 @@ pub(crate) enum Key {
     NumLights,
     LightPosition,
     LightColor,
+    LightAmbient,
+    LightDiffuse,
+    LightQuadraticAtten,
     /// The draw's lights' places in the frame's ([`mg_shader::LIGHT_INDEX`],
     /// which the programs read `lightPosition` and `lightColor` through).
     LightIndex,
@@ -261,6 +264,9 @@ pub(crate) fn key(name: &str) -> Key {
         "numLights" => NumLights,
         "lightPosition" => LightPosition,
         "lightColor" => LightColor,
+        "lightAmbient" => LightAmbient,
+        "lightDiffuse" => LightDiffuse,
+        "lightQuadraticAtten" => LightQuadraticAtten,
         mg_shader::LIGHT_INDEX => LightIndex,
         "lightAreaAmbient" => LightAreaAmbient,
         "lightAreaDiffuse" => LightAreaDiffuse,
@@ -452,11 +458,12 @@ pub(crate) struct FrameValues {
     pub(crate) size: (f32, f32),
     pub(crate) near: f32,
     pub(crate) far: f32,
-    /// Linear.
+    /// Linear with enhanced lighting, otherwise gamma.
     pub(crate) area_ambient: Vec3,
     pub(crate) area_diffuse: Vec3,
     /// View space, towards the light.
     pub(crate) area_direction: Vec3,
+    pub(crate) legacy_lighting: bool,
     pub(crate) max_intensity_inv: f32,
     pub(crate) falloff: f32,
     /// (enabled, start, end, 1 / (end - start)).
@@ -518,13 +525,14 @@ pub(crate) struct DrawValues<'a> {
     pub(crate) world: Mat4,
     /// Bind pose to pose, in the skin node's space; empty: not skinned.
     pub(crate) bones: &'a [[[f32; 4]; 4]],
-    /// Linear; diffuse's alpha the mesh's.
+    /// In the frame's color space. Diffuse alpha is the mesh's.
     pub(crate) ambient: [f32; 4],
     pub(crate) diffuse: [f32; 4],
     pub(crate) emissive: [f32; 4],
     /// Which texture slots have a texture.
     pub(crate) bound: [bool; 16],
     pub(crate) env_cube: bool,
+    pub(crate) no_env: bool,
     pub(crate) alpha_discard: f32,
     pub(crate) cutaway: bool,
     /// The frame's lights, each its view-space position (w 1) and its
@@ -672,11 +680,13 @@ fn value<'a>(
         }
         AlphaDiscard => Val::F(d.alpha_discard),
         EnvMapCube | TexEnvCubeBound => Val::I(i32::from(d.env_cube)),
-        TexEnvBound => Val::I(i32::from(!d.env_cube)),
+        TexEnvBound => Val::I(i32::from(!d.no_env && !d.env_cube)),
         TexNoiseBound => Val::I(1),
         NumLights => Val::I(d.light_index.len() as i32),
         LightPosition => Val::Lights(d.light_index, d.frame_lights, 0),
         LightColor => Val::Lights(d.light_index, d.frame_lights, 1),
+        // Legacy arrays are filled element by element in fill_member.
+        LightAmbient | LightDiffuse | LightQuadraticAtten => Val::Zero,
         LightIndex => Val::Places(d.light_index),
         LightAreaAmbient => Val::V(v3(f.area_ambient, 0.0)),
         LightAreaDiffuse => Val::V(v3(f.area_diffuse, 0.0)),
@@ -879,6 +889,31 @@ fn fill_member(
     mv: &mut Option<Mat4>,
     out: &mut [u8],
 ) {
+    if matches!(key, Key::LightAmbient | Key::LightDiffuse | Key::LightQuadraticAtten) {
+        if !f.legacy_lighting {
+            return;
+        }
+        // The older programs divide by 1 + q*d². Factor max_inv out of
+        // the denominator and into the color. A light contributes to
+        // exactly one of the two color arrays.
+        for (i, &light) in d.light_index.iter().take(m.count.unwrap_or(1) as usize).enumerate() {
+            let Some([_, [r, g, b, radius2]]) = d.frame_lights.get(light as usize).copied() else {
+                continue;
+            };
+            if radius2 == 0.0 || f.max_intensity_inv <= 0.0 {
+                continue;
+            }
+            let v = if matches!(key, Key::LightQuadraticAtten) {
+                Val::F(f.falloff / (f.max_intensity_inv * radius2.abs()))
+            } else if matches!(key, Key::LightAmbient) == (radius2 < 0.0) {
+                Val::V(v3(Vec3::new(r, g, b) / f.max_intensity_inv, 0.0))
+            } else {
+                continue;
+            };
+            put_one(out, m.offset + i as u32 * m.stride, m.ty, &v, 0);
+        }
+        return;
+    }
     let v = value(key, set, m.ty, f, d, mv);
     if matches!(v, Val::Zero) {
         return;
@@ -997,7 +1032,8 @@ pub fn part(m: &Member) -> Part {
         | MaterialDiffuse | MaterialEmissive | GlobalColor | TextureBound(_) | AlphaDiscard
         | EnvMapCube | TexEnvBound | TexEnvCubeBound | BlendMode | ParticleSoftness
         | KeyholeCanDissolve => Part::Draw,
-        NumLights | LightPosition | LightColor | LightIndex => Part::Lights,
+        NumLights | LightPosition | LightColor | LightIndex | LightAmbient | LightDiffuse
+        | LightQuadraticAtten => Part::Lights,
         Bones => Part::Bones,
         Param(name) if unfilled(&name) => Part::Frame,
         // (An MTR's parameter is one value, a float, a vector or an int:
@@ -1027,9 +1063,6 @@ fn unfilled(name: &str) -> bool {
             | "userinputMousePosition"
             | "playerInCutscene"
             | "cameraDialogState"
-            | "lightAmbient"
-            | "lightDiffuse"
-            | "lightQuadraticAtten"
             | "texFBColor"
             | "texFBDepth"
     ) || ["target", "scriptable", "keyhole", "windPointSource"].iter().any(|p| name.starts_with(p))
@@ -1469,6 +1502,8 @@ impl PipelineKey {
 #[derive(Debug)]
 pub(crate) struct GamePipeline {
     id: u32,
+    /// Upper bound for one more draw, including new lights and alignment.
+    max_draw_bytes: u64,
     /// Its key's content ([`PipelineKey::content`]): the order its draws
     /// are drawn in.
     content: u64,
@@ -1779,6 +1814,13 @@ struct Region {
 }
 
 impl Region {
+    /// Every occupied region gets at most one stride of padding in
+    /// GameShaders::upload. Charge for that only at its first use.
+    fn extend_by(&mut self, stride: u32) -> u64 {
+        self.stride = stride;
+        u64::from(stride) + if self.bytes.is_empty() { u64::from(stride.max(16)) } else { 0 }
+    }
+
     /// Start with the material's bytes. Only the per-draw fields will change.
     fn push_template(&mut self, template: &[u8]) -> (u32, &mut [u8]) {
         debug_assert_eq!(template.len(), self.stride as usize);
@@ -1918,6 +1960,10 @@ impl TemplateKey {
     }
 }
 
+/// Shader variants shared by views with the same compile-time options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct LightVariant(u32, bool);
+
 /// The game's programs, their pipelines and the frame's blocks.
 #[derive(Debug)]
 pub(crate) struct GameShaders {
@@ -1933,7 +1979,7 @@ pub(crate) struct GameShaders {
     /// ([`crate::Assets::source`]; 0, the one of all that give none):
     /// a key is assembled once a source, not each time it is looked for.
     /// Let go of with the source ([`GameShaders::forget_source`]).
-    by_source: HashMap<u64, HashMap<PipelineKey, Made>>,
+    by_source: HashMap<(u64, LightVariant), HashMap<PipelineKey, Made>>,
     worker: Option<WorkerLink>,
     /// Bumped as the programs are forgotten: what the worker made of the
     /// ones before is dropped.
@@ -1967,6 +2013,11 @@ pub(crate) struct GameShaders {
     /// draws' then the lights'): laid out in `data` as the frame is
     /// uploaded.
     regions: Vec<[Region; 4]>,
+    /// Bytes charged to the frame so far and the largest power-of-two
+    /// storage binding this device accepts for the whole buffer.
+    value_bytes: u64,
+    value_limit: u64,
+    pub(crate) storage_limited: bool,
     /// Each program pair's values' number ([`GamePipeline::values`]).
     value_ids: HashMap<ValuesKey, u32>,
     /// The places of the lights' values written this frame, by pipeline's
@@ -2704,6 +2755,7 @@ impl GameShaders {
             mapped_at_creation: false,
         });
         gpu.queue.write_buffer(&zero, 0, &[0; ZERO_SIZE as usize]);
+        let value_limit = gpu.storage_limit();
         GameShaders {
             // Keyholing and `NO_DISCARD` belong to the pipeline.
             preamble: Preamble { keyholing: false, ..Preamble::default() },
@@ -2723,15 +2775,18 @@ impl GameShaders {
             shared_bones: Fast::default(),
             bone_slices: 0,
             regions: Vec::new(),
+            value_bytes: 0,
+            value_limit,
+            storage_limited: false,
             value_ids: HashMap::new(),
             light_places: Vec::new(),
             templates: Fast::default(),
             set_on: HashMap::new(),
-            data: storage_buffer(gpu, "game draws' values", 1 << 16),
+            data: storage_buffer(gpu, "game draws' values", value_limit.min(1 << 16)),
             order: Vec::new(),
-            order_buffer: storage_buffer(gpu, "game draws' order", 1 << 12),
+            order_buffer: storage_buffer(gpu, "game draws' order", value_limit.min(1 << 12)),
             lights: Vec::new(),
-            light_table: storage_buffer(gpu, "game draws' lights", 1 << 12),
+            light_table: storage_buffer(gpu, "game draws' lights", value_limit.min(1 << 12)),
             frames: Blocks::new(gpu, "game frame blocks"),
             filled: Vec::new(),
             filled_base: 0,
@@ -2819,6 +2874,16 @@ impl GameShaders {
         self.forget_material_groups();
     }
 
+    pub(crate) fn set_lighting(&mut self, lighting: crate::Lighting) {
+        self.preamble.max_lights = lighting.max_lights as u32;
+        self.preamble.gamma_correction = lighting.enhanced;
+        self.preamble.fragment_lighting = lighting.enhanced;
+    }
+
+    pub(crate) fn light_variant(&self) -> LightVariant {
+        LightVariant(self.preamble.max_lights, self.preamble.gamma_correction)
+    }
+
     pub(crate) fn fail(&mut self, what: &str, why: String) {
         if !self.failures.iter().any(|(w, _)| w == what) {
             // (A warning: in the debug log, where Windows has no console.)
@@ -2841,7 +2906,7 @@ impl GameShaders {
         wait: bool,
     ) -> Ready {
         let ready = |p: &Option<Arc<GamePipeline>>| p.clone().map_or(Ready::No, Ready::Yes);
-        let source = assets.source().map_or(0, mg_resman::Identity::id);
+        let source = (assets.source().map_or(0, mg_resman::Identity::id), self.light_variant());
         // (Assembled before for this source: made, or being made; one
         // asked for ahead and dropped, failing, is asked for again.)
         if let Some(made) = self.by_source.get(&source).and_then(|m| m.get(key)) {
@@ -2901,7 +2966,9 @@ impl GameShaders {
     /// of): what its keys were assembled to, and the pipelines no other
     /// source's keys are.
     pub(crate) fn forget_source(&mut self, source: u64) {
-        if self.by_source.remove(&source).is_none() {
+        let before = self.by_source.len();
+        self.by_source.retain(|&(id, _), _| id != source);
+        if self.by_source.len() == before {
             return;
         }
         let used: std::collections::HashSet<&Made> =
@@ -2968,7 +3035,7 @@ impl GameShaders {
         }
         let made = Made::of(key, &vs, &fs);
         // (Kept as the source's: what it asks for ahead stays while it does.)
-        let source = assets.source().map_or(0, mg_resman::Identity::id);
+        let source = (assets.source().map_or(0, mg_resman::Identity::id), self.light_variant());
         self.by_source.entry(source).or_default().insert(key.clone(), made.clone());
         if self.pipelines.contains_key(&made) || self.pending.contains(&made) {
             return false;
@@ -3083,7 +3150,14 @@ impl GameShaders {
                         *next_values_id += 1;
                         *next_values_id
                     });
+                let max_draw_bytes = b
+                    .stages
+                    .iter()
+                    .flat_map(|s| s.draw.iter().chain(&s.lights))
+                    .map(|p| 2 * u64::from(p.size.max(16)))
+                    .sum();
                 Some(Arc::new(GamePipeline {
+                    max_draw_bytes,
                     id: self.next_id,
                     content: key.key.content(),
                     values,
@@ -3113,6 +3187,8 @@ impl GameShaders {
 
     /// Starts a frame's blocks, with the frame's lights.
     pub(crate) fn begin(&mut self, lights: &[[[f32; 4]; 2]]) {
+        self.value_bytes = 0;
+        self.storage_limited = false;
         self.lights.clear();
         self.lights.push([[0.0; 4]; 2]);
         self.lights.extend_from_slice(lights);
@@ -3150,6 +3226,21 @@ impl GameShaders {
         }
     }
 
+    /// Large legacy light arrays can fit one draw easily and run
+    /// out of room in a crowded frame with many different light sets.
+    /// Leave further draws to the built-in shader with its compact list.
+    pub(crate) fn fits(&mut self, pipeline: &GamePipeline) -> bool {
+        if self.value_bytes + pipeline.max_draw_bytes <= self.value_limit {
+            return true;
+        }
+        self.storage_limited = true;
+        static NOTICE: std::sync::Once = std::sync::Once::new();
+        NOTICE.call_once(|| {
+            log::warn!("GPU storage limit reached. Some draws use Moonglow's shader.");
+        });
+        false
+    }
+
     /// Writes a draw's values (and its pipeline's frame blocks, the first
     /// time the frame draws with it); the draw to make of it.
     pub(crate) fn push<'a>(
@@ -3177,7 +3268,7 @@ impl GameShaders {
         for (stage, plan) in pipeline.stages.iter().enumerate() {
             if let Some(p) = &plan.draw {
                 let r = &mut self.regions[at][stage];
-                r.stride = p.size;
+                self.value_bytes += r.extend_by(p.size);
                 let (at, out) = if p.material.is_empty() {
                     // Transforms and other per-draw fields alone.
                     r.take()
@@ -3201,7 +3292,7 @@ impl GameShaders {
                     Some(&place) if place != u32::MAX => place,
                     _ => {
                         let r = &mut self.regions[at][LIGHTS_REGION + stage];
-                        r.stride = p.size;
+                        self.value_bytes += r.extend_by(p.size);
                         let (place, out) = r.take();
                         fill(p, f, d, out);
                         if known.len() <= set {
@@ -3301,6 +3392,7 @@ impl GameShaders {
             r.base = (at / stride) as u32;
             end = at + r.bytes.len() as u64;
         }
+        debug_assert!(end <= self.value_bytes && self.value_bytes <= self.value_limit);
         if self.data.size() < end.max(16) {
             self.data = storage_buffer(gpu, "game draws' values", end.next_power_of_two());
             self.storage_gen += 1;
@@ -3970,6 +4062,7 @@ mod tests {
         let mut r = super::Region { stride: 4, ..Default::default() };
         let template = [7, 2, 3, 4];
         for index in 0..4 {
+            assert_eq!(r.extend_by(4), if index == 0 { 20 } else { 4 });
             let (at, bytes) = r.push_template(&template);
             assert_eq!(at, index);
             assert_eq!(bytes, &template);
@@ -3980,6 +4073,7 @@ mod tests {
         assert_eq!(zero, &[0; 4]);
         assert_eq!(r.bytes, [0, 2, 3, 4, 1, 2, 3, 4, 2, 2, 3, 4, 3, 2, 3, 4, 0, 0, 0, 0]);
         r.bytes.clear();
+        assert_eq!(r.extend_by(4), 20);
         let (at, fresh) = r.push_template(&template);
         assert_eq!(at, 0);
         assert_eq!(fresh, &template);

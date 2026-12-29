@@ -27,7 +27,7 @@ use crate::live::{Drawn, EffectKey, Live, Notice, ObjectKey};
 mod effects;
 use crate::walk::Walkmesh;
 use crate::{AreaModel, AreaObject, AreaTile, Lighting, ObjectKind, TILE_SIZE};
-pub(crate) use effects::Anchor;
+pub(crate) use effects::{Anchor, ParticleSteps};
 pub use effects::{EffectError, Projectile, placed_models};
 
 /// How many objects' particles are simulated in a frame at most (an area
@@ -1761,7 +1761,9 @@ impl AreaScene {
     /// [`AreaScene::particles_and_chunks`] of the objects as [`Live`] has
     /// them: a keyed object's emitters follow what it plays and its time
     /// ([`AreaScene::step`]). Every keyed object's simulations, added or
-    /// not, are kept by its key ([`SimKey`]).
+    /// not, are kept by its key ([`SimKey`]). An attachment selected by
+    /// [`Live::set_effect_particle_step`] takes its completed samples on
+    /// each positive draw. A second view can keep its own `sims`.
     pub fn particles_live(
         &self,
         area: &AreaModel,
@@ -2167,6 +2169,40 @@ impl AreaScene {
     /// scene.
     pub fn scene_live(&self, area: &AreaModel, view: &View, live: &Live) -> Scene {
         self.scene_with(area, view, &[], Some(live))
+    }
+
+    /// [`scene`](Self::scene), or [`scene_live`](Self::scene_live) with
+    /// `live`, with grass controls for this picture alone. [`View::grass`]
+    /// still determines whether grass is drawn and supplies the camera.
+    /// Send the current movers each frame. Omit departed actors, or use
+    /// an empty slice to leave only the wind.
+    ///
+    /// ```
+    /// # use mg_area::{AreaModel, AreaScene, GrassMover, GrassOptions, Live, View};
+    /// # fn draw(loaded: &AreaScene, area: &AreaModel, view: &View, live: &Live,
+    /// #         feet: glam::Vec3, creature_index: u32) -> mg_render::Scene {
+    /// let movers = [GrassMover { position: feet, radius: 0.85 }];
+    /// let grass = GrassOptions { movers: &movers, distance: Some(30.0), soft_edge: 4.0 };
+    /// let mut scene = loaded.scene_with_grass(area, view, Some(live), grass);
+    /// // Each part of an area object carries its index in area.objects.
+    /// for part in scene.instances.iter_mut().filter(|i| i.object == Some(creature_index)) {
+    ///     part.suppress_reflections = true;
+    /// }
+    /// # scene
+    /// # }
+    /// ```
+    pub fn scene_with_grass(
+        &self,
+        area: &AreaModel,
+        view: &View,
+        live: Option<&Live>,
+        options: crate::GrassOptions<'_>,
+    ) -> Scene {
+        let mut scene = self.scene_with(area, view, &[], live);
+        if let Some(sight) = view.grass {
+            options.apply(&mut scene.instances, sight.eye);
+        }
+        scene
     }
 
     /// The authored length, in seconds, of the animation `name` as the
@@ -2604,6 +2640,7 @@ impl AreaScene {
         Scene {
             instances,
             lights,
+            lighting: None,
             area: light,
             fog,
             background,
@@ -2928,10 +2965,10 @@ pub fn fog(l: &Lighting, night: bool) -> Fog {
 /// from the player (its fog uniforms read back in `client_render.rs`'s
 /// `fog_uniforms_match_the_client` and `night_fog::fog_start_follows_the_camera`):
 /// always on, by day and at night, ending at `FogClipDist` and starting
-/// `FogAmount` metres nearer than 30 m less the camera's distance short
-/// of 20 m (so a camera zoomed in to 5.5 m with an amount of 12 has it
-/// start 3.5 m off, and past 30 it starts behind the camera), at most
-/// 1 m before its end; its colour as stored (gamma space).
+/// The fog starts at the camera distance plus 10 m minus `FogAmount`,
+/// capped at one meter before its end. With an amount of 12, the start
+/// moves from 18 m to 3.5 m as the camera moves from 20 m to 5.5 m.
+/// A negative start is behind the camera. The color is in gamma space.
 ///
 /// `camera` is the distance as the client keeps it: a script's
 /// `SetCameraFacing` distance (what the readings were taken against), not
@@ -3357,7 +3394,9 @@ mod tests {
             (12, 22.0, 8.0, 6.0, 22.0),
             (12, 22.0, 12.0, 10.0, 22.0),
             (12, 22.0, 20.0, 18.0, 22.0),
+            (12, 45.0, 5.5, 3.5, 45.0),
             (12, 45.0, 8.0, 6.0, 45.0),
+            (12, 45.0, 20.0, 18.0, 45.0),
             // Past the clip, at most a metre before it.
             (12, 22.0, 25.0, 21.0, 22.0),
             (0, 45.0, 5.5, 15.5, 45.0),
@@ -3395,6 +3434,8 @@ mod tests {
                 let what = format!("amount {amount}, clip {clip}, camera {camera}");
                 assert!((f.start - start).abs() < 0.01 && f.end == end, "{what}: {f:?}");
                 assert_eq!(f.color, Vec3::new(0x20 as f32, 0x30 as f32, 0x40 as f32) / 255.0);
+                let sky = Lighting { sky_box: 1, ..l };
+                assert_eq!(fog_from(&sky, night, camera), f, "{what} with a skybox");
             }
         }
         // `fog` is the fog for the camera as a player enters.

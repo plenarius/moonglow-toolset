@@ -55,15 +55,14 @@
 //! Measured in the client (`client_render.rs`, `particles_look`): the
 //! gravity, bouncing, tinting, and that the three-stop values (`colorMid`,
 //! `alphaMid`, `sizeMid`, `percentStart`/`Mid`/`End`) change nothing the
-//! client draws, so they are not used; nor does `twosidedtex` (both sides
-//! of aligned particles show), but on a `Billboard_to_Local_Z` emitter,
-//! whose particles show only their front without it
-//! (`local_z_particles_lie_as_the_client_lays_them`). The drag and Bezier details and the
-//! lightning shape are guesses from the wiki's descriptions; wind
-//! (`affectedByWind`), `splat`, `deadspace`, `inheritvel` and
-//! `inherit_part` are not simulated.
+//! client draws, so they are not used. `twosidedtex` shows the backs of
+//! `Billboard_to_World_Z` and `Billboard_to_Local_Z` particles. Upright
+//! `Aligned_to_World_Z` particles turn to the eye. The drag and Bezier
+//! details and the lightning shape are guesses from the wiki's descriptions.
+//! Wind (`affectedByWind`), `splat`, `deadspace`, `inheritvel` and `inherit_part`
+//! are not simulated.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use glam::{Mat4, Quat, Vec2, Vec3};
 use mg_mdl::{AnimNode, Animation, Model, NodeKind};
@@ -381,13 +380,51 @@ struct RestartedSprites {
     rng: Rng,
 }
 
+/// One cursor per simulation. A loop step describes the animation's
+/// travel for detonations. A sample numbers a whole particle update.
+#[derive(Debug, Clone)]
+enum LastStep {
+    Ordinary,
+    Loop(u64),
+    Sample(Box<Sample>),
+}
+
+/// The pose and the keyed emitter parameters can be sampled again from
+/// these coordinates, even after the clock has dropped the sample.
+#[derive(Debug, Clone, Default)]
+struct Sample {
+    number: u64,
+    animation: Option<String>,
+    time: f32,
+}
+
+/// The simulations of one model across views. A view can drop its
+/// particles without ending another view's trail.
+#[derive(Debug, Default)]
+pub struct SimulationGroup(OnceLock<Arc<()>>);
+
+impl SimulationGroup {
+    /// A new independent [seeded simulation](Particles::new_seeded) in this group.
+    pub fn seeded(&self, model: &Model, seed: u64) -> Particles {
+        let mut sim = Particles::new_seeded(model, seed);
+        sim.group = Some(self.0.get_or_init(Arc::default).clone());
+        sim
+    }
+
+    /// No view still holds a simulation or a clone of one.
+    pub fn is_empty(&self) -> bool {
+        self.0.get().is_none_or(|owner| Arc::strong_count(owner) == 1)
+    }
+}
+
 /// The particles of one model instance.
 #[derive(Debug, Clone)]
 pub struct Particles {
     emitters: Vec<EmitterSim>,
     rng: Rng,
     restarted: Option<Box<RestartedSprites>>,
-    last_loop_step: Option<u64>,
+    last_step: LastStep,
+    group: Option<Arc<()>>,
     /// The height `bounce` particles bounce at (world space): the ground
     /// under the object; 0 unless set.
     pub ground: f32,
@@ -680,7 +717,8 @@ impl Particles {
             emitters,
             rng,
             restarted: None,
-            last_loop_step: None,
+            last_step: LastStep::Ordinary,
+            group: None,
             ground: 0.0,
             stopped: false,
         }
@@ -759,6 +797,54 @@ impl Particles {
         transform: Mat4,
     ) {
         self.update_with_beam(model, anim, time, dt, pose, transform, None);
+    }
+
+    /// Number of the last [`Self::update_sampled`] since an ordinary update.
+    /// Reading a simulation for another camera leaves its cursor alone.
+    pub fn last_sample(&self) -> Option<u64> {
+        match &self.last_step {
+            LastStep::Sample(s) => Some(s.number),
+            _ => None,
+        }
+    }
+
+    /// Animation name and time supplied at [`Self::last_sample`]. For a
+    /// paused simulation, draw with the pose and emitter keys from here
+    /// and the current placement of the model.
+    pub fn last_sample_playback(&self) -> Option<(Option<&str>, f32)> {
+        match &self.last_step {
+            LastStep::Sample(s) => Some((s.animation.as_deref(), s.time)),
+            _ => None,
+        }
+    }
+
+    /// As [`Self::update`], remembering which sample of an external clock
+    /// this simulation reached. The caller selects the samples to advance.
+    /// Use [`Self::last_sample_playback`] to pose the model for another
+    /// camera without advancing it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_sampled(
+        &mut self,
+        model: &Model,
+        anim: Option<&Animation>,
+        time: f32,
+        dt: f32,
+        pose: &[Mat4],
+        transform: Mat4,
+        number: u64,
+    ) {
+        let mut sample = match std::mem::replace(&mut self.last_step, LastStep::Ordinary) {
+            LastStep::Sample(s) => s,
+            _ => Box::<Sample>::default(),
+        };
+        let name = anim.map(|a| a.name.as_str());
+        if sample.animation.as_deref() != name {
+            sample.animation = name.map(str::to_owned);
+        }
+        sample.number = number;
+        sample.time = time;
+        self.update(model, anim, time, dt, pose, transform);
+        self.last_step = LastStep::Sample(sample);
     }
 
     /// As [`Self::update`], with optional world-space endpoints for a beam.
@@ -843,11 +929,13 @@ impl Particles {
         step: Option<(u64, f32, Option<f32>)>,
     ) {
         let (loop_travel, start) = match step {
-            Some((n, _, _)) if self.last_loop_step == Some(n) => (Some(0.0), None),
+            Some((n, _, _)) if matches!(self.last_step, LastStep::Loop(last) if last == n) => {
+                (Some(0.0), None)
+            }
             Some((_, seconds, start)) => (Some(seconds), start),
             None => (None, None),
         };
-        self.last_loop_step = step.map(|(n, ..)| n);
+        self.last_step = step.map_or(LastStep::Ordinary, |(n, ..)| LastStep::Loop(n));
         let start = start.zip(frame.clock).map(|(t, a)| crate::anim::time_in(a, t));
         let dt = dt.clamp(0.0, 0.25);
         let t = frame.time;
@@ -1282,7 +1370,14 @@ impl Particles {
                         }
                         (r, u)
                     }
-                    Render::BillboardToWorldZ => (Vec3::X, Vec3::Y),
+                    // The front faces world +Z, however the emitter is
+                    // turned (`particles_look`, `MG_PARTICLES=worldz-sides`).
+                    Render::BillboardToWorldZ => {
+                        if !em.two_sided && eye.z <= pos.z {
+                            continue;
+                        }
+                        (Vec3::X, Vec3::Y)
+                    }
                     Render::AlignedToParticleDir => {
                         let world_vel =
                             if inherit { world.transform_vector3(q.vel) } else { q.vel };
@@ -2077,6 +2172,28 @@ mod tests {
         assert!(heights("Billboard_to_Local_Z") < 1e-4, "flat when the emitter is not rotated");
     }
 
+    /// Even when the emitter points down, World Z particles face up.
+    /// The eye is between the first particle and the one just born.
+    #[test]
+    fn world_z_tests_each_particle_at_its_own_height() {
+        let mut m = fountain_with("Billboard_to_World_Z", &[]);
+        let pose = crate::rest_pose(&m);
+        let mut p = Particles::new(&m);
+        let down = Mat4::from_rotation_x(std::f32::consts::PI);
+        for _ in 0..2 {
+            p.update(&m, None, 0.0, 0.1, &pose, down);
+        }
+        let eye = Vec3::new(0.0, -5.0, -0.05);
+        let view = Mat4::look_at_rh(eye, eye + Vec3::Y, Vec3::Z);
+        let front = p.batches(&m, None, 0.0, &pose, down, view);
+        assert_eq!(front[0].vertices.len(), 6);
+        assert!(front[0].vertices.iter().all(|v| v.pos[2] < eye.z));
+        let NodeKind::Emitter(e) = &mut m.nodes[1].kind else { unreachable!() };
+        e.two_sided = true;
+        let both = p.batches(&m, None, 0.0, &pose, down, view);
+        assert_eq!(both[0].vertices.len(), 12);
+    }
+
     /// A `Billboard_to_Local_Z` particle lies in its emitter's local XY
     /// plane, facing along the emitter's Z axis. This holds however the
     /// emitter is rotated and wherever the camera is.
@@ -2730,9 +2847,15 @@ mod tests {
                 p.update(&m, None, 0.0, 0.1, &rest, Mat4::IDENTITY);
             }
             p.stop();
+            let mut sample = p.clone();
             p.update(&m, None, 0.0, 0.1, &flat, Mat4::IDENTITY);
-            p.update(&m, None, 0.0, 0.1, &rest, Mat4::IDENTITY);
+            sample.update_sampled(&m, None, 0.0, 0.1, &flat, Mat4::IDENTITY, 1);
             let eye = Mat4::look_at_rh(Vec3::new(0.0, -5.0, 1.0), Vec3::ZERO, Vec3::Z);
+            // A zero scale collapses the quads, even if the last
+            // invertible pose was visible.
+            let draw = |p: &Particles| p.batches(&m, None, 0.0, &flat, Mat4::IDENTITY, eye);
+            assert_eq!(draw(&sample), draw(&p));
+            p.update(&m, None, 0.0, 0.1, &rest, Mat4::IDENTITY);
             let b = p.batches(&m, None, 0.0, &rest, Mat4::IDENTITY, eye);
             assert!(!b.is_empty() && !b[0].vertices.is_empty(), "{flags:#x}: particles drawn");
             for v in b.iter().flat_map(|b| &b.vertices) {

@@ -13,6 +13,8 @@ use mg_render::{
 
 #[path = "render/frame_data.rs"]
 mod frame_data;
+#[path = "render/scene_controls.rs"]
+mod scene_controls;
 #[path = "render/shared_textures.rs"]
 mod shared_textures;
 
@@ -3738,6 +3740,14 @@ fn the_game_s_pipelines_made_before_are_made_before_the_first_frame() {
     lines.push("nonsense".into());
     lines.push("vs_mg_missing fs_mg_missing opaque 1000".into());
     let mut next = renderer();
+    // Preparing the ordinary view must not inherit the previous view's
+    // legacy programs or its three-light limit.
+    let prior = Scene {
+        lighting: Some(mg_render::Lighting::new(&gpu, false, 3, 2., 1.5, 0.2).unwrap()),
+        ..scene.clone()
+    };
+    next.render_image(&gpu, &assets, &prior, &camera, 64, 64);
+    next.wait_for_game_programs();
     assert_eq!(next.prepare_game_pipelines(&gpu, &assets, &lines), made);
     next.wait_for_game_programs();
     next.render_image(&gpu, &assets, &scene, &camera, 64, 64);
@@ -7323,6 +7333,90 @@ fn the_game_s_programs_draw_particles_in_their_blends() {
         assert_eq!(seen[1][..3], [0, 255, 0], "additive: {seen:?}");
         assert_eq!(seen[2][..3], [0, 0, 255], "punch-through: {seen:?}");
     }
+}
+
+/// The camera looks between two rows of white particles. Left to right,
+/// a pair each of World Z and Local Z (flat) and Aligned to World Z
+/// (upright). Swap the flags in each pair, leaving the camera and the
+/// particles in place. Only the two-sided flat ones show from below.
+#[test]
+fn twosidedtex_shows_the_backs_of_flat_particles() {
+    let Some(gpu) = gpu() else { return };
+    let mut own = TestAssets::default();
+    own.solid("white", [255; 4]);
+    let game = mg_testkit::nwn_root().map(|root| {
+        mg_testkit::shared_resman(&mg_resman::GameInstall::new(&root, None, "en")).unwrap()
+    });
+    let assets: Box<dyn mg_render::Assets> = if let Some(game) = &game {
+        Box::new(WithGameShaders { own, game })
+    } else {
+        assert!(!mg_testkit::corpus_required(), "no game install found");
+        authored_particle_pair(&mut own);
+        Box::new(own)
+    };
+    let camera = Camera {
+        eye: Vec3::new(0.0, -6.0, 2.75),
+        target: Vec3::new(0.0, 0.0, 2.75),
+        fov_y: 0.9,
+        near: 0.1,
+        far: 20.0,
+    };
+    let (w, h) = (640, 320);
+    let vp = camera.projection(w as f32 / h as f32) * camera.view();
+    let dir = mg_testkit::scratch_dir("render-z-sides");
+    let mut r = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+    let mut mismatches = Vec::new();
+    for reversed in [false, true] {
+        let mut text = String::from(
+            "newmodel fx\nsetsupermodel fx NULL\nbeginmodelgeom fx\nnode dummy fx\n  parent NULL\nendnode\n",
+        );
+        let mut samples = Vec::new();
+        let modes = ["Billboard_to_World_Z", "Billboard_to_Local_Z", "Aligned_to_World_Z"];
+        for z in [1.0, 4.5] {
+            for (i, x) in [-4.5, -2.7, -0.9, 0.9, 2.7, 4.5].into_iter().enumerate() {
+                let mode = modes[i / 2];
+                let two = (i % 2 == 1) ^ reversed;
+                let flag = u8::from(two);
+                text += &format!(
+                    "node emitter p{}\n  parent fx\n  position {x} 0 {z}\n  update Single\n  \
+                     render {mode}\n  blend Normal\n  texture white\n  loop 1\n  twosidedtex {flag}\n  \
+                     sizeStart 1.1\n  sizeEnd 1.1\nendnode\n",
+                    samples.len(),
+                );
+                let c = vp.project_point3(Vec3::new(x, 0.0, z));
+                let px = ((c.x + 1.0) * 0.5 * w as f32) as u32;
+                let py = ((1.0 - c.y) * 0.5 * h as f32) as u32;
+                let visible = z < camera.eye.z || two || mode == "Aligned_to_World_Z";
+                samples.push((px, py, visible, format!("{mode} at {x}, {z} flag {flag}")));
+            }
+        }
+        text += "endmodelgeom fx\ndonemodel fx\n";
+        let model = Model::read(text.as_bytes()).unwrap();
+        let pose = mg_render::rest_pose(&model);
+        let mut p = mg_render::particles::Particles::new(&model);
+        p.update(&model, None, 0.0, 0.1, &pose, Mat4::IDENTITY);
+        let scene = Scene {
+            particles: p.batches(&model, None, 0.0, &pose, Mat4::IDENTITY, camera.view()),
+            background: [0.0; 3],
+            ..Default::default()
+        };
+        for shaders in [false, true] {
+            r.game_shaders = shaders;
+            r.game_programs = Some(Vec::new());
+            let img = r.render_image(&gpu, assets.as_ref(), &scene, &camera, w, h);
+            save(&img, &dir.join(format!("shaders_{shaders}_reversed_{reversed}.png")));
+            assert_eq!(r.game_shader_failures(), &[]);
+            let programs = r.game_programs.take().unwrap();
+            assert_eq!(programs.iter().any(|p| p.fs == "fsparticle"), shaders);
+            for &(x, y, visible, ref label) in &samples {
+                let pixel = img.pixel(x, y);
+                if pixel[0].abs_diff(if visible { 255 } else { 0 }) > 4 {
+                    mismatches.push(format!("{label}, shaders {shaders}, saw {pixel:?}"));
+                }
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
 /// The zeros a program reads for the inputs a mesh lacks are bound once a
