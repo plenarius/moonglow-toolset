@@ -1,6 +1,24 @@
 # Update log
 
 ## 2026-12-28
+* Documented [portrait search](manual/05-blueprints.md#creatures) in Select Portrait and the Creature Wizard.
+* Documented [Outliner search](manual/02-main-window.md#the-outliner) by name or tag, separate filters for each area, and how Delete handles a filtered selection.
+* Documented how to [start an export without referenced resources](manual/03-modules.md#exporting).
+* Extended the [editor source checks](PLAN.md#ci-measurements) to include new crates that use egui or the UI kit.
+* Moved [Quick Open search and the NUI canvas](PLAN.md#4-architecture) into separate crates. Updated the [NUI Creator](manual/18-nui-creator.md) sources, [text layout findings](findings.md) and [CLI build decision](deferred.md).
+* Documented [CI measurements](PLAN.md#ci-measurements), including retries, the separate develop dependency cache and focused checks.
+* **Update**: [GPU slots](locks.md#gpu-slots) count holders across test binaries. Each render can use a different amount of GPU time and memory.
+
+* Updated the [item editor](manual/05-blueprints.md), [findings](findings.md),
+  and [wiki proposal](wiki-proposal.md). The [charged gear tests](research/notes_creature_cr.md#charged-gear)
+  distinguish the game's price from Aurora's challenge rating. The drafts cover
+  [charges and spell order](wiki-corrections/38175507-item-costs.md),
+  [particle faces](wiki-corrections/26738875-emitter-nodes.md), and fog in
+  [Area Lighting](wiki-corrections/38174907-area-lighting.md) and
+  [Render Distance](wiki-corrections/38175000-render-distance.md).
+  The [model](research/notes_models.md), [shader](research/notes_shaders.md#f-fog),
+  and [tile border](research/notes_tile_border.md) notes distinguish what
+  the client showed from what the wiki reports.
 
 * Updated [nasher project precision](manual/03-modules.md#compiled-scripts-locks-and-precision)
   and [JSON merges](manual/03-modules.md#results-and-conflicts) for nasher 1.2.3.
