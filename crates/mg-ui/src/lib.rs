@@ -33,6 +33,9 @@ pub mod dialog_view;
 pub mod dialogs;
 mod dock_look;
 pub mod dock_reports;
+#[cfg(test)]
+#[path = "../tests/support/editor_sources.rs"]
+mod editor_sources;
 pub mod faction_view;
 mod form_pages;
 mod gff_view;
@@ -57,7 +60,6 @@ mod model_textures;
 pub mod model_view;
 pub mod module_folder;
 pub mod module_props;
-mod narrowing;
 mod nui_view;
 /// The NUI designer's header and panels' names (M4's U18), for the tests
 /// and plugins that find its controls.
@@ -79,7 +81,7 @@ pub mod open_tabs;
 pub mod pipelines_kept;
 /// NUI windows drawn off the screen: `mg nui render` and `mg nui layout`.
 pub mod nui_render {
-    pub use crate::nui_view::headless::{
+    pub use mg_nui_preview::{
         Area, Element, Error, Layout, Look, Options, Picture, Window, layout, render,
     };
 }
@@ -1771,6 +1773,8 @@ pub struct Moonglow {
     pub tree_cursor: Option<tree::TreeAt>,
     pub(crate) tree_cursor_moved: bool,
     pub(crate) tree_fold: Option<(tree::TreeAt, bool)>,
+    /// Where the pointer rested as the tree or Outliner deleted several objects.
+    pub(crate) deleted_at: Option<egui::Pos2>,
     /// The keys come from the Filter by Down: to the first row it matches
     /// once the rows are laid out.
     pub(crate) tree_to_match: bool,
@@ -2343,6 +2347,7 @@ impl Moonglow {
             scaling: None,
             tree_cursor: None,
             tree_cursor_moved: false,
+            deleted_at: None,
             tree_fold: None,
             tree_to_match: false,
             import: None,
@@ -6054,6 +6059,7 @@ impl Moonglow {
         self.tree_seen_start = None;
         self.tree_cursor = None;
         self.tree_cursor_moved = false;
+        self.deleted_at = None;
         self.tree_fold = None;
         self.tree_to_match = false;
         self.area_select = None;
@@ -6522,7 +6528,7 @@ impl Moonglow {
                 if self.ws.is_some() {
                     self.export = Some(ExportDraft {
                         selected: keys.into_iter().collect(),
-                        dependencies: true,
+                        dependencies: !self.settings.no_export_dependencies,
                         ..Default::default()
                     });
                 }
