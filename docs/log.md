@@ -1,5 +1,11 @@
 # Update log
 
+## 2026-12-31
+* **Update** (Layonara's fork): Upstream Moonglow 5.45.0 merged in, the version `5.45.0-layonara.1` (`Cargo.toml`). `Cargo.lock` is upstream's with the fork's crates added.
+
+## 2026-12-30
+* Documented the [scale bar in the Appearance Gallery](manual/05-blueprints.md#the-appearance-gallery) and how to [check a placed object's scale](manual/05-blueprints.md#an-objects-scale).
+
 ## 2026-12-29
 * **Update** (Layonara's fork): Upstream Moonglow 5.44.0 merged in, the version `5.44.0-layonara.1` (`Cargo.toml`). `Cargo.lock` is upstream's with the fork's crates added.
 
