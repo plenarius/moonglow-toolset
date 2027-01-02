@@ -173,6 +173,82 @@ fn a_text_the_talk_table_has_is_asked_about() {
     assert_eq!(h.state().talk.as_ref().unwrap().line(1).text, "The Keep");
 }
 
+/// Both the question and the next edit can be pending in the same
+/// frame as Move Down. The answers go to the entries, not their old rows.
+#[test]
+fn talk_table_answers_follow_moved_journal_entries() {
+    use mg_edit::{Command, Edit, GffPath};
+    use mg_module::journal::{new_category, new_entry, new_journal};
+    use mg_ui::Action;
+    let Some((mut h, _, _)) = typed_harness("ui-typed-move", true) else { return };
+    let key = ResKey::parse("module", ResType::JRL).unwrap();
+    let mut g = new_journal();
+    let mut cat = new_category(&[]);
+    let mut entries = vec![new_entry(&[])];
+    entries.push(new_entry(&entries));
+    cat.set("EntryList", mg_gff::Value::List(entries.clone()));
+    g.root.set("Categories", mg_gff::Value::List(vec![cat]));
+    h.state_mut().ws.as_mut().unwrap().module.set_gff(key, &g).unwrap();
+
+    let category = GffPath::root().item("Categories", 0);
+    let typed = |i| {
+        let edit = Edit::SetField {
+            key,
+            path: category.item("EntryList", i),
+            label: "Text".into(),
+            value: Some(mg_gff::Value::LocString(LocString::from_text(
+                Language::ENGLISH,
+                Gender::Male,
+                "The Keep",
+            ))),
+        };
+        Action::ApplyTyped(Command::new("Entry", vec![edit]))
+    };
+    let neighbor = entries[1].clone();
+    let original = entries[0].clone();
+    h.state_mut().actions.extend([typed(0), typed(1)]);
+    let edits = vec![
+        Edit::remove_item(key, category.clone(), "EntryList", 1),
+        Edit::insert_item(key, category.clone(), "EntryList", 0, neighbor),
+    ];
+    h.state_mut().actions.push(Action::Apply(Command::new("Move journal entry", edits)));
+    settle(&mut h);
+    h.get_by_label("Use Line 0").click();
+    settle(&mut h);
+    h.get_by_label("Text in the Talk Table");
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    let root = &h.state_mut().ws.as_mut().unwrap().doc(&key).unwrap().root;
+    let now = root.list("Categories").unwrap()[0].list("EntryList").unwrap();
+    assert_eq!(now[1].integer("ID"), Some(1));
+    assert_eq!(now[1].locstring("Text").unwrap().strref.0, BASE);
+    assert_eq!(english(now[0].locstring("Text").unwrap()), Some(&b"The Keep"[..]));
+
+    // Remove the entry being asked about. The second edit resumes at
+    // row 0, then another change in the same frame shifts it to row 1.
+    let change = |edit| Action::Apply(Command::new("Journal", vec![edit]));
+    h.state_mut().actions.extend([
+        change(Edit::SetField {
+            key,
+            path: category.clone(),
+            label: "EntryList".into(),
+            value: Some(mg_gff::Value::List(entries)),
+        }),
+        typed(0),
+        typed(1),
+        change(Edit::remove_item(key, category.clone(), "EntryList", 0)),
+        change(Edit::insert_item(key, category.clone(), "EntryList", 0, original.clone())),
+    ]);
+    settle(&mut h);
+    h.get_by_label("Use Line 0").click();
+    settle(&mut h);
+    assert!(h.state().typed.ask.is_none());
+    let root = &h.state_mut().ws.as_mut().unwrap().doc(&key).unwrap().root;
+    let now = root.list("Categories").unwrap()[0].list("EntryList").unwrap();
+    assert_eq!(now[1].locstring("Text").unwrap().strref.0, BASE);
+    assert_eq!(now[0], original);
+}
+
 /// The question held one command: a second text the table has, typed
 /// while the first was asked about, took its place, and the first field's
 /// edit was dropped without a word (the review of November 2026, D15).

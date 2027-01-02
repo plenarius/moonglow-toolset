@@ -2825,7 +2825,7 @@ dependencies = [
 
 [[package]]
 name = "mg"
-version = "5.44.0-layonara.1"
+version = "5.46.0-layonara.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3503,7 +3503,7 @@ dependencies = [
 
 [[package]]
 name = "moonglow"
-version = "5.44.0-layonara.1"
+version = "5.46.0-layonara.1"
 dependencies = [
  "eframe",
  "egui",
