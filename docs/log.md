@@ -1,5 +1,17 @@
 # Update log
 
+## 2027-01-02
+* **Update** (Layonara's fork): Upstream Moonglow 5.46.0 merged in, the version `5.46.0-layonara.1` (`Cargo.toml`). `Cargo.lock` is upstream's with the fork's crates added.
+
+## 2027-01-01
+* Added [Quick Scripts](manual/06-conversations.md#quick-scripts) for first visits and player races.
+* Explained how to [move journal entries and quests](manual/08-journal-and-factions.md#the-journal-editor) without changing their IDs or tags.
+* Documented [Invisible Object outlines](manual/04-areas.md#overlays) and [drawing trap triggers](manual/04-areas.md#drawing-triggers-and-encounters).
+* Explained where to find [file access errors for missing haks](manual/03-modules.md#the-hak-list).
+
+## 2026-12-30
+* Documented the [scale bar in the Appearance Gallery](manual/05-blueprints.md#the-appearance-gallery) and how to [check a placed object's scale](manual/05-blueprints.md#an-objects-scale).
+
 ## 2026-12-29
 * **Update** (Layonara's fork): Upstream Moonglow 5.44.0 merged in, the version `5.44.0-layonara.1` (`Cargo.toml`). `Cargo.lock` is upstream's with the fork's crates added.
 

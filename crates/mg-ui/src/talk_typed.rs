@@ -75,7 +75,43 @@ pub struct TypedState {
     said: BTreeSet<String>,
 }
 
+/// A field's edit may be in a question, waiting for its turn, or
+/// already on its way back from the question to the workspace.
+pub(crate) fn pending(app: &Moonglow) -> impl Iterator<Item = &Command> {
+    let answers = app.actions.iter().chain(&app.batch_rest).filter_map(|a| match a {
+        Action::ApplyTypedWith(cmd, _) => Some(cmd),
+        _ => None,
+    });
+    app.typed
+        .ask
+        .iter()
+        .map(|a| &a.cmd)
+        .chain(app.typed.waiting.iter().map(|(cmd, _)| cmd))
+        .chain(answers)
+}
+
+/// Follow the same commands as [`pending`]. Update answers already on
+/// their way first, so new ones from `resume` move only once.
+pub(crate) fn retarget(app: &mut Moonglow, keep: impl Fn(&mut Command) -> bool) {
+    for queue in [&mut app.actions, &mut app.batch_rest] {
+        queue.retain_mut(|action| match action {
+            Action::ApplyTypedWith(cmd, _) => keep(cmd),
+            _ => true,
+        });
+    }
+    app.typed.waiting.retain_mut(|(cmd, _)| keep(cmd));
+    if app.typed.ask.take_if(|a| !keep(&mut a.cmd)).is_some() {
+        app.typed.resume(&mut app.actions);
+    }
+}
+
 impl TypedState {
+    fn resume(&mut self, actions: &mut Vec<Action>) {
+        actions.extend(
+            self.waiting.drain(..).map(|(cmd, answers)| Action::ApplyTypedWith(cmd, answers)),
+        );
+    }
+
     /// Forgets the lines' steps (the module closed, or its history gone):
     /// the lines stay in the table.
     pub(crate) fn forget(&mut self) {
@@ -676,9 +712,7 @@ pub(crate) fn window(app: &mut Moonglow, ctx: &egui::Context) {
         app.actions.push(Action::ApplyTypedWith(ask.cmd, answers));
         // (Then those typed while it was asked, each asked about in its
         // turn where the table has its text.)
-        for (cmd, answers) in std::mem::take(&mut app.typed.waiting) {
-            app.actions.push(Action::ApplyTypedWith(cmd, answers));
-        }
+        app.typed.resume(&mut app.actions);
     }
 }
 
