@@ -927,6 +927,8 @@ pub struct Settings {
     /// The area header's Alignment guides switch is off (Overlays), in
     /// views opened from now on. An older Moonglow ignores it.
     pub no_alignment_guides: bool,
+    /// Hide the outlines of unselected Invisible Objects in new area views.
+    pub hide_invisible_objects: bool,
     /// The area header's Traps switch is on (Overlays): trapped doors and
     /// placeables outlined in red, in views opened from now on. An older
     /// Moonglow ignores it.
@@ -3597,14 +3599,7 @@ mod tests {
             let retired = ["toolbar_icons_only", "test_without_steam", "snap_grid", "snap_angle"];
             let kept: Vec<_> =
                 old.into_iter().filter(|(n, _)| !retired.contains(&n.as_str())).collect();
-            // (Six area header fields (the walkmeshes, grid, fog and the
-            // Shadows toggle's memory) and sixteen more came after the file, Anti-aliasing, the
-            // Alignment guides switch, the Sky switch, two from
-            // develop's Builders' asks, M5's W1's, 5.2.0's W6's Smooth
-            // scrolling, W7's Colored icons, 5.5.0's six of Options › Test
-            // Module, W5's Show declarations in tips and the script fields'
-            // game script warning; the snapping's value and on flag in one;
-            // Stick to Ground; written at their defaults, the rest as it was.)
+            // Fields added since this file was written take their defaults.
             let (added, written): (Vec<_>, Vec<_>) = fields_of(&back)
                 .expect("fields")
                 .into_iter()
@@ -3619,6 +3614,7 @@ mod tests {
                 ("area_fog", "false"),
                 ("shadows_before", "None"),
                 ("no_alignment_guides", "false"),
+                ("hide_invisible_objects", "false"),
                 ("area_traps", "false"),
                 ("no_sky", "false"),
                 ("disabled_plugin_previews", "[]"),
